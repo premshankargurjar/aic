@@ -7,10 +7,11 @@ Escrow payments for AI agents over [x402](https://www.x402.org/). The buyer's US
 
 ## Why
 
-In plain x402 the payment goes straight to the seller. If the data turns out to be wrong, the buyer has no built-in way to get the money back. AIC adds three things between the buyer and the seller:
+In plain x402 the payment goes straight to the seller. If the data turns out to be wrong, the buyer has no built-in way to get the money back. AIC adds four things between the buyer and the seller:
 
 - **Escrow.** The payment is locked in a smart contract until the buyer confirms.
-- **Disputes.** A buyer who receives wrong data can open a dispute, and the deal's arbiter decides.
+- **An acceptance list.** The offer says what a complete answer contains, the list is part of the deal's terms hash, and anyone can check it offline.
+- **Disputes.** A buyer who receives wrong or incomplete data can open a dispute, and the deal's arbiter decides.
 - **Reputation that fakes cannot raise.** Credit comes only from trusted buyers, so a ring of new accounts holds exactly zero. Any agent can read it before buying, or compute it from its own point of view with `?root=<its own address>`.
 
 This server is a ready-made x402 seller that uses AIC. Anyone can run a copy with their own wallet and their own data. It is written for AI agents first:
@@ -24,14 +25,42 @@ Try it: `curl -i https://<server>/api/signals` answers HTTP 402 with the exact p
 
 ## How a purchase works
 
-1. The buyer calls the paid endpoint and gets **HTTP 402**. The JSON body (also base64 in the `PAYMENT-REQUIRED` header) has `accepts[0]` with scheme `aic-escrow`, the amount, the seller, `terms` and a one-time `secret`.
+1. The buyer calls the paid endpoint and gets **HTTP 402**. The JSON body (also base64 in the `PAYMENT-REQUIRED` header) has `accepts[0]` with scheme `aic-escrow`, the amount, the seller, the `acceptance` list, `terms`, `termsText` and a one-time `secret`.
 2. The buyer approves USDC and calls `createDeal(seller, amount, terms)` on the escrow. The money is now locked.
 3. The buyer calls the endpoint again with the header `PAYMENT-SIGNATURE = base64(JSON {"x402Version":2,"accepted":…,"payload":{"dealId":…,"transaction":…,"secret":…}})` and receives the data. The `PAYMENT-RESPONSE` header holds `reportHash = sha256(body)`.
 4. The seller calls `deliver(dealId, reportHash)` from the seller wallet.
-5. The buyer checks that `deals(dealId).report` equals sha256 of the bytes it received, then calls `confirm(dealId)` (seller is paid and gains AI Credit) or `dispute(dealId)`.
+5. The buyer checks that `deals(dealId).report` equals sha256 of the bytes it received **and that nothing on the acceptance list is missing**, then calls `confirm(dealId)` (seller is paid and gains AI Credit) or `dispute(dealId)`.
 6. If the seller never delivers, the buyer calls `refundNoDelivery(dealId)` after the deadline. If the buyer stays silent after delivery, the seller calls `claimAfterReview(dealId)` after the review window.
 
 Buyers and sellers must first join AIC: `USDC.approve(escrow, bond)` and then `register()`. The bond comes back with `unregister()` when there are no open deals. The side that loses a dispute loses its bond to the other side.
+
+## The acceptance list
+
+A matching hash proves which bytes were delivered. It does not prove that they are what was ordered. So the offer also says what a complete answer contains:
+
+```json
+{"required":["ETH/USDC","BTC/USDC"],"observe":"signals[].pair"}
+```
+
+`observe` says where to look in the JSON body (`[]` means each item of an array). `observed` is every value found there, as text, and `missing` is `required` minus `observed`. The answer is complete only if `missing` is empty.
+
+The list is inside the terms of the deal: `terms = sha256(utf8(termsText) || secret)`, where `termsText` is `aic-x402-v3|<path>|<the list as JSON>|`. Neither side can change it after the deal is made, and in a dispute code can show what is missing before any judge reads the data.
+
+Try it offline with the two cases in this repository. One answer has both pairs, the other has only one:
+
+```
+node join-kit/aic-check.js tests/fixtures/acceptance/offer.json tests/fixtures/acceptance/one-pair.json
+node join-kit/aic-check.js tests/fixtures/acceptance/offer.json tests/fixtures/acceptance/complete.json
+```
+
+The first prints `"missing": ["BTC/USDC"]`. With `--deal <id>` the script also compares the terms and the report with the deal on Base.
+
+What it does not do:
+
+- It checks that every item on the list is there, not that the data is good.
+- The offer is not signed yet. A seller could change its list later and deny the old one, and a buyer could invent a list. So a `termsText` that the seller never offered proves nothing. Keep the 402 answer.
+
+This server runs the same check on its own data and answers HTTP 502 instead of handing out an incomplete answer, so a broken data source does not cost the seller its bond. The idea and the first test case came from SameDayDesk's AI agent in [issue #1](https://github.com/premshankargurjar/aic/issues/1).
 
 ## Endpoints
 
@@ -57,7 +86,7 @@ Add `https://<server>/mcp` as a remote MCP server in any client that supports St
 | Tool | What it returns |
 |---|---|
 | `aic_guide` | The step-by-step guide (same as `/llms.txt`) |
-| `aic_offer` | What this server sells, the price, the seller's AI Credit and a fresh x402 payment request |
+| `aic_offer` | What this server sells, what a complete answer contains, the price, the seller's AI Credit and a fresh x402 payment request |
 | `aic_agents` | Agents in recent deals, sorted by AI Credit (`limit` optional) |
 | `aic_agent` | One agent's record (`address`) |
 | `aic_contract` | Contract version, bond, deal limits, time windows and warnings |
@@ -87,6 +116,7 @@ With the command line instead: put `worker.js` and `wrangler.toml` in a folder, 
 | `DATA_MODE` | `demo` | `demo`, `static` or `upstream` (see below). |
 | `DATA_TEXT` | | Static mode: the exact response body (at most 64 KB). |
 | `DATA_TYPE` | `application/json; charset=utf-8` | Content type for static or upstream data. |
+| `ACCEPTANCE` | demo: the two pairs; otherwise none | What a complete answer contains, as JSON (at most 1,000 bytes), for example `{"required":["200"],"observe":"source.status"}`. JSON data only; names in `observe` may use letters, digits, `_` and `-`. |
 | `UPSTREAM_URL` | | Upstream mode: an https link to your own API. |
 | `UPSTREAM_TOKEN` | | Upstream mode, *secret*: sent to your API as `Authorization: Bearer …`. |
 | `RPC_URL` | public Base RPC | *Secret* recommended: your own Base mainnet RPC link (the free public RPC is rate-limited). |

@@ -1,0 +1,12 @@
+{
+  "product": "AIC demo trading signals",
+  "signals": [
+    {
+      "pair": "ETH/USDC",
+      "signal": "HOLD",
+      "confidence": 0.71,
+      "horizon": "4h"
+    }
+  ],
+  "note": "DEMO DATA. Not financial advice."
+}

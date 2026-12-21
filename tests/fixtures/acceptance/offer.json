@@ -1,0 +1,33 @@
+{
+  "x402Version": 2,
+  "error": "PAYMENT-SIGNATURE header is required",
+  "resource": {
+    "url": "https://aic-x402.example/api/signals",
+    "description": "AIC demo trading signals",
+    "mimeType": "application/json"
+  },
+  "accepts": [
+    {
+      "scheme": "aic-escrow",
+      "network": "eip155:8453",
+      "amount": "5000",
+      "asset": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+      "payTo": "0x0eb23b8c8248d578B3cEE7aCafb5D0b0d5F4c391",
+      "maxTimeoutSeconds": 900,
+      "extra": {
+        "seller": "0xEE21ce7B6b7f123A2241Eb17216aFeC89e8c9F48",
+        "acceptance": {
+          "required": [
+            "ETH/USDC",
+            "BTC/USDC"
+          ],
+          "observe": "signals[].pair"
+        },
+        "terms": "0x00832987cbedfc1dda758d222c58e020a867ab06027d1db20512501d80575e01",
+        "termsText": "aic-x402-v3|/api/signals|{\"required\":[\"ETH/USDC\",\"BTC/USDC\"],\"observe\":\"signals[].pair\"}|",
+        "secret": "0x59760091ef9257c128b75e6ff842ebcee0b297f7a894f5f0788f4a3abc54236d",
+        "termsRule": "terms = sha256(utf8(termsText) || secret)"
+      }
+    }
+  ]
+}

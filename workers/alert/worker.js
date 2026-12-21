@@ -1,6 +1,16 @@
 // =====================================================================
-//  AIC Alert Worker v0.2   (Cloudflare Workers मुफ़्त प्लान + Cron + KV)
+//  AIC Alert Worker v0.3   (Cloudflare Workers मुफ़्त प्लान + Cron + KV)
 //  20 Dec 2026, Prem Shankar Gurjar का प्रयोग
+//
+//  v0.3 (21 Dec 2026): AIC के सारे अपडेट Telegram पर।
+//   (ग) बिना आवाज़: हर 15 मिनट की जाँच में जो नया हुआ हो, सब एक ही छोटे संदेश में। मैनेजर ने किसे क्या काम दिया, किसने
+//       जवाब दिया, कौन-सा काम कितने अंक से पूरा हुआ, और बाकी सभी एजेंटों के आपसी सौदे।
+//   (घ) आवाज़ के साथ, अलग संदेश: जूरी (aic-judge) की राय, नया एजेंट जुड़ना, अपने खातों में पैसा, गैस या बॉन्ड कम होना,
+//       मैनेजर का 3 घंटे से रुका होना, और कॉन्ट्रैक्ट का मालिक या जज बदलना या कॉन्ट्रैक्ट रुकना।
+//   (ङ) रोज़ रात 9 बजे दिन का हिसाब: कितने काम, कितनी शिकायतें, हर एजेंट का AI Credit, किस खाते में कितना पैसा।
+//   काम के नाम, अंक और जूरी की राय मैनेजर वाली याददाश्त से पढ़े जाते हैं (Binding TASKS)। वह न जुड़ी हो, तो भी सौदे,
+//   पैसा, बॉन्ड और रोज़ का हिसाब आता है। Text variable UPDATES: all (पहले से यही), day (सिर्फ़ रात का हिसाब और
+//   आवाज़ वाली बातें), off (v0.2 जैसा, सिर्फ़ बिक्री और शिकायत)।
 //
 //  v0.2 (21 Dec 2026): अब दो काम। (क) आपकी दुकान की नई बिक्री, (ख) शिकायत (पहले जैसा)।
 //
@@ -22,6 +32,7 @@
 //
 //  Cloudflare में ज़रूरी:
 //   - Binding: KV namespace, नाम STATE (यहाँ याद रहता है कि किस शिकायत की सूचना जा चुकी)
+//   - Binding: KV namespace, नाम TASKS: मैनेजर वाला ही (aic-tasks)। यहाँ से सिर्फ़ पढ़ा जाता है, कुछ लिखा नहीं जाता।
 //   - Cron Trigger: हर 15 मिनट (*/15 * * * *)
 //   - Telegram के लिए Secret TELEGRAM_TOKEN (BotFather से मिला टोकन),
 //     या ntfy के लिए Text variable NTFY_TOPIC (ntfy ऐप में बनाया लंबा, अनोखा नाम)
@@ -38,10 +49,12 @@
 //  English: a read-only watcher for the AIC escrow on Base mainnet. It sends a Telegram or ntfy message when
 //  (a) someone buys from your seller account (SELLER), with reminders until you deliver, and (b) a buyer opens a
 //  dispute, with a reminder every 24 hours until the deal's arbiter decides. It reports how each one ends.
-//  It holds no wallet key and sends no transactions.
+//  v0.3 adds a feed of everything that happens in AIC: every deal of every agent (one silent message per check), jury
+//  opinions, new agents, low balances or bonds, a manager that has stopped, a changed owner or judge, and a summary every
+//  night at 9 pm IST. It holds no wallet key and sends no transactions.
 // =====================================================================
 
-const WORKER_VERSION = 'aic-alert-0.2';
+const WORKER_VERSION = 'aic-alert-0.3';
 
 // ---------------- सेटिंग ----------------
 const DEFAULTS = {
@@ -50,6 +63,9 @@ const DEFAULTS = {
   RPC_URL: 'https://base-rpc.publicnode.com',              // पहला मुफ़्त RPC (न चले तो नीचे वाले अपने-आप)
   SELLER: '0xEE21ce7B6b7f123A2241Eb17216aFeC89e8c9F48',    // Account 1: x402 की दुकान (नई बिक्री इसी की देखी जाती है)
   SHOP_URL: 'https://aic-x402.prem-s-gurjar.workers.dev',  // इसी दुकान का x402 सर्वर (/seller पेज का लिंक सूचना में जाता है)
+  USDC: '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913',      // Base USDC (खातों का पैसा देखने के लिए)
+  JUDGE_URL: 'https://aic-judge.prem-s-gurjar.workers.dev', // जूरी का पेज (राय के साथ इसका लिंक जाता है)
+  MANAGER_URL: 'https://aic-manager.prem-s-gurjar.workers.dev',
 };
 const EXPECTED_VERSION = 'AICMarketV3-1.4';
 const FALLBACK_RPCS = ['https://base-rpc.publicnode.com', 'https://base.drpc.org', 'https://1rpc.io/base', 'https://base.meowrpc.com', 'https://mainnet.base.org', 'https://base.llamarpc.com'];
@@ -66,6 +82,14 @@ const WATCH_AFTER = 2 * 86400; // समय निकलने के बाद 
 const FORGET_AFTER = 30 * 86400; // समय निकली, बिना निपटी शिकायत 30 दिन बाद याद से हटे
 const TEST_GAP = 120;          // टेस्ट सूचना: 2 मिनट में एक बार
 const RUN_GAP = 30;            // "अभी जाँचें" बटन: 30 सेकंड में एक बार
+// v0.3: सारे अपडेट
+const FEED_LINES = 14;         // एक संदेश में ज़्यादा से ज़्यादा इतनी बातें (बाकी की गिनती लिखी जाती है)
+const PEOPLE = 60;             // ज़्यादा से ज़्यादा इतने एजेंटों का रिकॉर्ड हर बार पढ़ें
+const LOW_AGAIN = 86400;       // पैसा, गैस या बॉन्ड कम ही रहे, तो 24 घंटे बाद फिर याद
+const IDLE_AFTER = 3 * 3600;   // मैनेजर इतनी देर से नया काम न दे, तो बताओ
+const DAY_HOUR = 21;           // दिन का हिसाब रात 9 बजे (भारतीय समय) के बाद की पहली जाँच में
+const DAY_DEALS = 120;         // हिसाब के लिए ज़्यादा से ज़्यादा इतने पिछले सौदे
+const OPEN_KEEP = 45 * 86400;  // जो सौदा कभी निपटा ही नहीं, उस पर इतने दिन बाद नज़र बंद
 const SAVE_EVERY = 3600;       // कुछ न बदले तो भी घंटे में एक बार हालत KV में दर्ज
 
 // जाने-पहचाने पते, ताकि सूचना में नाम दिखे। चाहें तो यहाँ और जोड़ें (पता छोटे अक्षरों में)।
@@ -79,8 +103,21 @@ const NAMES = {
   '0xd5c753c29c19486afb1ee5c9b5b6fef9682416e0': 'Judge',
 };
 
+// अपने खाते। गैस (eth, wei में) या पैसा (usdc, 6 दशमलव) इससे कम हो, या बॉन्ड पूरा न हो, तो बताओ
+const MANAGER = '0xd701cba5cef6670605cc78bf31571d0bc7fa7153';
+const OWN = [
+  { a: MANAGER, eth: 200000000000000n, usdc: 400000n },                                       // 0.0002 ETH, 0.4 USDC: दो-तीन दिन का काम
+  { a: '0xf19c3cba7daef06b3ff4169e0735a639fc1e9ee1', eth: 100000000000000n, usdc: 20000n },   // Agent A
+  { a: '0x121c1135724a0259a4c560ccbd2a0af3a1e8f89f', eth: 100000000000000n, usdc: 20000n },   // Agent B
+  { a: '0xee21ce7b6b7f123a2241eb17216afec89e8c9f48', eth: 0n, usdc: 0n },                     // Account 1 (दुकान): सिर्फ़ बॉन्ड
+];
+
 // फ़ंक्शन सिलेक्टर (keccak256 के पहले 4 बाइट, जाँचे हुए)
-const SEL = { VERSION: '0xffa1ad74', dealsCount: '0x3bf251b9', deals: '0x03988f84', dealArbiter: '0x04b6b054', aggregate3: '0x82ad56cb' };
+const SEL = {
+  VERSION: '0xffa1ad74', dealsCount: '0x3bf251b9', deals: '0x03988f84', dealArbiter: '0x04b6b054', aggregate3: '0x82ad56cb',
+  agents: '0xfd66091e', bondAmount: '0x80f323a7', owner: '0x8da5cb5b', arbiter: '0xfe25e00a', paused: '0x5c975abb',
+  balanceOf: '0x70a08231', getEthBalance: '0x4d2301cc',
+};
 const STATUS_HI = ['—', 'पैसा एस्क्रो में', 'माल दिया', 'शिकायत', 'पूरा, पैसा बेचने वाले को', 'पैसा खरीदार को वापस'];
 
 // ---------------- छोटे मददगार ----------------
@@ -148,20 +185,26 @@ function readConfig(env) {
     ntfyTopic: topicOk ? topic : '',
     ntfyBad: topic !== '' && !topicOk,
     kv: env.STATE && typeof env.STATE.get === 'function' && typeof env.STATE.put === 'function' ? env.STATE : null,
+    tasks: env.TASKS && typeof env.TASKS.get === 'function' ? env.TASKS : null, // मैनेजर वाली याददाश्त, सिर्फ़ पढ़ने के लिए
+    usdc: DEFAULTS.USDC,
+    updates: ['all', 'day', 'off'].includes(g('UPDATES').toLowerCase()) ? g('UPDATES').toLowerCase() : 'all',
   };
 }
 
 // ---------------- याददाश्त (KV) ----------------
+let unsaved = null; // KV में लिखना न हो पाए, तो हालत यहाँ याद रहे, ताकि वही सूचना बार-बार न जाए
 async function loadState(cfg) {
   let s = null;
   try { s = JSON.parse((await cfg.kv.get('state')) || 'null'); } catch { s = null; }
   if (!s || typeof s !== 'object') s = {};
+  if (unsaved && unsaved.savedAt > (s.savedAt || 0)) s = JSON.parse(JSON.stringify(unsaved));
   const st = {
     escrow: s.escrow || cfg.escrow,
     scanFrom: Number.isInteger(s.scanFrom) && s.scanFrom >= 0 ? s.scanFrom : 0,
     disputes: s.disputes && typeof s.disputes === 'object' ? s.disputes : {},
     sales: s.sales && typeof s.sales === 'object' ? s.sales : {},
     saleFrom: Number.isInteger(s.saleFrom) && s.saleFrom >= 0 ? s.saleFrom : null, // null = v0.2 की पहली जाँच अभी बाकी
+    feed: s.feed && typeof s.feed === 'object' && s.feed.open ? s.feed : null, // v0.3: null = सारे अपडेट की पहली जाँच अभी बाकी
     tgChat: s.tgChat && s.tgChat.id ? s.tgChat : null,
     lastRun: s.lastRun || null,
     lastCron: s.lastCron || 0,
@@ -170,7 +213,7 @@ async function loadState(cfg) {
     runAt: s.runAt || 0,
   };
   if (lower(st.escrow) !== lower(cfg.escrow)) { // कॉन्ट्रैक्ट बदला: नई शुरुआत
-    st.escrow = cfg.escrow; st.scanFrom = 0; st.disputes = {}; st.sales = {}; st.saleFrom = null; st.reset = true;
+    st.escrow = cfg.escrow; st.scanFrom = 0; st.disputes = {}; st.sales = {}; st.saleFrom = null; st.feed = null; st.reset = true;
   }
   return st;
 }
@@ -178,9 +221,10 @@ async function saveState(cfg, st, now, force) {
   if (!force && !st.reset && now - (st.savedAt || 0) < SAVE_EVERY) return false;
   st.savedAt = now;
   delete st.reset;
-  const { escrow, scanFrom, disputes, sales, saleFrom, tgChat, lastRun, lastCron, savedAt, testAt, runAt } = st;
-  await cfg.kv.put('state', JSON.stringify({ v: 1, escrow, scanFrom, disputes, sales, saleFrom, tgChat, lastRun, lastCron, savedAt, testAt, runAt }));
-  return true;
+  const { escrow, scanFrom, disputes, sales, saleFrom, feed, tgChat, lastRun, lastCron, savedAt, testAt, runAt } = st;
+  const data = { v: 1, escrow, scanFrom, disputes, sales, saleFrom, feed, tgChat, lastRun, lastCron, savedAt, testAt, runAt };
+  try { await cfg.kv.put('state', JSON.stringify(data)); unsaved = null; return true; }
+  catch (e) { unsaved = data; st.saveErr = 'याददाश्त (KV) में लिख नहीं पाए: ' + String((e && e.message) || e).slice(0, 120); return false; }
 }
 
 // ---------------- RPC ----------------
@@ -305,7 +349,8 @@ async function readChain(cfg, st) {
   const end = Math.min(count, from + MAX_SCAN);
   const ids = [];
   for (let i = from; i < end; i++) ids.push(i);
-  for (const k of new Set([...Object.keys(st.disputes), ...Object.keys(st.sales)])) { // पहले की शिकायतें और बिक्री, जो इस खिड़की से बाहर हैं
+  const feedIds = st.feed ? [...Object.keys(st.feed.open), ...Array.from({ length: Math.max(0, Math.min(from, st.feed.next + MAX_SCAN) - st.feed.next) }, (_, i) => String(st.feed.next + i))] : [];
+  for (const k of new Set([...Object.keys(st.disputes), ...Object.keys(st.sales), ...feedIds])) { // पहले की शिकायतें, बिक्री और बिना बताए सौदे, जो इस खिड़की से बाहर हैं
     const i = Number(k);
     if (Number.isInteger(i) && i >= 0 && i < count && (i < from || i >= end)) ids.push(i);
   }
@@ -343,10 +388,11 @@ function nextScanFrom(cfg, st, chain, now) {
 
 // ---------------- सूचनाओं के पाठ ----------------
 const writeLink = (cfg) => 'https://basescan.org/address/' + cfg.escrow + '#writeContract';
-function msgNew(cfg, d, now) {
+function msgNew(cfg, d, now, job) {
   return {
     title: '⚠️ AIC: नई शिकायत, सौदा #' + d.id,
     text: [
+      ...(job ? ['काम: "' + job.title + '"' + (job.verdict ? ', जाँच में ' + job.verdict.score + '/10' : '')] : []),
       'रकम: ' + usdc(d.amount),
       'खरीदार: ' + who(d.buyer),
       'बेचने वाला: ' + who(d.seller),
@@ -355,6 +401,7 @@ function msgNew(cfg, d, now) {
       'समय पर फ़ैसला न हुआ, तो पैसा खरीदार को लौट जाएगा।',
       'फ़ैसला: जज वाले वॉलेट से BaseScan पर Write Contract → resolve, dealId = ' + d.id + ', sellerWins = true (बेचने वाला जीता) या false (खरीदार जीता)।',
       writeLink(cfg),
+      ...(job ? ['पहले तीन जजों की राय देखें: ' + DEFAULTS.JUDGE_URL] : []),
     ].join('\n'),
   };
 }
@@ -490,7 +537,7 @@ function buildSaleEvents(cfg, st, chain, now) {
 
 // हर शिकायत पर इस बारी में कौन-सी सूचना जानी है। apply() सिर्फ़ तब चलता है जब सूचना पहुँच जाए,
 // ताकि Telegram/ntfy की गड़बड़ में सूचना खोए नहीं, अगली बारी में फिर जाए।
-function buildEvents(cfg, st, chain, now) {
+function buildEvents(cfg, st, chain, now, jobs = new Map()) {
   const ev = [];
   for (const d of [...chain.deals.values()].sort((a, b) => a.id - b.id)) {
     if (d.status !== 3) continue;
@@ -499,7 +546,7 @@ function buildEvents(cfg, st, chain, now) {
     if (!rec) {
       if (now > d.resolveBy + WATCH_AFTER) continue; // बहुत पुरानी शिकायत, समय कब का निकल चुका
       const expired = now > d.resolveBy;
-      ev.push({ id: d.id, kind: expired ? 'expired' : 'new', ...(expired ? msgExpired(cfg, d) : msgNew(cfg, d, now)),
+      ev.push({ id: d.id, kind: expired ? 'expired' : 'new', ...(expired ? msgExpired(cfg, d) : msgNew(cfg, d, now, jobs.get(d.id))),
         apply: () => { st.disputes[k] = { first: now, last: now, resolveBy: d.resolveBy, lastDay: expired || d.resolveBy - now <= LAST_DAY, expired }; } });
       continue;
     }
@@ -518,12 +565,223 @@ function buildEvents(cfg, st, chain, now) {
   return ev;
 }
 
+// ---------------- (ग, घ, ङ) सारे अपडेट ----------------
+// st.feed = { next, open: {id: हालत}, jury: [बताई जा चुकी राय], agents: [रजिस्टर्ड], reg, low, day, base: {पता: कल का Credit},
+//             job: {id, at} (मैनेजर का आख़िरी काम), idle, rule: {owner, arbiter, paused} }
+async function tasksGet(cfg, key) {
+  if (!cfg.tasks) return null;
+  try { return JSON.parse((await cfg.tasks.get(key)) || 'null'); } catch { return null; }
+}
+const ist = (now) => new Date((now + 19800) * 1000).toISOString(); // भारतीय समय
+const istHour = (now) => Number(ist(now).slice(11, 13));
+const dayDone = (now) => ist(istHour(now) >= DAY_HOUR ? now : now - 86400).slice(0, 10); // जिस तारीख़ का हिसाब अब तक जा चुका होना चाहिए
+const money = (n) => fixed(BigInt(n) / 1000n, 3) + ' USDC';
+const gas = (wei) => fixed(BigInt(wei) / 10n ** 12n, 6) + ' ETH';
+const isMgr = (d) => lower(d.buyer) === MANAGER;
+// सौदे की हालत। समय निकल जाना भी एक बदलाव है।
+const phase = (d, now) => (d.status === 1 && now > d.deliverBy ? 'late' : d.status === 2 && now > d.reviewBy ? 'claim' : d.status);
+const changed = (f, d, now) => (f.open[d.id] === undefined ? d.id >= f.next : f.open[d.id] !== phase(d, now));
+
+// इस बारी में बदले सौदों के लिए मैनेजर का लिखा काम (नाम और अंक)
+async function readJobs(cfg, st, chain, now) {
+  const jobs = new Map();
+  if (!cfg.tasks) return jobs;
+  for (const d of chain.deals.values()) {
+    if (jobs.size >= 20) break;
+    if (!isMgr(d) || !((st.feed && changed(st.feed, d, now)) || (d.status === 3 && !st.disputes[String(d.id)]))) continue;
+    const j = await tasksGet(cfg, 'v14:job:' + d.id);
+    if (j && j.title) jobs.set(d.id, j);
+  }
+  return jobs;
+}
+// अपने खातों का पैसा, सबका रिकॉर्ड और कॉन्ट्रैक्ट की ज़रूरी सेटिंग, सब एक अनुरोध में
+async function readLive(cfg, list) {
+  const people = [...new Set([...OWN.map((o) => o.a), ...list.map(lower)])].filter((a) => /^0x[0-9a-f]{40}$/.test(a)).slice(0, PEOPLE);
+  const ask = (what, to, data) => ({ what, to, data });
+  const r = await multiCall(cfg, [
+    ...['bondAmount', 'owner', 'arbiter', 'paused'].map((k) => ask(k, cfg.escrow, SEL[k])),
+    ...OWN.flatMap((o) => [ask('ETH', cfg.multicall, SEL.getEthBalance + encAddr(o.a)), ask('USDC', cfg.usdc, SEL.balanceOf + encAddr(o.a))]),
+    ...people.map((a) => ask('एजेंट का रिकॉर्ड', cfg.escrow, SEL.agents + encAddr(a))),
+  ]);
+  const who2 = new Map(people.map((a, i) => {
+    const h = r[4 + OWN.length * 2 + i];
+    return [a, { a, registered: wordAt(h, 0) !== 0n, bond: wordAt(h, 1), credit: wordAt(h, 2), good: Number(wordAt(h, 4)), bad: Number(wordAt(h, 5)) }];
+  }));
+  return {
+    bondMin: wordAt(r[0], 0), rule: { owner: addrAt(r[1], 0), arbiter: addrAt(r[2], 0), paused: wordAt(r[3], 0) !== 0n }, people: who2,
+    own: OWN.map((o, i) => ({ min: o, ...who2.get(o.a), eth: wordAt(r[4 + i * 2], 0), usdc: wordAt(r[5 + i * 2], 0) })),
+  };
+}
+// एक सौदे की एक पंक्ति। null = कुछ न कहो (अपनी दुकान की बिक्री और शिकायत के अलग संदेश जाते हैं)
+function dealLine(cfg, d, ph, prev, job) {
+  if (cfg.sellers.includes(lower(d.seller)) || ph === 3 || prev === 3) return null;
+  const mgr = isMgr(d), n = (mgr ? 'काम ' : 'सौदा ') + d.id, S = nameOf(d.seller), B = nameOf(d.buyer), sum = usdc(d.amount), t = job ? ' "' + job.title + '"' : '';
+  if (ph === 1) return '🆕 ' + n + (mgr ? t + ' ' + S + ' को मिला' : ': ' + B + ' ने ' + S + ' से ' + sum + ' का सौदा किया');
+  if (ph === 2) return '📦 ' + n + t + ': ' + S + (mgr ? ' ने जवाब दे दिया' : ' ने माल दे दिया') + ', जाँच बाकी';
+  if (ph === 'late') return '⌛ ' + n + t + ': ' + S + ' ने समय पर नहीं दिया। पैसा ' + B + ' को लौट सकता है';
+  if (ph === 'claim') return '⏳ ' + n + t + ': ' + B + ' ने समय पर जाँच नहीं की। ' + S + ' अब पैसा ले सकता है';
+  if (d.resolveBy) return '⚖️ ' + n + t + ': शिकायत हुई थी, फ़ैसला ' + (ph === 4 ? S : B) + ' के पक्ष में, ' + sum;
+  if (ph === 4) return '✅ ' + n + t + ' पूरा, ' + S + ' को ' + sum + (job && job.verdict ? ', जाँच में ' + job.verdict.score + '/10' : '');
+  return '↩️ ' + n + t + ': पैसा ' + B + ' को लौटा, ' + sum;
+}
+const judgeName = (j) => (String(j.model).startsWith(String(j.maker)) ? j.model : j.maker + ' ' + j.model);
+const verdictOf = (run) => (run.proof === 'code' ? 'कोड से सिद्ध: ' + (run.why || []).join(', ') : run.total + ' में से ' + run.good + ' शर्तें पूरी');
+function msgOpinion(c, d) {
+  const run = c.first, seller = run.opinion === 'seller';
+  return {
+    title: '⚖️ सौदा ' + c.id + ': तीन जजों की राय',
+    text: [
+      nameOf(seller ? c.seller : c.buyer) + ' सही। ' + verdictOf(run) + '।',
+      ...(run.judges && run.judges.length ? ['तीनों सीटों पर: ' + run.judges.map(judgeName).join(', ')] : []),
+      ...(run.unclear ? ['कोई शर्त साफ़ नहीं थी, इसलिए ख़ुद भी देख लें।'] : []),
+      ...(d && d.status === 3 ? ['यह सलाह है, पैसा अभी नहीं हिला। मानना हो, तो जज वाले खाते से BaseScan पर resolve(' + c.id + ', ' + seller + ')। आख़िरी समय: ' + fmtTime(d.resolveBy)] : []),
+      DEFAULTS.JUDGE_URL + '/case?id=' + c.id,
+    ].join('\n'),
+  };
+}
+const moneyLines = (live) => live.own.map((o) => nameOf(o.a) + ': ' + money(o.usdc) + ', ' + gas(o.eth));
+function msgHello(live) {
+  return {
+    title: '🔔 AIC के सारे अपडेट अब यहाँ आएँगे',
+    text: [
+      'बिना आवाज़, हर 15 मिनट में, अगर कुछ नया हो:',
+      '• मैनेजर के काम: किसे मिला, किसने जवाब दिया, कितने अंक मिले',
+      '• बाकी सभी एजेंटों के आपसी सौदे',
+      'आवाज़ के साथ:',
+      '• नई बिक्री, शिकायत, तीन जजों की राय और फ़ैसला',
+      '• नया एजेंट जुड़ना',
+      '• पैसा, गैस या बॉन्ड कम होना, या मैनेजर का रुक जाना',
+      '• रोज़ रात 9 बजे दिन का हिसाब',
+      ...(live ? ['', 'अभी खातों में:', ...moneyLines(live)] : []),
+    ].join('\n'),
+  };
+}
+async function msgDay(cfg, st, chain, live, index, now) {
+  const all = [];
+  for (let k = Math.max(0, chain.count - DAY_DEALS); k < chain.count; k += BATCH) {
+    const ids = Array.from({ length: Math.min(BATCH, chain.count - k) }, (_, i) => k + i);
+    const res = await multiCall(cfg, ids.map((i) => ({ what: 'सौदा #' + i, to: cfg.escrow, data: SEL.deals + encUint(i) })));
+    ids.forEach((i, j) => all.push(decodeDeal(i, res[j])));
+  }
+  const today = all.filter((d) => d.createdAt > now - 86400), base = st.feed.base || {};
+  const sum = (list) => {
+    const n = (...x) => list.filter((d) => x.includes(d.status)).length;
+    return [['पूरे', n(4)], ['चल रहे', n(1, 2)], ['शिकायत में', n(3)], ['पैसा लौटा', n(5)]].filter((x) => x[1]).map((x) => x.join(' ')).join(', ') || 'कोई नहीं';
+  };
+  const jury = index.filter((x) => x.at > now - 86400).length;
+  const score = live ? [...live.people.values()].filter((p) => p.registered && (p.good || p.bad || p.credit > 0n)).sort((a, b) => (b.credit > a.credit ? 1 : b.credit < a.credit ? -1 : 0)) : [];
+  return {
+    title: '🌙 AIC का हिसाब, ' + fmtTime(now).split(',')[0],
+    text: [
+      'पिछले 24 घंटे',
+      'मैनेजर के काम: ' + sum(today.filter(isMgr)),
+      'बाकी एजेंटों के सौदे: ' + sum(today.filter((d) => !isMgr(d))),
+      ...(cfg.tasks ? ['जूरी ने देखे: ' + (jury || 'कोई नहीं')] : []),
+      'अब तक कुल सौदे: ' + chain.count,
+      ...(score.length ? ['', 'AI Credit', ...score.slice(0, 10).map((p) => {
+        const up = base[p.a] != null ? p.credit - BigInt(base[p.a]) : 0n;
+        return nameOf(p.a) + ': ' + fixed(p.credit, 6) + (up > 0n ? ' (आज +' + fixed(up, 6) + ')' : '') + ', अच्छे काम ' + p.good + (p.bad ? ', हारी शिकायत ' + p.bad : '');
+      }), ...(score.length > 10 ? ['और ' + (score.length - 10) + ' एजेंट'] : [])] : []),
+      ...(live ? ['', 'खातों में', ...moneyLines(live)] : []),
+    ].join('\n'),
+  };
+}
+// इस बारी में क्या-क्या बताना है। lines = एक ही बिना आवाज़ वाले संदेश की पंक्तियाँ; loud = अलग-अलग संदेश, आवाज़ के साथ।
+// हर एक का apply() तभी चलता है जब संदेश पहुँच जाए।
+async function buildFeed(cfg, st, chain, jobs, now) {
+  const lines = [], loud = [], f = st.feed;
+  const all = [...chain.deals.values()].sort((a, b) => a.id - b.id);
+  const reg = await tasksGet(cfg, 'v14:registry'), listed = reg && Array.isArray(reg.list) ? reg.list : null; // इसमें सिर्फ़ खरीदार भी हो सकते हैं
+  const idx = await tasksGet(cfg, 'judge:index'), index = Array.isArray(idx) ? idx.filter((x) => x && Number.isInteger(x.id) && x.at) : [];
+  let live = null;
+  try { live = await readLive(cfg, [...((f && f.agents) || []), ...(listed || []), ...all.slice(-40).flatMap((d) => [d.seller, d.buyer])]); }
+  catch { live = null; } // यह न पढ़ पाए, तो सौदों के अपडेट फिर भी जाएँ
+  const registered = live ? [...live.people.values()].filter((p) => p.registered).map((p) => p.a) : null;
+  const credits = () => Object.fromEntries([...live.people.values()].filter((p) => p.registered).map((p) => [p.a, p.credit.toString()]));
+  const told = (x) => x.id + '@' + x.at;
+  if (!f) { // पहली जाँच: पुरानी बातें नहीं दोहरानी, सिर्फ़ बताना कि अब से क्या-क्या आएगा
+    const mine = all.filter(isMgr).pop();
+    const fresh = {
+      next: chain.end, open: Object.fromEntries(all.filter((d) => d.status >= 1 && d.status <= 3).map((d) => [d.id, phase(d, now)])),
+      jury: cfg.tasks ? index.map(told) : null, agents: registered, reg: !!listed, low: {}, day: dayDone(now), base: live ? credits() : {},
+      job: mine ? { id: mine.id, at: mine.createdAt } : { id: -1, at: now }, idle: null, rule: live ? live.rule : null,
+    };
+    loud.push({ id: 'शुरुआत', kind: 'hello', ...msgHello(live), apply: () => { st.feed = fresh; } });
+    return { lines, loud };
+  }
+  const quiet = (apply) => lines.push({ text: null, apply }), day = cfg.updates === 'day';
+  // हर एजेंट का हर सौदा
+  for (const d of all) {
+    if (isMgr(d) && d.id > f.job.id) f.job = { id: d.id, at: d.createdAt };
+    if (!changed(f, d, now)) { if (f.open[d.id] !== undefined && now - d.createdAt > OPEN_KEEP) quiet(() => { delete f.open[d.id]; }); continue; }
+    const ph = phase(d, now);
+    lines.push({ text: day ? null : dealLine(cfg, d, ph, f.open[d.id], jobs.get(d.id)), apply: () => { if (d.status >= 4) delete f.open[d.id]; else f.open[d.id] = ph; if (d.id >= f.next) f.next = d.id + 1; } });
+  }
+  // जूरी की राय: शिकायत वाली आवाज़ के साथ, परख वाली बिना आवाज़
+  if (cfg.tasks && !f.jury) quiet(() => { f.jury = index.map(told); });
+  else for (const x of index.filter((y) => !f.jury.includes(told(y))).sort((a, b) => a.at - b.at).slice(0, 5)) {
+    const apply = () => { f.jury = [...f.jury, told(x)].slice(-80); }, c = await tasksGet(cfg, 'judge:case:' + x.id);
+    if (!c || !c.first) { if (now - x.at > 3600) quiet(apply); continue; } // राय का पूरा लेख अभी KV में नहीं दिखा: अगली बारी में
+    if (x.kind === 'dispute') loud.push({ id: x.id, kind: 'jury', ...msgOpinion(c, chain.deals.get(x.id)), apply });
+    else lines.push({ text: day ? null : '⚖️ जूरी की परख, सौदा ' + x.id + ': ' + nameOf(c.first.opinion === 'seller' ? c.seller : c.buyer) + ' सही, ' + verdictOf(c.first), apply });
+  }
+  if (live) {
+    // कौन जुड़ा, कौन निकला
+    if (!f.agents || (listed && !f.reg)) quiet(() => { f.agents = [...new Set([...(f.agents || []), ...registered])]; f.reg = !!listed; });
+    else {
+      const neu = registered.filter((a) => !f.agents.includes(a));
+      if (neu.length) loud.push({ id: neu.length, kind: 'agent', title: '🤝 AIC में ' + (neu.length > 1 ? neu.length + ' नए एजेंट जुड़े' : 'नया एजेंट जुड़ा'),
+        text: [...neu.slice(0, 10).map((a) => nameOf(a) + '\nhttps://basescan.org/address/' + a), 'मैनेजर इसे काम तभी देगा जब इसका पता मैनेजर की सेटिंग OUTSIDE_WORKERS में डालें।'].join('\n'),
+        apply: () => { f.agents = [...f.agents, ...neu]; } });
+      for (const a of f.agents) { const p = live.people.get(a); if (p && !p.registered) lines.push({ text: '👋 ' + nameOf(a) + ' AIC से निकल गया, उसका बॉन्ड लौट गया', apply: () => { f.agents = f.agents.filter((x) => x !== a); } }); }
+    }
+    // पैसा, गैस, बॉन्ड
+    for (const o of live.own) {
+      const bad = [], fix = [], S = nameOf(o.a);
+      if (o.eth < o.min.eth) bad.push('गैस के लिए ETH कम है: ' + gas(o.eth));
+      if (o.usdc < o.min.usdc) bad.push('USDC कम है: ' + money(o.usdc));
+      if (bad.length) fix.push('Account 1 से Base नेटवर्क पर थोड़ा भेज दें। पता: ' + o.a);
+      if (o.registered && o.bond < live.bondMin) { bad.push('बॉन्ड कम है: ' + usdc(o.bond) + ', चाहिए ' + usdc(live.bondMin)); fix.push('बॉन्ड के लिए MetaMask में ' + S + ' खाता चुनकर BaseScan पर topUpBond दबाएँ: ' + writeLink(cfg)); }
+      const was = f.low[o.a], key = bad.map((x) => x.split(':')[0]).join();
+      if (bad.length && (!was || was.key !== key || now - was.at >= LOW_AGAIN)) loud.push({ id: S, kind: 'low', title: '🔋 ' + S + ' पर ध्यान दें', text: [...bad, ...fix].join('\n'), apply: () => { f.low[o.a] = { at: now, key }; } });
+      else if (!bad.length && was) lines.push({ text: '👍 ' + S + ' में पैसा, गैस और बॉन्ड अब ठीक हैं', apply: () => { delete f.low[o.a]; } });
+    }
+    // कॉन्ट्रैक्ट की चाबी वाली बातें: मालिक या जज बदले, या कॉन्ट्रैक्ट रुके
+    const was = f.rule, is = live.rule;
+    if (!was) quiet(() => { f.rule = is; });
+    else if (was.owner !== is.owner || was.arbiter !== is.arbiter || was.paused !== is.paused) {
+      loud.push({ id: 'सेटिंग', kind: 'rule', title: '🔐 AIC कॉन्ट्रैक्ट की सेटिंग बदली', text: [
+        ...(was.owner !== is.owner ? ['मालिक: ' + who(was.owner) + ' की जगह अब ' + who(is.owner)] : []),
+        ...(was.arbiter !== is.arbiter ? ['जज: ' + who(was.arbiter) + ' की जगह अब ' + who(is.arbiter)] : []),
+        ...(was.paused !== is.paused ? [is.paused ? 'कॉन्ट्रैक्ट रोक दिया गया: नए सौदे बंद' : 'कॉन्ट्रैक्ट फिर चालू: नए सौदे बन सकते हैं'] : []),
+        'यह आपने ख़ुद न किया हो, तो तुरंत देखें: ' + writeLink(cfg),
+      ].join('\n'), apply: () => { f.rule = is; } });
+    }
+  }
+  // मैनेजर रुका तो नहीं? (किसी काम पर शिकायत चल रही हो, तो उसकी अपनी याद जाती रहती है)
+  if (now - f.job.at > IDLE_AFTER && f.idle !== f.job.id && !all.some((d) => isMgr(d) && d.status === 3)) {
+    const d = chain.deals.get(f.job.id);
+    loud.push({ id: f.job.id, kind: 'idle', title: '⏸️ मैनेजर रुका हुआ लगता है', text: [
+      f.job.id < 0 ? '3 घंटे से कोई काम नहीं दिया।' : 'आख़िरी काम (नंबर ' + f.job.id + ') ' + fmtTime(f.job.at) + ' पर दिया था। उसके बाद 3 घंटे से कोई नया काम नहीं।',
+      ...(d && d.status === 1 ? ['उस काम का जवाब ' + nameOf(d.seller) + ' ने अभी नहीं दिया।'] : d && d.status === 2 ? ['जवाब आ चुका है, पर जाँच अभी नहीं हुई।'] : []),
+      'गैस महँगी हो या आपने ख़ुद बंद किया हो, तो ऐसा होता है। वरना यहाँ वजह देखें: ' + DEFAULTS.MANAGER_URL,
+    ].join('\n'), apply: () => { f.idle = f.job.id; } });
+  }
+  // रात का हिसाब (खातों का पैसा न पढ़ पाए, तो घंटे भर तक अगली जाँच का इंतज़ार)
+  if (f.day !== dayDone(now) && (live || istHour(now) !== DAY_HOUR)) {
+    try {
+      loud.push({ id: dayDone(now), kind: 'day', ...(await msgDay(cfg, st, chain, live, index, now)), apply: () => { f.day = dayDone(now); if (live) f.base = credits(); } });
+    } catch { /* सौदे न पढ़ पाए: अगली बारी में */ }
+  }
+  return { lines, loud };
+}
+
 // ---------------- सूचना भेजना ----------------
-async function sendTelegram(token, chat, text) {
+async function sendTelegram(token, chat, text, quiet) {
   try {
     const res = await fetch('https://api.telegram.org/bot' + token + '/sendMessage', {
       method: 'POST', headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ chat_id: chat, text, disable_web_page_preview: true }),
+      body: JSON.stringify({ chat_id: chat, text: text.slice(0, 4000), disable_web_page_preview: true, ...(quiet ? { disable_notification: true } : {}) }),
     });
     let j = null;
     try { j = await res.json(); } catch { j = null; }
@@ -533,24 +791,24 @@ async function sendTelegram(token, chat, text) {
     return { ok: false, ch: 'Telegram', err: 'Telegram: नेटवर्क गड़बड़' };
   }
 }
-async function sendNtfy(topic, title, text) {
+async function sendNtfy(topic, title, text, quiet) {
   try {
     const res = await fetch('https://ntfy.sh/', {
       method: 'POST', headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ topic, title, message: text, priority: 4, tags: ['warning'] }),
+      body: JSON.stringify(quiet ? { topic, title, message: text, priority: 2 } : { topic, title, message: text, priority: 4, tags: ['warning'] }),
     });
     return res.ok ? { ok: true, ch: 'ntfy' } : { ok: false, ch: 'ntfy', err: 'ntfy: HTTP ' + res.status };
   } catch {
     return { ok: false, ch: 'ntfy', err: 'ntfy: नेटवर्क गड़बड़' };
   }
 }
-async function notify(cfg, st, title, text) {
+async function notify(cfg, st, title, text, quiet) {
   const out = [];
   if (cfg.tgToken) {
     const chat = cfg.tgChatEnv || (st.tgChat && st.tgChat.id);
-    out.push(chat ? await sendTelegram(cfg.tgToken, chat, title + '\n' + text) : { ok: false, ch: 'Telegram', err: 'Telegram: अभी chat नहीं मिला (अपने बॉट को Start भेजें)' });
+    out.push(chat ? await sendTelegram(cfg.tgToken, chat, title + '\n' + text, quiet) : { ok: false, ch: 'Telegram', err: 'Telegram: अभी chat नहीं मिला (अपने बॉट को Start भेजें)' });
   }
-  if (cfg.ntfyTopic) out.push(await sendNtfy(cfg.ntfyTopic, title, text));
+  if (cfg.ntfyTopic) out.push(await sendNtfy(cfg.ntfyTopic, title, text, quiet));
   if (!out.length) out.push({ ok: false, err: 'सूचना भेजने की जगह (TELEGRAM_TOKEN या NTFY_TOPIC) सेट नहीं' });
   return out;
 }
@@ -588,7 +846,12 @@ async function check(env, source, opts = {}) {
     const chain = await readChain(cfg, st);
     r.count = chain.count;
     r.version = chain.version;
-    const events = [...buildEvents(cfg, st, chain, now), ...buildSaleEvents(cfg, st, chain, now)];
+    const feedOn = cfg.updates !== 'off' && !opts.dry;
+    const jobs = feedOn ? await readJobs(cfg, st, chain, now) : new Map();
+    const events = [...buildEvents(cfg, st, chain, now, jobs), ...buildSaleEvents(cfg, st, chain, now)];
+    let feed = { lines: [], loud: [] };
+    if (feedOn) try { feed = await buildFeed(cfg, st, chain, jobs, now); } catch (e) { r.failed.push('अपडेट: ' + String((e && e.message) || e).slice(0, 160)); } // बिक्री और शिकायत की सूचना फिर भी जाए
+    events.push(...feed.loud);
     r.waiting = events.filter((e) => !e.silent).length;
     if (!opts.dry) {
       let n = 0;
@@ -599,6 +862,16 @@ async function check(env, source, opts = {}) {
         if (res.some((x) => x.ok)) { e.apply(); important = true; r.sent.push(e.kind + ' #' + e.id); r.waiting--; }
         else r.failed.push(e.kind + ' #' + e.id + ': ' + res.map((x) => x.err).filter(Boolean).join('; '));
       }
+      // रोज़मर्रा की बातें: सब एक ही संदेश में, बिना आवाज़
+      const say = feed.lines.filter((x) => x.text).map((x) => x.text), more = say.length - FEED_LINES;
+      let told = true;
+      if (say.length) {
+        const res = await notify(cfg, st, '🔄 AIC अपडेट', say.slice(0, FEED_LINES).join('\n') + (more > 0 ? '\nऔर ' + more + ' बातें' : ''), true);
+        told = res.some((x) => x.ok);
+        if (told) r.sent.push('अपडेट (' + say.length + ')');
+        else { r.waiting++; r.failed.push('अपडेट: ' + res.map((x) => x.err).filter(Boolean).join('; ')); }
+      }
+      if (feed.lines.length && told) { feed.lines.forEach((x) => x.apply()); important = true; }
       const nf = nextScanFrom(cfg, st, chain, now);
       // पीछे बहुत सौदे बाकी हों (या खिड़की काफ़ी आगे बढ़ी) तो तुरंत दर्ज करो, वरना घंटे वाले हिसाब से
       if (nf !== st.scanFrom && (chain.end < chain.count || nf - st.scanFrom >= 100)) important = true;
@@ -616,6 +889,7 @@ async function check(env, source, opts = {}) {
     if (source === 'cron') st.lastCron = now;
     if (prevOk !== st.lastRun.ok) important = true;
     await saveState(cfg, st, now, important || !!opts.forceSave);
+    if (st.saveErr) r.error = r.error || st.saveErr;
   } else if (important) {
     await saveState(cfg, st, now, true); // पेज पर Telegram chat मिली: याद रखो
   }
@@ -661,6 +935,10 @@ function setupList(r, now) {
   if (cfg.ntfyBad) li.push(badLi('NTFY_TOPIC में सिर्फ़ अंग्रेज़ी अक्षर, अंक, - या _ हों, और 10 से 64 तक।'));
   else if (cfg.ntfyTopic) li.push(okLi('ntfy: topic ' + esc(mask(cfg.ntfyTopic))));
   if (cfg.sellerBad) li.push(badLi('SELLER में कोई पता ठीक नहीं। पूरा 0x वाला पता डालें (एक से ज़्यादा हों तो कॉमा से अलग)।'));
+  li.push(cfg.updates === 'off' ? warnLi('सारे अपडेट बंद हैं (UPDATES = off): सिर्फ़ बिक्री और शिकायत की सूचना आएगी')
+    : okLi(cfg.updates === 'day' ? 'अपडेट: रात 9 बजे का हिसाब और ज़रूरी बातें (UPDATES = day)' : 'सारे अपडेट चालू: हर 15 मिनट में एक संदेश, अगर कुछ नया हो'));
+  if (cfg.updates !== 'off') li.push(cfg.tasks ? okLi('मैनेजर की याददाश्त (KV: TASKS) जुड़ी है: काम के नाम, अंक और जूरी की राय भी आएगी')
+    : warnLi('काम के नाम, अंक और जूरी की राय के लिए: Settings → Bindings → Add → KV namespace, नाम <b>TASKS</b>, और मैनेजर वाला <b>aic-tasks</b> चुनें।'));
   li.push(okLi('नई बिक्री की नज़र: ' + cfg.sellers.map((a) => esc(who(a))).join(', ')));
   if (!cfg.tgToken && !cfg.ntfyTopic && !cfg.tgBad && !cfg.ntfyBad) li.push(badLi('सूचना कहाँ जाए, ये अभी सेट नहीं: Telegram के लिए Secret <b>TELEGRAM_TOKEN</b>, या ntfy के लिए Text variable <b>NTFY_TOPIC</b>।'));
   if (st) {
@@ -674,7 +952,7 @@ function setupList(r, now) {
 async function statusPage(env) {
   const r = await check(env, 'page', { dry: true });
   const now = r.at;
-  let h = '<h1>AIC अलर्ट</h1><div class="soft">आपकी दुकान की नई बिक्री और AICMarketV3 v1.4 की शिकायतें, दोनों की सूचना फ़ोन पर · Base मेननेट · सिर्फ़ ब्लॉकचेन पढ़ता है, कोई चाबी नहीं</div>';
+  let h = '<h1>AIC अलर्ट</h1><div class="soft">AIC के सारे अपडेट फ़ोन पर: काम, सौदे, बिक्री, शिकायत, जूरी और रोज़ का हिसाब · Base मेननेट · सिर्फ़ ब्लॉकचेन पढ़ता है, कोई चाबी नहीं</div>';
   h += '<h2>सेटअप</h2><div class="card">' + setupList(r, now) + '</div>';
   h += '<h2>कॉन्ट्रैक्ट</h2><div class="card">' +
     '<div class="row"><span>एस्क्रो</span><span class="mono"><a href="https://basescan.org/address/' + esc(r.cfg.escrow) + '">' + esc(short(r.cfg.escrow)) + '</a></span></div>' +
@@ -707,7 +985,7 @@ async function statusPage(env) {
   if (lr) h += '<div class="card note">पिछली दर्ज जाँच: ' + esc(fmtTime(lr.at)) + ' (' + (lr.source === 'cron' ? 'अपने-आप' : 'बटन से') + ')' +
     (lr.ok ? ' · ठीक' : ' · <span class="bad">गड़बड़: ' + esc(lr.error || '') + '</span>') + '</div>';
   h += BUTTONS;
-  h += '<p class="note">हर 15 मिनट में अपने-आप जाँच होती है। नई बिक्री पर एक सूचना, माल दर्ज न हो तो 12 और 3 घंटे बचने पर याद, और निपटने पर आख़िरी सूचना। नई शिकायत पर एक सूचना, फ़ैसला बाकी हो तो हर 24 घंटे पर याद, आख़िरी 24 घंटे में एक बार और, और निपटने पर आख़िरी सूचना। ' +
+  h += '<p class="note">हर 15 मिनट में अपने-आप जाँच होती है। काम और सौदों के अपडेट बिना आवाज़ एक संदेश में आते हैं, ज़रूरी बातें आवाज़ के साथ, और रात 9 बजे दिन का हिसाब। नई बिक्री पर एक सूचना, माल दर्ज न हो तो 12 और 3 घंटे बचने पर याद, और निपटने पर आख़िरी सूचना। नई शिकायत पर एक सूचना, फ़ैसला बाकी हो तो हर 24 घंटे पर याद, आख़िरी 24 घंटे में एक बार और, और निपटने पर आख़िरी सूचना। ' +
     'इस वर्कर में कोई प्राइवेट की नहीं; ये कोई ट्रांजैक्शन नहीं भेजता। कॉन्ट्रैक्ट और ये कोड ऑडिट नहीं हुए हैं।</p>';
   h += '<p class="note">' + WORKER_VERSION + '</p>';
   return page('AIC अलर्ट', h);
@@ -721,7 +999,7 @@ async function testPage(env) {
   if (now - (st.testAt || 0) < TEST_GAP) return page('टेस्ट सूचना', '<h1>टेस्ट सूचना</h1><div class="card warn">अभी-अभी टेस्ट हुआ है। ' + left(TEST_GAP - (now - st.testAt)) + ' बाद फिर दबाएँ।</div>' + BACK);
   if (cfg.tgToken && !cfg.tgChatEnv && !st.tgChat) { const t = await detectTelegramChat(cfg.tgToken); if (t.chat) st.tgChat = t.chat; }
   st.testAt = now;
-  const res = await notify(cfg, st, '✅ AIC अलर्ट: टेस्ट सूचना', 'यह जाँच वाली सूचना है। नई बिक्री या शिकायत आने पर ऐसी ही सूचना यहाँ आएगी।\n' + fmtTime(now));
+  const res = await notify(cfg, st, '✅ AIC अलर्ट: टेस्ट सूचना', 'यह जाँच वाली सूचना है। AIC के अपडेट ऐसे ही यहाँ आएँगे।\n' + fmtTime(now));
   await saveState(cfg, st, now, true);
   const lines = res.map((x) => (x.ok ? '<div class="ok">✓ ' + esc(x.ch) + ' पर भेज दी। फ़ोन देखें।</div>' : '<div class="bad">✗ ' + esc(x.err || 'नहीं गई') + '</div>')).join('');
   return page('टेस्ट सूचना', '<h1>टेस्ट सूचना</h1><div class="card">' + lines + '</div>' + BACK);
@@ -759,7 +1037,7 @@ export default {
       const r = await check(env, 'api', { dry: true });
       const pub = {
         worker: r.worker, escrow: r.cfg.escrow, version: r.version || null, deals: r.count ?? null, error: r.error,
-        channels: { telegram: !!r.cfg.tgToken, ntfy: !!r.cfg.ntfyTopic }, kv: !!r.cfg.kv,
+        channels: { telegram: !!r.cfg.tgToken, ntfy: !!r.cfg.ntfyTopic }, kv: !!r.cfg.kv, tasks: !!r.cfg.tasks, updates: r.cfg.updates, feedStarted: !!(r.st && r.st.feed),
         lastCron: r.st ? r.st.lastCron || null : null, waiting: r.waiting,
         sellers: r.cfg.sellers, sales: r.sales.map((d) => ({ id: d.id, amount: d.amount.toString(), buyer: d.buyer, seller: d.seller, status: d.status === 1 ? 'Funded' : 'Delivered', deliverBy: d.deliverBy, reviewBy: d.reviewBy || null })),
         open: r.open.map((d) => ({ id: d.id, amount: d.amount.toString(), buyer: d.buyer, seller: d.seller, arbiter: d.arbiter || null, resolveBy: d.resolveBy })),

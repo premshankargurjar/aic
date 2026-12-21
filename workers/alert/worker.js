@@ -76,8 +76,8 @@ const DEFAULTS = {
   USDC: '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913',      // Base USDC (खातों का पैसा देखने के लिए)
   JUDGE_URL: 'https://aic-judge.prem-s-gurjar.workers.dev', // जूरी का पेज (राय के साथ इसका लिंक जाता है)
   MANAGER_URL: 'https://aic-manager.prem-s-gurjar.workers.dev',
-  SALE_CONTRACT: '',                                       // AICMarketV3 v1.5: सादे x402 वाली दुकान (खाली हो, तो यह हिस्सा बंद)
-  SALE_SHOP: '',                                           // उस दुकान का अपना छोटा खाता: गैस और जमानत पर नज़र
+  SALE_CONTRACT: '0x6611f74ccc619555C7E5F1249919d30B3D3889db',                                       // AICMarketV3 v1.5: सादे x402 वाली दुकान (खाली हो, तो यह हिस्सा बंद)
+  SALE_SHOP: '0x2c5d28C456270B33f28BFD33120014A501DdFe53',                                           // उस दुकान का अपना छोटा खाता: गैस और जमानत पर नज़र
 };
 const PLAIN_VERSION = 'AICMarketV3-1.5';
 const PLAIN_SCAN = 200;                    // एक बारी में नई दुकान के ज़्यादा से ज़्यादा इतने नए सौदे
@@ -116,6 +116,7 @@ const NAMES = {
   '0x121c1135724a0259a4c560ccbd2a0af3a1e8f89f': 'Agent B',
   '0xd701cba5cef6670605cc78bf31571d0bc7fa7153': 'Manager',
   '0xd5c753c29c19486afb1ee5c9b5b6fef9682416e0': 'Judge',
+  '0x2c5d28c456270b33f28bfd33120014a501ddfe53': 'नई दुकान',
 };
 
 // अपने खाते। गैस (eth, wei में) या पैसा (usdc, 6 दशमलव) इससे कम हो, या बॉन्ड पूरा न हो, तो बताओ

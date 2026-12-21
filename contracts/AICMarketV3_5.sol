@@ -107,7 +107,7 @@ contract AICMarketV3 {
     }
     Deal[] private _deals;
 
-    /// What deals(id) returns: the 12 words of v1.4 in the same order, then `signed`.
+    // What deals(id) returns: the 12 words of v1.4 in the same order, then `signed`.
     struct DealView {
         address buyer;
         address seller;
@@ -134,7 +134,7 @@ contract AICMarketV3 {
     }
     Rules[] private _rules;
 
-    /// The payment of a buyer, as signed in x402.
+    // The payment of a buyer, as signed in x402.
     struct Payment {
         address buyer;
         uint256 amount;
@@ -145,8 +145,8 @@ contract AICMarketV3 {
                            // true: signed for this seller and these terms (ReceiveWithAuthorization, nonce = saleNonce())
         bytes signature;
     }
-    /// A signature that lets somebody else send the call: EIP-3009 ReceiveWithAuthorization to this contract,
-    /// nonce = nonceFor(...), value = the bond, the stake, or 0 when it is only a "yes".
+    // A signature that lets somebody else send the call: EIP-3009 ReceiveWithAuthorization to this contract,
+    // nonce = nonceFor(...), value = the bond, the stake, or 0 when it is only a "yes".
     struct Signed {
         uint256 validAfter;
         uint256 validBefore;

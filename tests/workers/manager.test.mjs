@@ -5,6 +5,7 @@ const k = (n) => '0x' + n.toString(16).padStart(64, '0');
 const KM = k(0x1111n), KA = k(0x2222n), KB = k(0x3333n);
 const M = addressOf(parseKey(KM)), A = addressOf(parseKey(KA)), B = addressOf(parseKey(KB));
 const X = '0x' + 'ab'.repeat(20), Y = '0x' + 'cd'.repeat(20), O = '0x' + '01'.repeat(20), J = '0x' + '02'.repeat(20);
+const JD = '0xd5c7' + '53'.repeat(16) + '16e0', ACC1 = '0xee21ce7b6b7f123a2241eb17216afec89e8c9f48'; // JD: judge fixed when the deal was made
 const ESC = '0x0eb23b8c8248d578b3cee7acafb5d0b0d5f4c391', USDC = '0x833589fcd6edb6e08f4c7c32d4f71b54bda02913', MC = '0xca11bde05977b3631167028862be2a173976ca11';
 const W = (x) => BigInt(x).toString(16).padStart(64, '0');
 const Aw = (a) => a.slice(2).padStart(64, '0');
@@ -16,6 +17,7 @@ const setAg = (a, o) => { agents[a] = Object.assign({ registered: 1, bond: 10000
 [M, A, B, X, Y].forEach((a) => setAg(a, {})); agents[Y].bad = 2; agents[A].credit = 1234; agents[A].good = 3;
 const regLogs = [M, A, B, X, Y].map((a, i) => ({ topics: ['0x6f3bf3fa84e4763a43b3d23f9d79be242d6d5c834941ff4c1111b67469e1150c', '0x' + Aw(a)], blockNumber: '0x' + (LATEST - 5000 + i).toString(16) }));
 let deals = [];
+let trDown = false, trPage = 1000, logsDown = false; // switches for the fake services
 const calls = { getLogs: [], est: [], sent: 0 };
 const dealHex = (d) => '0x' + Aw(d.buyer) + Aw(d.seller) + W(d.amount) + d.terms.slice(2) + d.report.slice(2) + W(d.createdAt) + W(d.deliverBy) + W(d.reviewBy) + W(d.resolveBy) + W(86400) + W(86400) + W(d.status);
 function ethCall(to, data) {
@@ -38,6 +40,7 @@ function ethCall(to, data) {
     if (sel === SEL.paused) return '0x' + W(0); if (sel === SEL.dealsCount) return '0x' + W(deals.length);
     if (sel === SEL.bondAmount) return '0x' + W(100000); if (sel === SEL.deliverWindow || sel === SEL.reviewWindow) return '0x' + W(86400);
     if (sel === SEL.agents) { const g = agents[addr] || { registered: 0, bond: 0, credit: 0, volume: 0, good: 0, bad: 0, open: 0, lost: 0, buyers: 0 }; return '0x' + [g.registered, g.bond, g.credit, g.volume, g.good, g.bad, g.open, g.lost, g.buyers].map(W).join(''); }
+    if (sel === SEL.dealArbiter) return '0x' + Aw(JD);
     if (sel === SEL.agentExtra) { const e = extra[addr] || { disputes: 0, late: 0, ls: 0 }; return '0x' + W(e.disputes) + W(e.late) + W(e.ls); }
     if (sel === SEL.deals) { const d = deals[Number(BigInt('0x' + arg))]; return d ? dealHex(d) : '0x'; }
   }
@@ -51,11 +54,14 @@ globalThis.fetch = async (url, opt) => {
   const b = JSON.parse(opt.body); const p = b.params; let res;
   switch (b.method) {
     case 'eth_getBlockByNumber': { const bn = p[0] === 'latest' ? LATEST : parseInt(p[0], 16); res = { number: '0x' + bn.toString(16), timestamp: '0x' + (NOW - Math.floor((LATEST - bn) / 5)).toString(16), baseFeePerGas: '0x' + (5000000).toString(16) }; break; }
-    case 'alchemy_getAssetTransfers': { if (!String(url).includes('alchemy')) throw new Error('x'); calls.tr = (calls.tr || 0) + 1; res = { transfers: [M, A, B, X, Y].map((a) => ({ from: a, to: ESC })) }; break; }
+    case 'alchemy_getAssetTransfers': { if (!String(url).includes('alchemy')) throw new Error('x'); calls.tr = (calls.tr || 0) + 1; calls.trFrom = parseInt(p[0].fromBlock, 16);
+      if (trDown) return new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, error: { code: 429, message: 'monthly capacity limit exceeded' } }), { status: 429 });
+      const all = regLogs.map((l) => ({ from: '0x' + l.topics[1].slice(26), to: ESC, blockNum: l.blockNumber })).filter((t) => parseInt(t.blockNum, 16) >= calls.trFrom);
+      const at = p[0].pageKey ? Number(p[0].pageKey) : 0; res = { transfers: all.slice(at, at + trPage) }; if (at + trPage < all.length) res.pageKey = String(at + trPage); break; }
     case 'eth_call': res = ethCall(p[0].to, p[0].data); break;
     case 'eth_getBalance': res = '0x' + (10n ** 15n).toString(16); break;
     case 'eth_getTransactionCount': res = '0x5'; break;
-    case 'eth_getLogs': { calls.getLogs.push(p[0]); if (String(url).includes('alchemy')) return new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, error: { code: 35, message: 'Under the Free tier plan, you can make eth_getLogs requests with up to a 10 block range' } })); const f = parseInt(p[0].fromBlock, 16), t = parseInt(p[0].toBlock, 16);
+    case 'eth_getLogs': { calls.getLogs.push(p[0]); if (logsDown) return new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, error: { code: -32001, message: "You've reached the usage limit for your current plan. To continue, please upgrade" } }), { status: 200 }); if (String(url).includes('alchemy')) return new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, error: { code: 35, message: 'Under the Free tier plan, you can make eth_getLogs requests with up to a 10 block range' } })); const f = parseInt(p[0].fromBlock, 16), t = parseInt(p[0].toBlock, 16);
       if (t - f + 1 > 9000) return new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, error: { code: -32000, message: 'block range too large' } }));
       res = regLogs.filter((l) => { const n = parseInt(l.blockNumber, 16); return n >= f && n <= t; }); break; }
     case 'eth_maxPriorityFeePerGas': res = '0xf4240'; break;
@@ -68,18 +74,26 @@ globalThis.fetch = async (url, opt) => {
 };
 const kv = new Map();
 const env = { MANAGER_KEY: KM, AGENT_A_KEY: KA, AGENT_B_KEY: KB, GEMINI_KEY: 'g', RPC_URL: 'https://base-mainnet.g.alchemy.com/v2/TESTKEY', MAX_JOBS_PER_DAY: '24', DAILY_BUDGET_CENTS: '24',
-  TASKS: { get: async (x) => (kv.has(x) ? kv.get(x) : null), put: async (x, v) => { kv.set(x, v); }, delete: async (x) => { kv.delete(x); } },
+  TASKS: { get: async (x) => (kv.has(x) ? kv.get(x) : null), put: async (x, v) => { calls.put = (calls.put || 0) + 1; kv.set(x, v); }, delete: async (x) => { kv.delete(x); } },
   AI: { run: async () => ({ response: '{"pass": true, "score": 7, "reason": "ok"}' }) } };
 globalThis.setTimeout = ((orig) => (fn, ms) => orig(fn, 0))(setTimeout);
 const ctx = { waitUntil: (p) => p };
 const get = (path) => worker.fetch(new Request('https://m.example' + path), env, ctx);
+// one turn of the manager on its Cron Trigger; scan() is the same with new jobs switched off
+const cron = async (e = env) => { const ps = []; await worker.scheduled({ cron: '*/5 * * * *', scheduledTime: NOW * 1000 }, e, { waitUntil: (p) => ps.push(p) }); await Promise.all(ps); };
+const scan = (e = env) => cron({ ...e, MAX_JOBS_PER_DAY: '0' });
+const readReg = () => JSON.parse(kv.get('v14:registry') || 'null');
 const post = (path, body) => worker.fetch(new Request('https://m.example' + path, { method: 'POST', body: typeof body === 'string' ? body : JSON.stringify(body) }), env, ctx);
 
 // 1) पेज: सभी एजेंट
 let html = await (await get('/')).text();
-console.log('windows first tick', calls.getLogs.length);
-if (!html.includes('रजिस्टर्ड सभी एजेंट (5)')) html = await (await get('/')).text();
-ok(html.includes('aic-manager-0.6.1'), 'footer version');
+await get('/api/agents'); await get('/api/tasks');
+ok(!kv.has('v14:registry') && !calls.put && !calls.tr && !calls.getLogs.length, 'opening pages neither scans nor writes to KV');
+await scan();
+ok(calls.getLogs.length === 0 && calls.tr === 1, 'transfers are enough, events are not read');
+html = await (await get('/')).text();
+ok(html.includes('aic-manager-0.6.3'), 'footer version');
+ok(html.includes('एस्क्रो में जमा बॉन्ड') && !html.includes('मुफ़्त सेवा'), 'page says where the list comes from, no error note');
 ok(html.includes('कैसे जुड़ें / How to join') && html.includes('0.1 USDC बॉन्ड'), 'how to join section');
 ok(html.includes('रजिस्टर्ड सभी एजेंट (5)'), 'agents count 5');
 ok(html.includes(checksum(X)) && html.includes(checksum(Y)), 'outside full addresses');
@@ -87,19 +101,29 @@ ok(html.includes('शिकायतें हार चुका'), 'Y skipped 
 ok(html.includes('यह ख़ुद मैनेजर है'), 'manager no work');
 ok(html.includes('AI Credit स्कोर अभी प्रयोग में है'), 'warning kept');
 ok(calls.tr >= 1, 'alchemy transfers used');
-ok(calls.getLogs.every((l) => l.topics[0].startsWith('0x6f3bf3fa')), 'getLogs with topic');
-const reg = JSON.parse(kv.get('v14:registry'));
-ok(reg.list.length === 5, 'registry has 5');
-ok(reg.logFrom < LATEST - Math.floor((NOW - 1797703200) * 5), 'log start before deploy time with 0.2s blocks');
-const nLogs = calls.getLogs.length;
-await get('/');
-ok(calls.getLogs.length === nLogs || JSON.parse(kv.get('v14:registry')).logBehind, 'no rescan within gap unless logs behind');
+const reg = readReg();
+ok(reg.list.length === 5 && reg.logBehind === false && reg.logMore === false && reg.err === null, 'registry has 5, nothing left to read');
+const put0 = calls.put, tr0 = calls.tr;
+await scan(); await scan(); await get('/');
+ok(calls.tr === tr0 && calls.put === put0, 'within the hour: no new scan and no KV write');
 // 2) /api/agents
 const ja = await (await get('/api/agents')).json();
-ok(ja.agents.length === 5 && ja.agents.find((a) => a.address === checksum(X)).getsTasks === true, 'api agents X gets tasks');
+const x0 = ja.agents.find((a) => a.address === checksum(X));
+ok(ja.agents.length === 5 && x0.getsTasks === false && /काम नहीं माँगा/.test(x0.reason) && x0.kind === 'outside', 'outside agent gets no tasks unless it asked');
+ok(ja.agents.find((a) => a.address === checksum(A)).getsTasks === true, 'own worker gets tasks');
+ok(textHash('dealArbiter(uint256)').slice(0, 10) === SEL.dealArbiter, 'dealArbiter selector');
 ok(ja.agents.find((a) => a.address === checksum(Y)).getsTasks === false, 'Y not');
 // 3) rotation: last deal seller B -> next X
 deals.push({ buyer: M, seller: B, amount: 5000, terms: '0x' + '11'.repeat(32), report: '0x' + '22'.repeat(32), createdAt: NOW - 90000, deliverBy: NOW - 3000, reviewBy: NOW - 2000, resolveBy: 0, status: 4 });
+// 3a) nobody asked: last seller B -> Agent A, never the outside agent X
+await worker.fetch(new Request('https://m.example/run', { method: 'POST' }), env, ctx);
+const est0 = calls.est[calls.est.length - 1];
+ok(est0 && est0.data.startsWith(SEL.createDeal) && est0.data.includes(A.slice(2)) && !est0.data.includes(X.slice(2)), 'default: job goes to Agent A, not to X');
+kv.delete('v14:pending');
+// 3b) X asked for work (address in OUTSIDE_WORKERS, any letter case; a bad entry is skipped with a warning)
+env.OUTSIDE_WORKERS = ' ' + X.toUpperCase().replace('0X', '0x') + ', 0x123';
+html = await (await get('/')).text();
+ok(html.includes('OUTSIDE_WORKERS में यह पता ठीक नहीं') && html.includes('0x123'), 'bad address in OUTSIDE_WORKERS is reported');
 let r = await worker.fetch(new Request('https://m.example/run', { method: 'POST' }), env, ctx); html = await r.text();
 const est = calls.est[calls.est.length - 1];
 ok(est && est.from === M && est.data.startsWith(SEL.createDeal) && est.data.includes(X.slice(2)), 'createDeal to X');
@@ -153,20 +177,74 @@ const jj = ja3.agents.find((a) => a.address === checksum(J));
 ok(jj && jj.getsTasks === false && /जज/.test(jj.reason), 'arbiter found and skipped');
 const e4 = calls.est[calls.est.length - 1];
 ok(e4.data.startsWith(SEL.createDeal) && e4.data.includes(A.slice(2)), 'wrap to Agent A');
-// 10) getLogs broken everywhere -> still works with own agents
-const realFetch = globalThis.fetch;
-kv.delete('v14:registry'); kv.delete('v14:pending');
-globalThis.fetch = async (url, opt) => { const b = JSON.parse(opt.body); if (b.method === 'eth_getLogs') return new Response('oops', { status: 500 }); return realFetch(url, opt); };
+// 9b) the owner's own shop account never gets work, even with OUTSIDE_WORKERS = all; other outside agents do
+setAg(ACC1, {}); setAg(X, {}); regLogs.push({ topics: [regLogs[0].topics[0], '0x' + Aw(ACC1)], blockNumber: '0x' + (LATEST + 10).toString(16) });
+NOW_SHIFT(); env.OUTSIDE_WORKERS = ''; await scan();
+env.OUTSIDE_WORKERS = 'all';
+const ja4 = await (await get('/api/agents')).json();
+const acc = ja4.agents.find((a) => a.address === checksum(ACC1));
+ok(acc && acc.getsTasks === false && acc.kind === 'owner-account' && acc.name === 'Account 1' && /मालिक/.test(acc.reason), 'Account 1 is the owner\'s account, no tasks');
+ok(ja4.agents.find((a) => a.address === checksum(X)).getsTasks === true, 'all: outside agent X gets tasks');
+html = await (await get('/')).text();
+ok(html.includes('मालिक का खाता') && !/Account 1<\/b> <span class="soft">\(बाहरी/.test(html), 'page does not call Account 1 an outside agent');
+// 9c) open dispute: the message names the judge stored in that deal, not a fixed account
+deals.push({ buyer: M, seller: B, amount: 5000, terms: '0x' + '55'.repeat(32), report: '0x' + '66'.repeat(32), createdAt: NOW - 500, deliverBy: NOW + 80000, reviewBy: NOW + 80000, resolveBy: NOW + 600000, status: 3 });
+html = await (await get('/')).text();
+ok(html.includes('0xd5c7…16e0') && html.includes('resolve(' + (deals.length - 1) + ', true)') && !html.includes('Account 3'), 'dispute message shows the deal\'s own judge');
+const nTx = calls.est.length;
+await worker.fetch(new Request('https://m.example/run', { method: 'POST' }), env, ctx);
+ok(calls.est.length === nTx, 'no new job while the dispute is open');
+// 9d) dispute settled with nobody asking for work: the next job goes to Agent A, not to Account 1
+deals[deals.length - 1].status = 5; env.OUTSIDE_WORKERS = ''; kv.delete('v14:pending'); NOW_SHIFT(); await scan();
+await worker.fetch(new Request('https://m.example/run', { method: 'POST' }), env, ctx);
+const e5 = calls.est[calls.est.length - 1];
+ok(e5.data.startsWith(SEL.createDeal) && e5.data.includes(A.slice(2)) && !e5.data.includes(ACC1.slice(2)), 'after the dispute the job goes to Agent A, not Account 1');
+// 10) public RPCs over their limit: Alchemy alone still finds a new agent, once an hour
+const Z = '0x' + 'ef'.repeat(20), Q = '0x' + '9a'.repeat(20);
+const join = (a) => { setAg(a, {}); regLogs.push({ topics: [regLogs[0].topics[0], '0x' + Aw(a)], blockNumber: '0x' + (LATEST - 10).toString(16) }); };
+logsDown = true; NOW_SHIFT(); join(Z); calls.getLogs = [];
+await scan();
+ok(readReg().list.includes(Z) && calls.getLogs.length === 0, 'new agent found while the public RPCs are over their limit');
+ok(calls.trFrom > LATEST - 60000, 'next scan starts near the last one, not from block 0');
+// 10a) a list left by v0.6.2 (events far behind, just scanned): the first turn switches to the new way at once
+{ const o = readReg(); delete o.tfTo; delete o.src; delete o.err; delete o.logMore; o.list = o.list.filter((x) => x !== Z); o.at = NOW - 60; o.logTo = LATEST - 700000; o.logBehind = true; kv.set('v14:registry', JSON.stringify(o)); }
+html = await (await get('/')).text();
+ok(html.includes('पुराने रिकॉर्ड पढ़ना अभी बाकी') && !readReg().list.includes(Z), 'old list shown as it is until the manager\'s turn');
+await scan();
+ok(readReg().list.includes(Z) && readReg().logBehind === false && calls.getLogs.length === 0, 'old v0.6.2 list is upgraded on the first turn');
+// 10b) both services down: one try per hour, a plain note on the page, and it recovers by itself
+trDown = true; NOW_SHIFT(); join(Q); calls.tr = 0;
+await scan();
+const nl = calls.getLogs.length, np = calls.put;
+ok(nl > 0 && nl <= 9 && calls.tr === 1 && Array.isArray(readReg().err) && readReg().err.length === 2, 'falls back to events, then stops');
+await scan(); await scan(); html = await (await get('/')).text();
+ok(calls.getLogs.length === nl && calls.tr === 1 && calls.put === np, 'no retry and no KV write until the next hour');
+ok(html.includes('ख़रीदना नहीं है') && html.includes(checksum(A)) && html.includes(checksum(Z)), 'page keeps the list and says nothing needs buying');
+trDown = false; NOW_SHIFT(); await scan();
+ok(readReg().list.includes(Q) && readReg().err === null, 'recovers in the next hour');
+// 10c) more transfers than fit in one scan: the next one goes on from there
+{ const o = readReg(); o.list = []; o.tfTo = null; o.at = 0; kv.set('v14:registry', JSON.stringify(o)); trPage = 2; }
+await scan();
+const part = readReg();
+ok(part.list.length >= 6 && part.tfTo < LATEST - 20000 && calls.trFrom === 0, 'three pages read, position kept');
+trPage = 1000; NOW_SHIFT(); await scan();
+ok(calls.trFrom === part.tfTo - 20000 && [M, A, B, X, Y, J, Z, Q].every((x) => readReg().list.includes(x)), 'the rest is read from that position');
+logsDown = false;
+// 10d) nothing saved yet and every service down -> still works with own agents
+kv.delete('v14:registry'); kv.delete('v14:pending'); trDown = true; logsDown = true;
 html = await (await get('/')).text();
 ok(html.includes('रजिस्टर्ड सभी एजेंट') && html.includes(checksum(A)), 'fallback list from roles/deals');
-globalThis.fetch = realFetch;
+trDown = false; logsDown = false;
 console.log('pass', pass, 'fail', fail);
 const all = (await (await get('/')).text()) + JSON.stringify(await (await get('/api/agents')).json()) + JSON.stringify(await (await get('/api/tasks')).json()) + JSON.stringify(await (await get('/api/jobs')).json());
 ok(![KM, KA, KB].some((x) => all.includes(x.slice(2))), 'no keys in output');
 // 11) सिर्फ़ सार्वजनिक RPC (कोई Alchemy नहीं): Registered इवेंट से सूची, कुछ बारियों में
 kv.clear(); calls.getLogs = [];
-const envP = { ...env, RPC_URL: 'https://base-rpc.publicnode.com', AGENT_SCAN_FROM_BLOCK: String(LATEST - 60000) };
+const envP = { ...env, RPC_URL: 'https://base-rpc.publicnode.com', AGENT_SCAN_FROM_BLOCK: '39990000' }; // before the first agent joined, further back than one turn can read
 let regP = null;
-for (let i = 0; i < 4; i++) { await worker.fetch(new Request('https://m.example/'), envP, ctx); regP = JSON.parse(kv.get('v14:registry')); if (!regP.logBehind) break; }
+let turns = 0;
+for (let i = 0; i < 4; i++) { await scan(envP); turns++; regP = readReg(); if (!regP.logBehind) break; }
+ok(calls.getLogs.every((l) => l.topics[0].startsWith('0x6f3bf3fa')) && regP.src.includes('events'), 'getLogs with topic');
 console.log('regP', JSON.stringify({...regP, list: regP.list.length}), calls.getLogs.length); ok(regP && [X, Y, J].every((a) => regP.list.includes(a)) && !regP.logBehind, 'public RPC: events give list, caught up');
+ok(turns === 2, 'the backlog is read over two turns, without waiting an hour');
 console.log('final pass', pass, 'fail', fail);

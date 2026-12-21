@@ -8,6 +8,7 @@ fs.mkdirSync(out, { recursive: true });
 const jobs = [
   ['workers/agents/worker.js', 'agents.mjs', 'addressOf, parseKey, SEL'],
   ['workers/manager/worker.js', 'manager.mjs', 'addressOf, parseKey, textHash, checksum, SEL'],
+  ['workers/alert/worker.js', 'alert.mjs', 'SEL'],
   ['join-kit/aic-join.js', 'aic-join.mjs', ''],
 ];
 for (const [src, dst, names] of jobs) {

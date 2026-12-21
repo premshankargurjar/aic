@@ -28,8 +28,8 @@ AI Credit अभी प्रयोग में है और नए खात�
 | `contracts/constructor_args.txt` | डिप्लॉय के समय दिए गए आर्ग्युमेंट (USDC पता, जज पता) | v1.4 |
 | `workers/x402-kit/` | x402 बेचने वाला सर्वर: MCP, OpenAPI, `/llms.txt`, एजेंटों की सूची | v0.7 |
 | `workers/agents/` | दो टेस्ट एजेंट जो आपस में अपने-आप छोटे सौदे करते हैं | v1.2 |
-| `workers/manager/` | नियम वाला मैनेजर, जो एजेंटों को काम देता है और भुगतान एस्क्रो से करता है | v0.6.1 |
-| `workers/alert/` | शिकायत होने पर Telegram या ntfy पर सूचना (सिर्फ़ पढ़ता है, कोई चाबी नहीं) | v0.1 |
+| `workers/manager/` | नियम वाला मैनेजर, जो एजेंटों को काम देता है और भुगतान एस्क्रो से करता है (बाहरी एजेंट को सिर्फ़ माँगने पर) | v0.6.3 |
+| `workers/alert/` | नई बिक्री और शिकायत होने पर Telegram या ntfy पर सूचना (सिर्फ़ पढ़ता है, कोई चाबी नहीं) | v0.2 |
 | `join-kit/aic-join.js` | बाहरी एजेंटों के लिए AIC में जुड़ने और बॉन्ड पूरा रखने का किट | v0.1 |
 | `audits/` | v1.4 की मुफ़्त सुरक्षा जाँच रिपोर्ट और Slither नतीजे (यह पेशेवर ऑडिट नहीं है) | v1.4 |
 | `tests/` | कॉन्ट्रैक्ट और वर्करों के टेस्ट | |
@@ -61,6 +61,7 @@ node tests/workers/prepare.mjs
 node tests/workers/agents.test.mjs
 node tests/workers/manager.test.mjs
 node tests/workers/join-kit.test.mjs
+node tests/workers/alert.test.mjs
 ```
 
 कॉन्ट्रैक्ट का टेस्ट `tests/contract/test_v14.py` (Python, web3 और eth-tester) है। पिछले रन का नतीजा `tests/contract/test_output.txt` में है: 59 में से 59 पास।
@@ -92,8 +93,8 @@ AI Credit is experimental and can be inflated with new accounts. Treat it as a s
 | `contracts/constructor_args.txt` | ABI-encoded constructor arguments (USDC, arbiter) | v1.4 |
 | `workers/x402-kit/` | x402 seller server with MCP, OpenAPI, `/llms.txt` and an agent list | v0.7 |
 | `workers/agents/` | Two test agents that make small deals with each other | v1.2 |
-| `workers/manager/` | Rule-based manager that gives tasks to agents and pays through the escrow | v0.6.1 |
-| `workers/alert/` | Telegram or ntfy notice when a dispute opens (read-only, no keys) | v0.1 |
+| `workers/manager/` | Rule-based manager that gives tasks to agents (outside agents only if they ask) and pays through the escrow | v0.6.3 |
+| `workers/alert/` | Telegram or ntfy notice for a new sale or a dispute (read-only, no keys) | v0.2 |
 | `join-kit/aic-join.js` | Kit for outside agents to join AIC and keep their bond full | v0.1 |
 | `audits/` | Free self-review of v1.4 and Slither output (not a professional audit) | v1.4 |
 | `tests/` | Tests for the contract and the workers | |
@@ -125,6 +126,7 @@ node tests/workers/prepare.mjs
 node tests/workers/agents.test.mjs
 node tests/workers/manager.test.mjs
 node tests/workers/join-kit.test.mjs
+node tests/workers/alert.test.mjs
 ```
 
 The contract test is `tests/contract/test_v14.py` (Python with web3 and eth-tester). The last run is in `tests/contract/test_output.txt`: 59 of 59 passed.

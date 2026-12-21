@@ -1,7 +1,17 @@
 // =====================================================================
-//  AIC Alert Worker v0.1   (Cloudflare Workers मुफ़्त प्लान + Cron + KV)
+//  AIC Alert Worker v0.2   (Cloudflare Workers मुफ़्त प्लान + Cron + KV)
 //  20 Dec 2026, Prem Shankar Gurjar का प्रयोग
 //
+//  v0.2 (21 Dec 2026): अब दो काम। (क) आपकी दुकान की नई बिक्री, (ख) शिकायत (पहले जैसा)।
+//
+//  (क) नई बिक्री: कोई खरीदार आपके बेचने वाले खाते (SELLER) से सौदा बनाए, तो सूचना आए। x402 में खरीदार को डेटा
+//  तुरंत मिल जाता है, पर बेचने वाले को 24 घंटे के अंदर माल का हैश दर्ज करना (deliver) होता है। न करे, तो पैसा
+//  खरीदार को लौट सकता है और बेचने वाले पर "late" का निशान लगता है।
+//    - नया सौदा: एक सूचना; माल दर्ज न हुआ हो तो 12 घंटे और 3 घंटे बचने पर याद; समय निकलने पर एक और
+//    - माल दर्ज होने के बाद खरीदार चुप रहे, तो जाँच का समय निकलते ही "अब पैसा ले सकते हैं"
+//    - सौदा पूरा हो या पैसा लौटे: एक आख़िरी सूचना
+//
+//  (ख) शिकायत:
 //  काम: AICMarketV3 v1.4 एस्क्रो (Base मेननेट) में कोई खरीदार शिकायत (dispute) करे, तो आपके
 //  फ़ोन पर सूचना आए, ताकि जज समय पर (आम तौर पर 7 दिन के अंदर) फ़ैसला कर सके। समय पर फ़ैसला न
 //  हो, तो पैसा खरीदार को लौट जाता है, भले बेचने वाले ने सही माल दिया हो।
@@ -16,6 +26,8 @@
 //   - Telegram के लिए Secret TELEGRAM_TOKEN (BotFather से मिला टोकन),
 //     या ntfy के लिए Text variable NTFY_TOPIC (ntfy ऐप में बनाया लंबा, अनोखा नाम)
 //   - चाहें तो Secret RPC_URL (Alchemy वाला पूरा https लिंक)। न हो तो मुफ़्त RPC।
+//   - चाहें तो Text variable SELLER: जिन खातों की बिक्री पर सूचना चाहिए (पते कॉमा से अलग)। न हो तो Account 1।
+//     SELLER बदलें तो SHOP_URL में अपने x402 सर्वर का पता भी डालें, ताकि सूचना में सही लिंक आए।
 //
 //  सुरक्षा:
 //   - इसमें कोई वॉलेट या प्राइवेट की नहीं। ये सिर्फ़ ब्लॉकचेन पढ़ता है, कोई ट्रांजैक्शन नहीं भेजता।
@@ -23,18 +35,21 @@
 //   - टेस्ट सूचना 2 मिनट में एक बार से ज़्यादा नहीं जाती।
 //   - चेतावनी: ये कोड और कॉन्ट्रैक्ट ऑडिट नहीं हुए हैं।
 //
-//  English: a read-only watcher for the AIC escrow on Base mainnet. When a buyer opens a dispute it
-//  sends a Telegram or ntfy notification, reminds every 24 hours until the deal's arbiter decides, and
-//  reports the outcome. It holds no wallet key and sends no transactions.
+//  English: a read-only watcher for the AIC escrow on Base mainnet. It sends a Telegram or ntfy message when
+//  (a) someone buys from your seller account (SELLER), with reminders until you deliver, and (b) a buyer opens a
+//  dispute, with a reminder every 24 hours until the deal's arbiter decides. It reports how each one ends.
+//  It holds no wallet key and sends no transactions.
 // =====================================================================
 
-const WORKER_VERSION = 'aic-alert-0.1';
+const WORKER_VERSION = 'aic-alert-0.2';
 
 // ---------------- सेटिंग ----------------
 const DEFAULTS = {
   ESCROW: '0x0eb23b8c8248d578B3cEE7aCafb5D0b0d5F4c391',    // AICMarketV3 v1.4
   MULTICALL: '0xcA11bde05977b3631167028862bE2a173976CA11', // Multicall3 (Base पर पहले से मौजूद): कई सवाल एक अनुरोध में
   RPC_URL: 'https://base-rpc.publicnode.com',              // पहला मुफ़्त RPC (न चले तो नीचे वाले अपने-आप)
+  SELLER: '0xEE21ce7B6b7f123A2241Eb17216aFeC89e8c9F48',    // Account 1: x402 की दुकान (नई बिक्री इसी की देखी जाती है)
+  SHOP_URL: 'https://aic-x402.prem-s-gurjar.workers.dev',  // इसी दुकान का x402 सर्वर (/seller पेज का लिंक सूचना में जाता है)
 };
 const EXPECTED_VERSION = 'AICMarketV3-1.4';
 const FALLBACK_RPCS = ['https://base-rpc.publicnode.com', 'https://base.drpc.org', 'https://1rpc.io/base', 'https://base.meowrpc.com', 'https://mainnet.base.org', 'https://base.llamarpc.com'];
@@ -44,6 +59,9 @@ const MAX_SUBREQ = 40;         // मुफ़्त प्लान: एक ब
 const MAX_MSGS = 8;            // एक बारी में ज़्यादा से ज़्यादा कितनी सूचनाएँ
 const REMIND_EVERY = 86400;    // फ़ैसला बाकी हो तो हर 24 घंटे पर याद
 const LAST_DAY = 86400;        // आख़िरी 24 घंटे शुरू होते ही एक बार और
+const SALE_H12 = 12 * 3600;    // नई बिक्री: माल दर्ज करने में 12 घंटे बचें, तो याद
+const SALE_H3 = 3 * 3600;      // और 3 घंटे बचें, तो आख़िरी याद
+const SALE_KEEP = 7 * 86400;   // जिस बिक्री की सूचना न पहुँची हो, उस पर इतने दिन तक फिर कोशिश
 const WATCH_AFTER = 2 * 86400; // समय निकलने के बाद भी 2 दिन तक नज़र
 const FORGET_AFTER = 30 * 86400; // समय निकली, बिना निपटी शिकायत 30 दिन बाद याद से हटे
 const TEST_GAP = 120;          // टेस्ट सूचना: 2 मिनट में एक बार
@@ -57,6 +75,8 @@ const NAMES = {
   '0xd9411652322375dde69db8b5e38e62da1758f886': 'Account 3',
   '0xf19c3cba7daef06b3ff4169e0735a639fc1e9ee1': 'Agent A',
   '0x121c1135724a0259a4c560ccbd2a0af3a1e8f89f': 'Agent B',
+  '0xd701cba5cef6670605cc78bf31571d0bc7fa7153': 'Manager',
+  '0xd5c753c29c19486afb1ee5c9b5b6fef9682416e0': 'Judge',
 };
 
 // फ़ंक्शन सिलेक्टर (keccak256 के पहले 4 बाइट, जाँचे हुए)
@@ -111,7 +131,14 @@ function readConfig(env) {
   const tg = g('TELEGRAM_TOKEN'), chat = g('TELEGRAM_CHAT_ID'), topic = g('NTFY_TOPIC'), escrow = g('ESCROW');
   const tgOk = /^\d{5,}:[A-Za-z0-9_-]{30,}$/.test(tg);
   const topicOk = /^[A-Za-z0-9_-]{10,64}$/.test(topic);
+  const sellerIn = g('SELLER').split(/[\s,;]+/).filter(Boolean);
+  const sellerOk = sellerIn.filter((a) => /^0x[0-9a-fA-F]{40}$/.test(a)).map(lower);
+  const sellers = sellerOk.length ? sellerOk : [lower(DEFAULTS.SELLER)];
+  const shop = /^https:\/\/\S+$/.test(g('SHOP_URL')) ? g('SHOP_URL') : sellers.includes(lower(DEFAULTS.SELLER)) ? DEFAULTS.SHOP_URL : '';
   return {
+    sellers,
+    sellerBad: sellerIn.length !== sellerOk.length,
+    shop: shop.replace(/\/+$/, ''),
     rpc: /^https:\/\/\S+$/.test(g('RPC_URL')) ? g('RPC_URL') : DEFAULTS.RPC_URL,
     escrow: /^0x[0-9a-fA-F]{40}$/.test(escrow) ? escrow : DEFAULTS.ESCROW,
     multicall: DEFAULTS.MULTICALL,
@@ -133,6 +160,8 @@ async function loadState(cfg) {
     escrow: s.escrow || cfg.escrow,
     scanFrom: Number.isInteger(s.scanFrom) && s.scanFrom >= 0 ? s.scanFrom : 0,
     disputes: s.disputes && typeof s.disputes === 'object' ? s.disputes : {},
+    sales: s.sales && typeof s.sales === 'object' ? s.sales : {},
+    saleFrom: Number.isInteger(s.saleFrom) && s.saleFrom >= 0 ? s.saleFrom : null, // null = v0.2 की पहली जाँच अभी बाकी
     tgChat: s.tgChat && s.tgChat.id ? s.tgChat : null,
     lastRun: s.lastRun || null,
     lastCron: s.lastCron || 0,
@@ -141,7 +170,7 @@ async function loadState(cfg) {
     runAt: s.runAt || 0,
   };
   if (lower(st.escrow) !== lower(cfg.escrow)) { // कॉन्ट्रैक्ट बदला: नई शुरुआत
-    st.escrow = cfg.escrow; st.scanFrom = 0; st.disputes = {}; st.reset = true;
+    st.escrow = cfg.escrow; st.scanFrom = 0; st.disputes = {}; st.sales = {}; st.saleFrom = null; st.reset = true;
   }
   return st;
 }
@@ -149,8 +178,8 @@ async function saveState(cfg, st, now, force) {
   if (!force && !st.reset && now - (st.savedAt || 0) < SAVE_EVERY) return false;
   st.savedAt = now;
   delete st.reset;
-  const { escrow, scanFrom, disputes, tgChat, lastRun, lastCron, savedAt, testAt, runAt } = st;
-  await cfg.kv.put('state', JSON.stringify({ v: 1, escrow, scanFrom, disputes, tgChat, lastRun, lastCron, savedAt, testAt, runAt }));
+  const { escrow, scanFrom, disputes, sales, saleFrom, tgChat, lastRun, lastCron, savedAt, testAt, runAt } = st;
+  await cfg.kv.put('state', JSON.stringify({ v: 1, escrow, scanFrom, disputes, sales, saleFrom, tgChat, lastRun, lastCron, savedAt, testAt, runAt }));
   return true;
 }
 
@@ -261,7 +290,7 @@ function decodeDeal(id, hex) {
   if (strip0x(hex).length < 12 * 64) throw new Error('सौदा #' + id + ' का जवाब अधूरा');
   return {
     id, buyer: addrAt(hex, 0), seller: addrAt(hex, 1), amount: wordAt(hex, 2),
-    deliverBy: Number(wordAt(hex, 6)), reviewBy: Number(wordAt(hex, 7)), resolveBy: Number(wordAt(hex, 8)), status: Number(wordAt(hex, 11)),
+    createdAt: Number(wordAt(hex, 5)), deliverBy: Number(wordAt(hex, 6)), reviewBy: Number(wordAt(hex, 7)), resolveBy: Number(wordAt(hex, 8)), status: Number(wordAt(hex, 11)),
   };
 }
 async function readChain(cfg, st) {
@@ -276,7 +305,7 @@ async function readChain(cfg, st) {
   const end = Math.min(count, from + MAX_SCAN);
   const ids = [];
   for (let i = from; i < end; i++) ids.push(i);
-  for (const k of Object.keys(st.disputes)) { // पहले की शिकायतें, जो इस खिड़की से बाहर हैं
+  for (const k of new Set([...Object.keys(st.disputes), ...Object.keys(st.sales)])) { // पहले की शिकायतें और बिक्री, जो इस खिड़की से बाहर हैं
     const i = Number(k);
     if (Number.isInteger(i) && i >= 0 && i < count && (i < from || i >= end)) ids.push(i);
   }
@@ -300,8 +329,15 @@ function needsWatch(d, now) {
   if (d.status === 3) return now <= d.resolveBy + WATCH_AFTER; // शिकायत चल रही है
   return false;                                                // पूरा या पैसा वापस: अब कुछ नहीं बदलेगा
 }
-function nextScanFrom(chain, now) {
-  for (let i = chain.from; i < chain.end; i++) if (needsWatch(chain.deals.get(i), now)) return i;
+// अपनी दुकान का सौदा, जिसकी सूचना अभी पहुँची नहीं (जैसे Telegram कुछ देर बंद था): 7 दिन तक उसे पीछे न छोड़ो
+function saleUnsent(cfg, st, d, now) {
+  return cfg.sellers.includes(lower(d.seller)) && !st.sales[String(d.id)] && st.saleFrom != null && d.id >= st.saleFrom && now <= d.createdAt + SALE_KEEP;
+}
+function nextScanFrom(cfg, st, chain, now) {
+  for (let i = chain.from; i < chain.end; i++) {
+    const d = chain.deals.get(i);
+    if (needsWatch(d, now) || saleUnsent(cfg, st, d, now)) return i;
+  }
   return chain.end;
 }
 
@@ -350,6 +386,106 @@ function msgDone(cfg, d, rec) {
     title: '✅ शिकायत #' + d.id + ' निपट गई',
     text: [how + '।', 'रकम: ' + usdc(d.amount), 'खरीदार: ' + who(d.buyer) + ' · बेचने वाला: ' + who(d.seller)].join('\n'),
   };
+}
+
+// ---------------- (क) नई बिक्री: सूचनाओं के पाठ ----------------
+const nameOf = (a) => NAMES[lower(a)] || short(a);
+const sellerPage = (cfg) => (cfg.shop ? cfg.shop + '/seller' : 'अपने x402 सर्वर का /seller पेज');
+function msgSale(cfg, d, now) {
+  return {
+    title: '🛒 AIC: नई बिक्री, सौदा #' + d.id,
+    text: [
+      'रकम: ' + usdc(d.amount),
+      'खरीदार: ' + who(d.buyer),
+      'बेचने वाला: ' + who(d.seller),
+      'माल दर्ज करने का आख़िरी समय: ' + fmtTime(d.deliverBy) + ' (' + left(d.deliverBy - now) + ' बचे)',
+      'अब क्या करें: लैपटॉप पर नीचे वाला पेज खोलें, MetaMask में ' + nameOf(d.seller) + ' जोड़ें, और सौदा #' + d.id + ' पर deliver दबाएँ।',
+      'समय पर न हुआ, तो पैसा खरीदार को लौट सकता है और इस खाते पर "late" का निशान लगेगा।',
+      sellerPage(cfg),
+      'रकम आपके दाम से कम हो, या सौदा आपकी दुकान का न लगे, तो deliver न करें। BaseScan पर rejectDeal(' + d.id + ') से पैसा लौटा दें, कोई निशान नहीं लगता।',
+    ].join('\n'),
+  };
+}
+function msgSaleRemind(cfg, d, now, last) {
+  return {
+    title: (last ? '⏰ 3 घंटे से कम बचे: ' : '🔔 याद: ') + 'सौदा #' + d.id + ' का माल दर्ज करना बाकी',
+    text: [
+      'रकम: ' + usdc(d.amount) + ' · खरीदार: ' + who(d.buyer),
+      'आख़िरी समय: ' + fmtTime(d.deliverBy) + ' (' + left(d.deliverBy - now) + ' बचे)',
+      nameOf(d.seller) + ' से deliver दबाएँ: ' + sellerPage(cfg),
+    ].join('\n'),
+  };
+}
+function msgSaleLate(cfg, d) {
+  return {
+    title: '⌛ सौदा #' + d.id + ': माल दर्ज करने का समय निकल गया',
+    text: [
+      'समय ' + fmtTime(d.deliverBy) + ' पर निकल गया, अब deliver नहीं हो सकता।',
+      'कोई भी refundNoDelivery(' + d.id + ') चला सकता है। तब पैसा खरीदार को लौटेगा और ' + nameOf(d.seller) + ' पर "late" का निशान लगेगा।',
+      'निशान से बचने के लिए उससे पहले ' + nameOf(d.seller) + ' से BaseScan पर rejectDeal(' + d.id + ') चलाएँ: पैसा खरीदार को लौटेगा, निशान नहीं लगेगा।',
+      writeLink(cfg),
+    ].join('\n'),
+  };
+}
+function msgClaim(cfg, d) {
+  return {
+    title: '💰 सौदा #' + d.id + ': अब पैसा ले सकते हैं',
+    text: [
+      'खरीदार ने जाँच के समय (' + fmtTime(d.reviewBy) + ' तक) कुछ नहीं कहा।',
+      'रकम: ' + usdc(d.amount),
+      nameOf(d.seller) + ' से "पैसा लें (claimAfterReview)" दबाएँ: ' + sellerPage(cfg),
+    ].join('\n'),
+  };
+}
+function msgSaleDone(cfg, d, rec) {
+  if (d.status === 4) {
+    return { title: '✅ सौदा #' + d.id + ' पूरा, पैसा मिल गया', text: [usdc(d.amount) + ' ' + nameOf(d.seller) + ' को मिला।', 'खरीदार: ' + who(d.buyer)].join('\n') };
+  }
+  return {
+    title: '↩️ सौदा #' + d.id + ': पैसा खरीदार को लौटा',
+    text: [usdc(d.amount) + ' ' + who(d.buyer) + ' को लौटा।', rec && rec.late ? 'माल समय पर दर्ज नहीं हुआ था।' : 'सौदा लौटाया गया।'].join('\n'),
+  };
+}
+// अपनी दुकान के हर सौदे पर इस बारी में कौन-सी सूचना जानी है (apply का नियम नीचे buildEvents जैसा)।
+// st.sales[id] = { first, h12, h3, late, claim, disputed, done }
+function buildSaleEvents(cfg, st, chain, now) {
+  const ev = [];
+  for (const d of [...chain.deals.values()].sort((a, b) => a.id - b.id)) {
+    if (!cfg.sellers.includes(lower(d.seller))) continue;
+    const k = String(d.id);
+    const rec = st.sales[k];
+    const add = (kind, msg, apply) => ev.push({ id: d.id, kind, ...msg, apply });
+    const quiet = (kind, apply) => ev.push({ id: d.id, kind, silent: true, apply });
+    if (!rec) {
+      if (d.status === 1 && now <= d.deliverBy) {
+        const l = d.deliverBy - now;
+        add('sale', msgSale(cfg, d, now), () => { st.sales[k] = { first: now, h12: l <= SALE_H12, h3: l <= SALE_H3 }; });
+      } else if (d.status === 1) {
+        if (now <= d.deliverBy + FORGET_AFTER) add('salelate', msgSaleLate(cfg, d), () => { st.sales[k] = { first: now, h12: true, h3: true, late: true }; });
+      } else if (d.status === 2 || d.status === 3) {
+        quiet('track', () => { st.sales[k] = { first: now, h12: true, h3: true, disputed: d.status === 3 }; }); // माल दर्ज हो चुका: बस नज़र रखो
+      } else if (st.saleFrom != null && d.id >= st.saleFrom) {
+        add('saledone', msgSaleDone(cfg, d, null), () => { st.sales[k] = { first: now, done: true }; }); // दो जाँचों के बीच ही बना और निपट गया
+      }
+      continue;
+    }
+    if (rec.done) continue;
+    if (d.status === 1) {
+      const l = d.deliverBy - now;
+      if (l < 0) { if (!rec.late) add('salelate', msgSaleLate(cfg, d), () => { rec.late = true; }); }
+      else if (l <= SALE_H3 && !rec.h3) add('sale3h', msgSaleRemind(cfg, d, now, true), () => { rec.h12 = true; rec.h3 = true; });
+      else if (l <= SALE_H12 && !rec.h12) add('sale12h', msgSaleRemind(cfg, d, now, false), () => { rec.h12 = true; });
+    } else if (d.status === 2) {
+      if (now > d.reviewBy && !rec.claim) add('claim', msgClaim(cfg, d), () => { rec.claim = true; });
+    } else if (d.status === 3) {
+      if (!rec.disputed) quiet('track', () => { rec.disputed = true; }); // शिकायत की सूचनाएँ buildEvents से जाती हैं
+    } else if (rec.disputed) quiet('track', () => { rec.done = true; });  // निपटने की सूचना भी वहीं से
+    else add('saledone', msgSaleDone(cfg, d, rec), () => { rec.done = true; });
+  }
+  for (const k of Object.keys(st.sales)) { // निपटे सौदे, जिनसे खिड़की आगे निकल चुकी, याद से हटें
+    if (st.sales[k].done && Number(k) < st.scanFrom) ev.push({ id: Number(k), kind: 'forget', silent: true, apply: () => { delete st.sales[k]; } });
+  }
+  return ev;
 }
 
 // हर शिकायत पर इस बारी में कौन-सी सूचना जानी है। apply() सिर्फ़ तब चलता है जब सूचना पहुँच जाए,
@@ -439,7 +575,7 @@ async function detectTelegramChat(token) {
 async function check(env, source, opts = {}) {
   const cfg = readConfig(env);
   const now = nowSec();
-  const r = { worker: WORKER_VERSION, source, at: now, sent: [], failed: [], open: [], waiting: 0, error: null, cfg };
+  const r = { worker: WORKER_VERSION, source, at: now, sent: [], failed: [], open: [], sales: [], waiting: 0, error: null, cfg };
   if (!cfg.kv) { r.error = 'याददाश्त (KV) नहीं जुड़ी: Settings → Bindings में KV namespace जोड़ें, नाम STATE'; return r; }
   const st = opts.st || await loadState(cfg);
   r.st = st;
@@ -452,7 +588,7 @@ async function check(env, source, opts = {}) {
     const chain = await readChain(cfg, st);
     r.count = chain.count;
     r.version = chain.version;
-    const events = buildEvents(cfg, st, chain, now);
+    const events = [...buildEvents(cfg, st, chain, now), ...buildSaleEvents(cfg, st, chain, now)];
     r.waiting = events.filter((e) => !e.silent).length;
     if (!opts.dry) {
       let n = 0;
@@ -463,11 +599,13 @@ async function check(env, source, opts = {}) {
         if (res.some((x) => x.ok)) { e.apply(); important = true; r.sent.push(e.kind + ' #' + e.id); r.waiting--; }
         else r.failed.push(e.kind + ' #' + e.id + ': ' + res.map((x) => x.err).filter(Boolean).join('; '));
       }
-      const nf = nextScanFrom(chain, now);
+      const nf = nextScanFrom(cfg, st, chain, now);
       // पीछे बहुत सौदे बाकी हों (या खिड़की काफ़ी आगे बढ़ी) तो तुरंत दर्ज करो, वरना घंटे वाले हिसाब से
       if (nf !== st.scanFrom && (chain.end < chain.count || nf - st.scanFrom >= 100)) important = true;
       st.scanFrom = nf;
+      if (st.saleFrom == null) { st.saleFrom = chain.count; important = true; } // इससे पुराने, निपटे सौदों पर सूचना नहीं
     }
+    r.sales = [...chain.deals.values()].filter((d) => cfg.sellers.includes(lower(d.seller)) && (d.status === 1 || d.status === 2)).sort((a, b) => a.id - b.id);
     r.open = [...chain.deals.values()].filter((d) => d.status === 3 && now <= d.resolveBy).sort((a, b) => a.resolveBy - b.resolveBy);
   } catch (e) {
     r.error = String((e && e.message) || e);
@@ -522,6 +660,8 @@ function setupList(r, now) {
   }
   if (cfg.ntfyBad) li.push(badLi('NTFY_TOPIC में सिर्फ़ अंग्रेज़ी अक्षर, अंक, - या _ हों, और 10 से 64 तक।'));
   else if (cfg.ntfyTopic) li.push(okLi('ntfy: topic ' + esc(mask(cfg.ntfyTopic))));
+  if (cfg.sellerBad) li.push(badLi('SELLER में कोई पता ठीक नहीं। पूरा 0x वाला पता डालें (एक से ज़्यादा हों तो कॉमा से अलग)।'));
+  li.push(okLi('नई बिक्री की नज़र: ' + cfg.sellers.map((a) => esc(who(a))).join(', ')));
   if (!cfg.tgToken && !cfg.ntfyTopic && !cfg.tgBad && !cfg.ntfyBad) li.push(badLi('सूचना कहाँ जाए, ये अभी सेट नहीं: Telegram के लिए Secret <b>TELEGRAM_TOKEN</b>, या ntfy के लिए Text variable <b>NTFY_TOPIC</b>।'));
   if (st) {
     if (!st.lastCron) li.push(warnLi('अपने-आप जाँच अभी दर्ज नहीं हुई। Settings → Trigger events (Cron Triggers) में <b>हर 15 मिनट</b> जोड़ें। जोड़ने के 15 मिनट के अंदर पहली जाँच दर्ज होगी।'));
@@ -534,13 +674,24 @@ function setupList(r, now) {
 async function statusPage(env) {
   const r = await check(env, 'page', { dry: true });
   const now = r.at;
-  let h = '<h1>AIC शिकायत अलर्ट</h1><div class="soft">AICMarketV3 v1.4 में शिकायत आते ही फ़ोन पर सूचना · Base मेननेट · सिर्फ़ ब्लॉकचेन पढ़ता है, कोई चाबी नहीं</div>';
+  let h = '<h1>AIC अलर्ट</h1><div class="soft">आपकी दुकान की नई बिक्री और AICMarketV3 v1.4 की शिकायतें, दोनों की सूचना फ़ोन पर · Base मेननेट · सिर्फ़ ब्लॉकचेन पढ़ता है, कोई चाबी नहीं</div>';
   h += '<h2>सेटअप</h2><div class="card">' + setupList(r, now) + '</div>';
   h += '<h2>कॉन्ट्रैक्ट</h2><div class="card">' +
     '<div class="row"><span>एस्क्रो</span><span class="mono"><a href="https://basescan.org/address/' + esc(r.cfg.escrow) + '">' + esc(short(r.cfg.escrow)) + '</a></span></div>' +
     (r.version ? '<div class="row"><span>VERSION</span><span class="ok">' + esc(r.version) + '</span></div>' : '') +
     (r.count != null ? '<div class="row"><span>कुल सौदे</span><span>' + r.count + '</span></div>' : '') +
     (r.error ? '<div class="bad">गड़बड़: ' + esc(r.error) + '</div>' : '') + '</div>';
+  h += '<h2>चल रही बिक्री</h2>';
+  if (!r.sales.length) h += '<div class="card soft">' + (r.error ? 'पढ़ नहीं पाए।' : 'अभी कोई खुली बिक्री नहीं।') + '</div>';
+  for (const d of r.sales) {
+    const what = d.status === 1 ? (now <= d.deliverBy ? ['warn', 'माल दर्ज करना बाकी: ' + fmtTime(d.deliverBy) + ' तक (' + left(d.deliverBy - now) + ' बचे)'] : ['bad', 'माल दर्ज करने का समय निकल गया (' + fmtTime(d.deliverBy) + ')'])
+      : now <= d.reviewBy ? ['ok', 'माल दर्ज है, खरीदार की जाँच ' + fmtTime(d.reviewBy) + ' तक'] : ['ok', 'खरीदार चुप रहा, अब पैसा ले सकते हैं'];
+    h += '<div class="card"><b>सौदा #' + d.id + '</b> · ' + esc(usdc(d.amount)) +
+      '<div class="row"><span>खरीदार</span><span>' + esc(who(d.buyer)) + '</span></div>' +
+      '<div class="row"><span>बेचने वाला</span><span>' + esc(who(d.seller)) + '</span></div>' +
+      '<div class="' + what[0] + '">' + esc(what[1]) + '</div>' +
+      (r.cfg.shop ? '<div class="note"><a href="' + esc(r.cfg.shop) + '/seller">बेचने वाले का पेज</a> (लैपटॉप पर, MetaMask के साथ)</div>' : '') + '</div>';
+  }
   h += '<h2>खुली शिकायतें</h2>';
   if (!r.open.length) h += '<div class="card soft">' + (r.error ? 'पढ़ नहीं पाए।' : 'अभी कोई खुली शिकायत नहीं।') + '</div>';
   for (const d of r.open) {
@@ -556,10 +707,10 @@ async function statusPage(env) {
   if (lr) h += '<div class="card note">पिछली दर्ज जाँच: ' + esc(fmtTime(lr.at)) + ' (' + (lr.source === 'cron' ? 'अपने-आप' : 'बटन से') + ')' +
     (lr.ok ? ' · ठीक' : ' · <span class="bad">गड़बड़: ' + esc(lr.error || '') + '</span>') + '</div>';
   h += BUTTONS;
-  h += '<p class="note">हर 15 मिनट में अपने-आप जाँच होती है। नई शिकायत पर एक सूचना, फ़ैसला बाकी हो तो हर 24 घंटे पर याद, आख़िरी 24 घंटे में एक बार और, और निपटने पर आख़िरी सूचना। ' +
+  h += '<p class="note">हर 15 मिनट में अपने-आप जाँच होती है। नई बिक्री पर एक सूचना, माल दर्ज न हो तो 12 और 3 घंटे बचने पर याद, और निपटने पर आख़िरी सूचना। नई शिकायत पर एक सूचना, फ़ैसला बाकी हो तो हर 24 घंटे पर याद, आख़िरी 24 घंटे में एक बार और, और निपटने पर आख़िरी सूचना। ' +
     'इस वर्कर में कोई प्राइवेट की नहीं; ये कोई ट्रांजैक्शन नहीं भेजता। कॉन्ट्रैक्ट और ये कोड ऑडिट नहीं हुए हैं।</p>';
   h += '<p class="note">' + WORKER_VERSION + '</p>';
-  return page('AIC शिकायत अलर्ट', h);
+  return page('AIC अलर्ट', h);
 }
 
 async function testPage(env) {
@@ -570,7 +721,7 @@ async function testPage(env) {
   if (now - (st.testAt || 0) < TEST_GAP) return page('टेस्ट सूचना', '<h1>टेस्ट सूचना</h1><div class="card warn">अभी-अभी टेस्ट हुआ है। ' + left(TEST_GAP - (now - st.testAt)) + ' बाद फिर दबाएँ।</div>' + BACK);
   if (cfg.tgToken && !cfg.tgChatEnv && !st.tgChat) { const t = await detectTelegramChat(cfg.tgToken); if (t.chat) st.tgChat = t.chat; }
   st.testAt = now;
-  const res = await notify(cfg, st, '✅ AIC अलर्ट: टेस्ट सूचना', 'यह जाँच वाली सूचना है। कोई शिकायत आने पर ऐसी ही सूचना यहाँ आएगी।\n' + fmtTime(now));
+  const res = await notify(cfg, st, '✅ AIC अलर्ट: टेस्ट सूचना', 'यह जाँच वाली सूचना है। नई बिक्री या शिकायत आने पर ऐसी ही सूचना यहाँ आएगी।\n' + fmtTime(now));
   await saveState(cfg, st, now, true);
   const lines = res.map((x) => (x.ok ? '<div class="ok">✓ ' + esc(x.ch) + ' पर भेज दी। फ़ोन देखें।</div>' : '<div class="bad">✗ ' + esc(x.err || 'नहीं गई') + '</div>')).join('');
   return page('टेस्ट सूचना', '<h1>टेस्ट सूचना</h1><div class="card">' + lines + '</div>' + BACK);
@@ -586,7 +737,7 @@ async function runPage(env) {
   const r = await check(env, 'button', { st, forceSave: true });
   let h = '<h1>जाँच हो गई</h1><div class="card">';
   if (r.error) h += '<div class="bad">गड़बड़: ' + esc(r.error) + '</div>';
-  else h += '<div class="ok">✓ ' + r.count + ' सौदों वाला कॉन्ट्रैक्ट पढ़ा। खुली शिकायतें: ' + r.open.length + '।</div>';
+  else h += '<div class="ok">✓ ' + r.count + ' सौदों वाला कॉन्ट्रैक्ट पढ़ा। चल रही बिक्री: ' + r.sales.length + '। खुली शिकायतें: ' + r.open.length + '।</div>';
   if (r.sent.length) h += '<div>भेजी गई सूचनाएँ: ' + esc(r.sent.join(', ')) + '</div>';
   if (r.failed.length) h += '<div class="bad">नहीं गईं: ' + esc(r.failed.join(' | ')) + '</div>';
   if (!r.error && !r.sent.length && !r.failed.length) h += '<div class="soft">कोई नई सूचना भेजने लायक बात नहीं।</div>';
@@ -594,7 +745,7 @@ async function runPage(env) {
 }
 
 function logLine(r) {
-  return JSON.stringify({ worker: r.worker, source: r.source, at: r.at, count: r.count ?? null, open: r.open.length, sent: r.sent, failed: r.failed, error: r.error });
+  return JSON.stringify({ worker: r.worker, source: r.source, at: r.at, count: r.count ?? null, open: r.open.length, sales: r.sales.length, sent: r.sent, failed: r.failed, error: r.error });
 }
 
 export default {
@@ -610,6 +761,7 @@ export default {
         worker: r.worker, escrow: r.cfg.escrow, version: r.version || null, deals: r.count ?? null, error: r.error,
         channels: { telegram: !!r.cfg.tgToken, ntfy: !!r.cfg.ntfyTopic }, kv: !!r.cfg.kv,
         lastCron: r.st ? r.st.lastCron || null : null, waiting: r.waiting,
+        sellers: r.cfg.sellers, sales: r.sales.map((d) => ({ id: d.id, amount: d.amount.toString(), buyer: d.buyer, seller: d.seller, status: d.status === 1 ? 'Funded' : 'Delivered', deliverBy: d.deliverBy, reviewBy: d.reviewBy || null })),
         open: r.open.map((d) => ({ id: d.id, amount: d.amount.toString(), buyer: d.buyer, seller: d.seller, arbiter: d.arbiter || null, resolveBy: d.resolveBy })),
       };
       return new Response(JSON.stringify(pub, null, 2), { headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' } });

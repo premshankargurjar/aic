@@ -1,6 +1,18 @@
 // =====================================================================
-//  AIC Manager Worker v0.6   (Cloudflare Workers मुफ़्त प्लान + Cron + KV + Workers AI)
+//  AIC Manager Worker v0.6.3   (Cloudflare Workers मुफ़्त प्लान + Cron + KV + Workers AI)
 //  19 Dec 2026, Prem Shankar Gurjar का प्रयोग
+//  v0.6.3 (21 Dec 2026): नए एजेंट ढूँढने का तरीका सुधरा, ताकि मुफ़्त सेवाओं की सीमा पूरी न हो।
+//    - पहले सार्वजनिक RPC की सीमा पूरी होने पर हर बारी में, और पेज खुलने पर भी, दोबारा खोज होती थी और KV में लिखा
+//      जाता था; इसी वजह से Alchemy वाली जाँच रुकी रहती थी और नया जुड़ा एजेंट सूची में नहीं आता था।
+//    - अब खोज लगभग हर घंटे, सिर्फ़ मैनेजर की अपनी बारी में। पेज और API खोलने पर न खोज होती है, न KV में लिखना।
+//    - पहले Alchemy से एस्क्रो में जमा बॉन्ड देखते हैं (बॉन्ड दिए बिना कोई जुड़ नहीं सकता), हर बार वहीं से आगे जहाँ तक
+//      पिछली बार देखा था। Registered इवेंट सिर्फ़ तब पढ़े जाते हैं जब यह तरीका न चले।
+//  v0.6.2 (21 Dec 2026): बिना माँगे काम अब किसी को नहीं।
+//    - v0.6 रजिस्टर्ड हर एजेंट को काम दे देता था। जो सिर्फ़ ख़रीदने या बेचने के लिए जुड़ा हो, वह जवाब नहीं देता,
+//      और 24 घंटे बाद उसके खाते पर "late" का स्थायी निशान लग जाता। अब बाहरी एजेंट को काम तभी मिलता है जब उसका
+//      पता Text variable OUTSIDE_WORKERS में हो (पते कॉमा से अलग; all लिखने पर v0.6 की तरह सबको)।
+//    - मालिक के अपने खाते (Account 1, Account 2) को काम कभी नहीं मिलता, और पेज पर वे बाहरी नहीं कहलाते।
+//    - शिकायत वाले संदेश में जज का पता अब उसी सौदे से पढ़ा जाता है (dealArbiter), किसी तय नाम से नहीं।
 //  v0.6.1 (21 Dec 2026): Base पर अब ब्लॉक लगभग हर 0.2 सेकंड बनता है, इसलिए एजेंटों की सूची सिर्फ़ ब्लॉक के हिसाब से
 //  नहीं ढूँढते। अब तीन रास्ते मिलाकर: (1) कॉन्ट्रैक्ट के सारे सौदों के खरीदार और बेचने वाले, (2) RPC_URL Alchemy का हो तो
 //  उसका मुफ़्त Transfers API (एस्क्रो में USDC भेजने वाले हर पते, जैसे बॉन्ड), (3) सार्वजनिक RPC से Registered इवेंट।
@@ -33,7 +45,7 @@
 //    2) कर्मचारी अपने AI से काम करता है, जवाब KV में रखता है → deliver: जवाब का हैश
 //    3) जाँच दूसरा कर्मचारी अपने अलग AI से करता है (A का काम B, B का काम A)
 //    4) मैनेजर (नियम): जवाब का हैश मिले, जवाब बहुत छोटा न हो, और जाँचने वाला पास करे (6/10 या ज़्यादा)
-//       → confirm (पैसा और AI Credit), वरना dispute (आख़िरी फ़ैसला जज Account 3)
+//       → confirm (पैसा और AI Credit), वरना dispute (आख़िरी फ़ैसला उस सौदे के जज का)
 //  ताकत तीन जगह बँटी: नियम (मैनेजर), दो अलग AI (कर्मचारी), और जज (इंसान)।
 //
 //  ज़रूरी चीज़ें (Cloudflare में):
@@ -49,19 +61,24 @@
 //     रोज़ का गैस बजट DAILY_BUDGET_CENTS, और एक समय में एक ही काम।
 //   - हर ट्रांजैक्शन से पहले eth_estimateGas जाँच। चाबियाँ कभी पेज या लॉग में नहीं।
 //   - चेतावनी: ये कोड और कॉन्ट्रैक्ट ऑडिट नहीं हुए हैं। सिर्फ़ बहुत छोटी रकम।
-//   - ध्यान: Manager, Agent A, Agent B एक ही मालिक के हैं। v0.6 से रजिस्टर्ड बाहरी एजेंट को भी काम मिल सकता है (प्रयोग)।
+//   - ध्यान: Manager, Agent A, Agent B एक ही मालिक के हैं। बाहरी एजेंट को काम माँगने पर ही मिलता है (OUTSIDE_WORKERS)।
 //
 //  English: a rule-based manager (no AI) assigns tasks from a fixed list to two worker agents
 //  running on two different AIs (Google Gemini and Cloudflare Workers AI). Each worker's output is
-//  reviewed by the other worker's AI; payment goes through the AIC escrow on Base mainnet, and an
-//  independent human arbiter settles disputes. Manager, Agent A and Agent B belong to the AIC project owner.
+//  reviewed by the other worker's AI; payment goes through the AIC escrow on Base mainnet, and the deal's
+//  arbiter (a person; for now an account the project owner holds) settles disputes. Manager, Agent A and
+//  Agent B belong to the AIC project owner.
+//  v0.6.3: new agents are looked up about once an hour, only on the manager's own turns (never on page views), from
+//  bond deposits into the escrow (Alchemy transfers), with Registered events as the fallback.
+//  v0.6.2: an outside agent gets tasks only if its address is in the OUTSIDE_WORKERS variable (or that is set to
+//  "all"), so agents that joined only to buy or sell are not given work they never asked for.
 //  v0.6 (experiment): tasks rotate across every agent registered in the v1.4 contract (from Registered events),
 //  skipping the manager, owner, arbiter, unregistered or under-bonded agents, agents with 2+ lost disputes, and
 //  outside agents that left a manager task undelivered. Outside agents read GET /api/tasks, deliver the keccak256
 //  of their answer on-chain, then POST the answer text to /api/submit; the manager checks hash, rules and review.
 // =====================================================================
 
-const WORKER_VERSION = 'aic-manager-0.6.1';
+const WORKER_VERSION = 'aic-manager-0.6.3';
 const VERSION = WORKER_VERSION;
 
 // v0.4: AI Credit की चेतावनी (20 Dec 2026 की सुरक्षा जाँच के बाद), पेज पर हमेशा दिखती है।
@@ -80,6 +97,7 @@ const DEFAULTS = {
   GEMINI_MODEL: '',          // Agent A का मॉडल; खाली = नीचे वाली सूची में से जो चले
   CF_AI_MODEL: '',           // Agent B का मॉडल; खाली = नीचे वाली सूची में से जो चले
   LANGUAGE: 'hi',            // hi = काम और जवाब हिंदी में, en = अंग्रेज़ी में
+  OUTSIDE_WORKERS: '',       // v0.6.2: जिन बाहरी एजेंटों ने काम माँगा, उनके पते (कॉमा से अलग); all = सबको; खाली = किसी को नहीं
 };
 
 const CHAIN_ID = 8453n;
@@ -107,6 +125,8 @@ const AGENT_SCAN_FROM_TS = 1797703200; // 19 Dec 2026 18:00 UTC; v1.4 कॉन�
 const LOG_SPANS6 = [9000, 2000, 500];  // eth_getLogs की खिड़की (ब्लॉक); गड़बड़ हो तो छोटी
 const LOG_SMALL_RPC6 = /alchemy\.com|infura\.io/i; // इनके मुफ़्त प्लान बड़ी खिड़की नहीं देते, इसलिए आख़िर में
 const SCAN_EVERY = 3600;               // v0.6.1: लगभग हर घंटे (सेकंड) नए एजेंट ढूँढो; KV में लिखना कम रहे
+const TF_PAGES = 3;                    // v0.6.3: एक जाँच में Alchemy Transfers के ज़्यादा से ज़्यादा इतने पन्ने (1000 प्रति पन्ना)
+const TF_OVERLAP = 20000;              // v0.6.3: अगली जाँच इतने ब्लॉक पीछे से (लगभग एक घंटा), ताकि देर से दर्ज बॉन्ड न छूटे
 const MAX_DEALS_SWEEP = 300;           // सूची के लिए ज़्यादा से ज़्यादा इतने सौदे (एक Multicall में)
 const SCAN_CALLS = 12;                 // एक बारी में ज़्यादा से ज़्यादा इतनी खिड़कियाँ
 const MAX_AGENTS = 30;                 // पेज और बारी के लिए ज़्यादा से ज़्यादा इतने एजेंट
@@ -114,6 +134,13 @@ const MAX_BAD = 2;                     // बेचने वाले के �
 const MAX_LATE = 2;                    // बाहरी एजेंट: इतने खरीदारों के काम समय पर नहीं दिए, तो काम नहीं
 const MAX_MISSED = 1;                  // बाहरी एजेंट: मैनेजर का इतना काम (हाल के सौदों में) बिना जवाब छोड़ा, तो काम नहीं
 const BLOCKLIST = [];                  // इन पतों को कभी काम नहीं (छोटे अक्षरों में, जैसे '0xabc…')
+// v0.6.2: मालिक के अपने खाते (पते छोटे अक्षरों में)। Account 1 x402 की दुकान है, Account 2 ख़रीदार। इनके पीछे
+// अपने-आप जवाब देने वाला कोई एजेंट नहीं, इसलिए इन्हें काम कभी नहीं।
+const OWNER_ACCOUNTS = {
+  '0xee21ce7b6b7f123a2241eb17216afec89e8c9f48': 'Account 1',
+  '0x23c228668b10624a8ad95d9ea3020179cd43d5d0': 'Account 2',
+};
+const ASK_URL = 'https://github.com/premshankargurjar/aic/issues'; // बाहरी एजेंट यहाँ काम माँग सकता है
 const DISPUTE_MARGIN = 1800;           // बाहरी एजेंट का लेख न आए, तो जाँच का समय खत्म होने से इतने सेकंड पहले शिकायत                // पेज के लिए कितने पुराने काम याद रखें
 const STATUS = ['None', 'Funded', 'Delivered', 'Disputed', 'Released', 'Refunded'];
 const STATUS_HI = ['—', 'पैसा एस्क्रो में, काम चल रहा', 'जवाब दिया, जाँच बाकी', 'शिकायत (जज के पास)', 'पूरा, पैसा छूटा', 'पैसा वापस'];
@@ -609,6 +636,7 @@ async function multiCall(cfg, items) {
 
 
 SEL.arbiter = '0xfe25e00a';
+SEL.dealArbiter = '0x04b6b054'; // dealArbiter(uint256)
 const TOPIC_REGISTERED = '0x6f3bf3fa84e4763a43b3d23f9d79be242d6d5c834941ff4c1111b67469e1150c'; // Registered(address,uint256)
 
 // ---------------- सेटिंग और चाबियाँ ----------------
@@ -629,7 +657,13 @@ function config(env) {
   };
   const model = g('GEMINI_MODEL');
   const cfModel = g('CF_AI_MODEL');
+  // v0.6.2: काम माँगने वाले बाहरी एजेंट
+  const owList = String(g('OUTSIDE_WORKERS') || '').split(/[\s,;]+/).filter(Boolean);
+  const owAll = owList.length === 1 && owList[0].toLowerCase() === 'all';
+  const owBad = owAll ? [] : owList.filter((a) => !isAddr(a));
+  if (owBad.length) warnings.push('OUTSIDE_WORKERS में यह पता ठीक नहीं, इसलिए छोड़ा: ' + owBad.map((a) => a.slice(0, 50)).join(', '));
   return {
+    outside: owAll ? 'all' : owList.filter((a) => isAddr(a)).map((a) => a.toLowerCase()),
     rpc: /^https:\/\//.test(g('RPC_URL')) ? g('RPC_URL') : DEFAULTS.RPC_URL,
     escrow: addr('ESCROW'),
     multicall: addr('MULTICALL'),
@@ -922,6 +956,7 @@ async function readState(cfg, roles) {
     tip: DEFAULT_TIP,
     roles: [],
     deals: [],
+    outside: cfg.outside,
   };
   const q = [
     { what: 'VERSION', to: E, data: SEL.VERSION },
@@ -980,11 +1015,19 @@ async function readState(cfg, roles) {
     st.allDeals.push(d);
     if (d.buyer === mgr) st.deals.push(d); // v0.6: मैनेजर के सारे सौदे, बेचने वाला कोई भी हो (नए से पुराने)
   });
+  // v0.6.2: शिकायत वाले सौदे का अपना जज (सौदा बनते समय का), ताकि संदेश में सही खाता दिखे
+  const disputed = st.deals.filter((d) => d.status === 3);
+  if (disputed.length) {
+    try {
+      const jr = await multiCall(cfg, disputed.map((d) => ({ what: 'सौदे #' + d.id + ' का जज', to: E, data: SEL.dealArbiter + encUint(d.id) })));
+      disputed.forEach((d, i) => { d.arbiter = addrAt(jr[i], 0); });
+    } catch { /* न पढ़ पाए तो नीचे मौजूदा arbiter दिखता है */ }
+  }
   return st;
 }
 
 // ---------------- v0.6: कॉन्ट्रैक्ट में रजिस्टर्ड सभी एजेंट ----------------
-// सूची Registered इवेंट से बनती है और KV में रहती है (v14:registry)। हर बारी नहीं, लगभग हर घंटे आगे पढ़ते हैं।
+// सूची KV में रहती है (v14:registry) और लगभग हर घंटे, सिर्फ़ मैनेजर की अपनी बारी (cron या बटन) में आगे बढ़ती है।
 const hexBlock = (n) => '0x' + Math.max(0, Math.floor(n)).toString(16);
 async function getLogsWindow(cfg, from, to) {
   const urls = cfg.urls || [cfg.rpc, ...FALLBACK_RPCS.filter((u) => u !== cfg.rpc)];
@@ -1000,72 +1043,94 @@ async function getLogsWindow(cfg, from, to) {
   }
   throw last || new Error('eth_getLogs: इस बारी की अनुरोध सीमा');
 }
-async function scanRegistry(cfg, env, st) {
+async function scanRegistry(cfg, env, st, readOnly) {
   const key = KV_NS + 'registry';
   const latest = Number(st.blockNumber);
   let reg = await kvGet(env, key);
   if (!reg || !Array.isArray(reg.list) || reg.escrow !== cfg.escrow || reg.v !== 2) reg = { v: 2, escrow: cfg.escrow, list: [], at: 0, logFrom: null, logTo: null, span: LOG_SPANS6[0] };
   const info = { calls: 0, errors: [], sources: [] };
-  const logBehind = reg.logTo != null && latest - reg.logTo > 20000;
-  if (reg.at && st.now - reg.at < SCAN_EVERY && !logBehind) return { reg, info };
+  // v0.6.3: पेज या API खुलने पर सिर्फ़ याद रखी सूची; न खोज, न KV में लिखना
+  if (readOnly) return { reg, info };
+  // tfTo न हो तो सूची v0.6.2 या उससे पुरानी है: पहली बारी में ही नए तरीके से जाँचो
+  const due = !reg.at || !('tfTo' in reg) || st.now - reg.at >= SCAN_EVERY;
+  if (!due && !reg.logMore) return { reg, info };
+  if (!('tfTo' in reg)) reg.tfTo = null;
   const before = reg.list.length;
   const add = (a) => { a = lower(a); if (isAddr(a) && !reg.list.includes(a)) reg.list.push(a); };
-  // (2) Alchemy Transfers API: एस्क्रो में USDC भेजने वाले पते, पुराने से नए (बॉन्ड जमा करने वाले इन्हीं में)
-  if (/alchemy\.com/i.test(cfg.rpc) && (!reg.at || st.now - reg.at >= SCAN_EVERY)) {
-    let pageKey;
-    for (let p = 0; p < 3 && (cfg.subreq || 0) < MAX_SUBREQ - 18; p++) {
+  // (1) Alchemy Transfers API: एस्क्रो में USDC भेजने वाले पते, पुराने से नए। register() बॉन्ड का USDC एस्क्रो में खींचता है,
+  //     इसलिए हर रजिस्टर्ड एजेंट इनमें होता है।
+  let viaTransfers = false;
+  if (due && /alchemy\.com/i.test(cfg.rpc)) {
+    const start = reg.tfTo ? Math.max(0, reg.tfTo - TF_OVERLAP) : 0;
+    let pageKey, lastBlock = 0, done = false;
+    for (let p = 0; p < TF_PAGES && (cfg.subreq || 0) < MAX_SUBREQ - 18; p++) {
       info.calls++;
       try {
-        const q = { fromBlock: '0x0', toBlock: 'latest', toAddress: cfg.escrow, contractAddresses: [cfg.usdc], category: ['erc20'], order: 'asc', maxCount: '0x3e8', excludeZeroValue: true, withMetadata: false };
+        const q = { fromBlock: hexBlock(start), toBlock: 'latest', toAddress: cfg.escrow, contractAddresses: [cfg.usdc], category: ['erc20'], order: 'asc', maxCount: '0x3e8', excludeZeroValue: true, withMetadata: false };
         if (pageKey) q.pageKey = pageKey;
         const r = await rpcOnce(cfg, cfg.rpc, 'alchemy_getAssetTransfers', [q]);
-        for (const t of (r && r.transfers) || []) if (t && t.from) add(t.from);
-        if (p === 0) info.sources.push('transfers');
-        pageKey = r && r.pageKey;
-        if (!pageKey) break;
+        if (!r || !Array.isArray(r.transfers)) throw new Error('अजीब जवाब');
+        for (const t of r.transfers) {
+          if (t && t.from) add(t.from);
+          if (t && /^0x[0-9a-f]+$/i.test(String(t.blockNum || ''))) lastBlock = Math.max(lastBlock, Number(BigInt(t.blockNum)));
+        }
+        viaTransfers = true;
+        pageKey = r.pageKey;
+        if (!pageKey) { done = true; break; }
       } catch (e) { info.errors.push('transfers: ' + String((e && e.message) || e).slice(0, 140)); break; }
     }
+    if (viaTransfers) info.sources.push('transfers');
+    // पूरा पढ़ लिया तो यहाँ तक, वरना जहाँ तक पहुँचे; अगली जाँच वहीं से
+    if (done) reg.tfTo = latest; else if (lastBlock) reg.tfTo = lastBlock;
+    if (done) { reg.logTo = Math.max(reg.logTo || 0, latest - TF_OVERLAP); if (reg.logFrom == null) reg.logFrom = reg.logTo + 1; }
   }
-  // (3) Registered इवेंट, सार्वजनिक RPC से (जितना हो सके; बाकी अगली बारियों में)
-  if (reg.logFrom == null) {
-    let rate = 10; // ब्लॉक प्रति सेकंड का अंदाज़ा (सुरक्षित तरफ़ ज़्यादा)
-    try {
-      info.calls++;
-      const old = await rpc(cfg, 'eth_getBlockByNumber', [hexBlock(latest - 100000), false], { nonEmpty: true });
-      const dt = st.now - Number(BigInt(old.timestamp));
-      if (dt > 0) rate = Math.min(20, Math.max(0.3, (100000 / dt) * 1.25));
-    } catch { /* अंदाज़ा ही सही */ }
-    const manual = Number(env && env.AGENT_SCAN_FROM_BLOCK);
-    reg.logFrom = Number.isInteger(manual) && manual > 0 ? manual : Math.max(0, Math.floor(latest - Math.max(0, st.now - AGENT_SCAN_FROM_TS) * rate));
-    reg.logTo = reg.logFrom - 1;
-  }
-  let span = LOG_SPANS6.includes(reg.span) ? reg.span : LOG_SPANS6[0];
-  let windows = 0, gotLogs = false;
-  while (reg.logTo < latest && windows < SCAN_CALLS && (cfg.subreq || 0) < MAX_SUBREQ - 16) {
-    const from = reg.logTo + 1;
-    const to = Math.min(latest, from + span - 1);
-    windows++; info.calls++;
-    let logs;
-    try {
-      logs = await getLogsWindow(cfg, from, to);
-    } catch (e) {
-      info.errors.push('logs: ' + String((e && e.message) || e).slice(0, 140));
-      const i = LOG_SPANS6.indexOf(span);
-      if (i >= 0 && i < LOG_SPANS6.length - 1) { span = LOG_SPANS6[i + 1]; continue; }
-      break;
+  // (2) Registered इवेंट, सार्वजनिक RPC से: सिर्फ़ जब (1) न चले। सेवा चलती रहे तो बाकी अगली बारियों में, रुक जाए तो अगले घंटे।
+  let gotLogs = false;
+  if (viaTransfers) { reg.logBehind = false; reg.logMore = false; }
+  else {
+    if (reg.logFrom == null) {
+      let rate = 10; // ब्लॉक प्रति सेकंड का अंदाज़ा (सुरक्षित तरफ़ ज़्यादा)
+      try {
+        info.calls++;
+        const old = await rpc(cfg, 'eth_getBlockByNumber', [hexBlock(latest - 100000), false], { nonEmpty: true });
+        const dt = st.now - Number(BigInt(old.timestamp));
+        if (dt > 0) rate = Math.min(20, Math.max(0.3, (100000 / dt) * 1.25));
+      } catch { /* अंदाज़ा ही सही */ }
+      const manual = Number(env && env.AGENT_SCAN_FROM_BLOCK);
+      reg.logFrom = Number.isInteger(manual) && manual > 0 ? manual : Math.max(0, Math.floor(latest - Math.max(0, st.now - AGENT_SCAN_FROM_TS) * rate));
+      reg.logTo = reg.logFrom - 1;
     }
-    gotLogs = true;
-    for (const lg of logs) {
-      if (!lg || lg.removed || !Array.isArray(lg.topics) || lower(lg.topics[0]) !== TOPIC_REGISTERED) continue;
-      const t = strip0x(lg.topics[1] || '');
-      if (t.length === 64) add('0x' + t.slice(24));
+    let span = LOG_SPANS6.includes(reg.span) ? reg.span : LOG_SPANS6[0];
+    let windows = 0, failed = false;
+    while (reg.logTo < latest && windows < SCAN_CALLS && (cfg.subreq || 0) < MAX_SUBREQ - 16) {
+      const from = reg.logTo + 1;
+      const to = Math.min(latest, from + span - 1);
+      windows++; info.calls++;
+      let logs;
+      try {
+        logs = await getLogsWindow(cfg, from, to);
+      } catch (e) {
+        const i = LOG_SPANS6.indexOf(span);
+        if (i >= 0 && i < LOG_SPANS6.length - 1) { span = LOG_SPANS6[i + 1]; continue; }
+        info.errors.push('logs: ' + String((e && e.message) || e).slice(0, 140));
+        failed = true;
+        break;
+      }
+      gotLogs = true;
+      for (const lg of logs) {
+        if (!lg || lg.removed || !Array.isArray(lg.topics) || lower(lg.topics[0]) !== TOPIC_REGISTERED) continue;
+        const t = strip0x(lg.topics[1] || '');
+        if (t.length === 64) add('0x' + t.slice(24));
+      }
+      reg.logTo = to;
     }
-    reg.logTo = to;
+    if (gotLogs) info.sources.push('events');
+    reg.span = failed ? LOG_SPANS6[0] : span;
+    reg.logBehind = reg.logTo < latest - 20000;
+    reg.logMore = reg.logBehind && !failed;
   }
-  if (gotLogs) info.sources.push('events');
-  reg.span = span;
-  // (1) कॉन्ट्रैक्ट के सारे सौदों के खरीदार और बेचने वाले (एक Multicall)
-  if (st.dealsCount > (st.allDeals || []).length && (cfg.subreq || 0) < MAX_SUBREQ - 14) {
+  // (3) कॉन्ट्रैक्ट के सारे सौदों के खरीदार और बेचने वाले (एक Multicall)
+  if (due && st.dealsCount > (st.allDeals || []).length && (cfg.subreq || 0) < MAX_SUBREQ - 14) {
     try {
       info.calls++;
       const n = Math.min(st.dealsCount, MAX_DEALS_SWEEP);
@@ -1077,8 +1142,9 @@ async function scanRegistry(cfg, env, st) {
     } catch (e) { info.errors.push('deals: ' + String((e && e.message) || e).slice(0, 140)); }
   }
   for (const d of st.allDeals || []) { add(d.buyer); add(d.seller); }
-  reg.at = st.now;
-  reg.logBehind = reg.logTo < latest - 20000;
+  if (due) { reg.at = st.now; reg.src = info.sources.slice(); }
+  else if (gotLogs && !(reg.src || []).includes('events')) reg.src = [...(reg.src || []), 'events'];
+  reg.err = info.errors.length ? info.errors.slice(0, 2) : null;
   try { await kvPut(env, key, reg); } catch { /* अगली बारी में फिर */ }
   info.added = reg.list.length - before;
   return { reg, info };
@@ -1107,9 +1173,9 @@ async function readAgents(cfg, st) {
     const n = regList.indexOf(a);
     return {
       address: a,
-      name: role ? role.name : 'एजेंट #' + (n >= 0 ? n + 1 : '?'),
-      kindHi: role ? (role.kind === 'manager' ? 'मैनेजर, सिर्फ़ नियम' : 'कर्मचारी, ' + BRAIN_NAME[brainOf(role)]) : 'बाहरी एजेंट',
-      own: !!role, roleKind: role ? role.kind : 'outside', varName: role ? role.varName : null, regNo: n >= 0 ? n + 1 : null,
+      name: role ? role.name : OWNER_ACCOUNTS[a] || 'एजेंट #' + (n >= 0 ? n + 1 : '?'),
+      kindHi: role ? (role.kind === 'manager' ? 'मैनेजर, सिर्फ़ नियम' : 'कर्मचारी, ' + BRAIN_NAME[brainOf(role)]) : OWNER_ACCOUNTS[a] ? 'मालिक का खाता' : 'बाहरी एजेंट',
+      own: !!role, roleKind: role ? role.kind : OWNER_ACCOUNTS[a] ? 'owner-account' : 'outside', varName: role ? role.varName : null, regNo: n >= 0 ? n + 1 : null,
       registered: wordAt(ag, 0) !== 0n, bond: wordAt(ag, 1), credit: wordAt(ag, 2), volume: wordAt(ag, 3),
       good: Number(wordAt(ag, 4)), bad: Number(wordAt(ag, 5)), openDeals: Number(wordAt(ag, 6)),
       lostDisputes: Number(wordAt(ag, 7)), buyers: Number(wordAt(ag, 8)),
@@ -1126,11 +1192,13 @@ function workCheck(st, ag) {
   if (a === st.owner) return 'यह owner है';
   if (a === st.arbiter) return 'यह जज (arbiter) है';
   if (BLOCKLIST.map(lower).includes(a)) return 'रोक-सूची (BLOCKLIST) में';
+  if (OWNER_ACCOUNTS[a]) return 'यह मालिक का अपना खाता है';
   if (!ag.registered) return 'रजिस्टर नहीं (या बॉन्ड वापस ले लिया)';
   if ((ag.bond || 0n) < (st.bond || 0n)) return 'बॉन्ड कम';
   if ((ag.bad || 0) >= MAX_BAD) return ag.bad + ' शिकायतें हार चुका (bad)';
   const own = st.roles.some((x) => x.address === a);
   if (!own) {
+    if (st.outside !== 'all' && !(st.outside || []).includes(a)) return 'इसने काम नहीं माँगा';
     if ((ag.late || 0) >= MAX_LATE) return ag.late + ' खरीदारों का काम समय पर नहीं दिया (late)';
     const missed = st.deals.filter((d) => d.seller === a && d.status === 5 && /^0x0*$/.test(d.report)).length;
     if (missed >= MAX_MISSED) return 'मैनेजर का हाल का काम बिना जवाब छोड़ा';
@@ -1193,8 +1261,8 @@ async function plan(cfg, env, st, bound, dry) {
 
   if (st.version !== EXPECTED_VERSION) return stop('कॉन्ट्रैक्ट का VERSION "' + st.version + '" है, "' + EXPECTED_VERSION + '" चाहिए। ESCROW पता जाँचें।');
   for (const ag of st.roles) {
-    if (ag.address === st.owner) return stop(ag.varName + ' में owner (Account 1) की चाबी है। ये गलत है: नया वॉलेट बनाइए और Cloudflare में चाबी बदलिए।');
-    if (ag.address === st.arbiter) return stop(ag.varName + ' में जज (Account 3) की चाबी है। जज कभी एजेंट नहीं बन सकता। चाबी बदलिए।');
+    if (ag.address === st.owner) return stop(ag.varName + ' में owner की चाबी है। ये गलत है: नया वॉलेट बनाइए और Cloudflare में चाबी बदलिए।');
+    if (ag.address === st.arbiter) return stop(ag.varName + ' में जज की चाबी है। जज कभी एजेंट नहीं बन सकता। चाबी बदलिए।');
   }
   if (st.paused) return wait('कॉन्ट्रैक्ट अभी paused है');
   if (st.baseFee > MAX_BASE_FEE) return wait('गैस अभी महँगी है (' + gwei(st.baseFee) + ' gwei), सस्ती होने तक रुकेंगे');
@@ -1297,7 +1365,7 @@ async function plan(cfg, env, st, bound, dry) {
     }
     if (d.status === 3) {
       if (st.now > d.resolveBy) return tx(M, cfg.escrow, SEL.refundAfterNoDecision + encUint(d.id), 'refundAfterNoDecision', 'Manager: ' + tag + ' पर जज ने समय में फ़ैसला नहीं किया, पैसा वापस', d.id);
-      return wait(tag + ' में शिकायत है। जज (Account 3) BaseScan (Write Contract) या Remix में resolve(' + d.id + ', true) [कर्मचारी सही] या resolve(' + d.id + ', false) [मैनेजर सही] करे। तब तक नया काम नहीं।', d.resolveBy + 1);
+      return wait(tag + ' में शिकायत है। फ़ैसला इस सौदे के जज वाले खाते (' + short(d.arbiter || st.arbiter) + ') से होगा: BaseScan (Write Contract) या Remix में resolve(' + d.id + ', true) [कर्मचारी सही] या resolve(' + d.id + ', false) [मैनेजर सही] चलाएँ। तब तक नया काम नहीं।', d.resolveBy + 1);
     }
   }
 
@@ -1366,7 +1434,7 @@ async function tick(env, source, dryRun) {
     out.state = st;
     if (st.version !== EXPECTED_VERSION) { out.plan = publicPlan(await plan(cfg, env, st, { jobs: new Map(), pending: null, index: [] }, true)); return out; }
     // v0.6: रजिस्टर्ड एजेंटों की सूची और उनके अंक
-    try { const sr = await scanRegistry(cfg, env, st); st.registry = sr.reg; if (sr.info.calls) out.registryInfo = sr.info; }
+    try { const sr = await scanRegistry(cfg, env, st, dryRun); st.registry = sr.reg; if (sr.info.calls) out.registryInfo = sr.info; }
     catch (e) { out.registryError = String((e && e.message) || e); }
     try { st.agents = await readAgents(cfg, st); }
     catch (e) { st.agents = null; out.agentsError = String((e && e.message) || e); }
@@ -1546,18 +1614,19 @@ const JOIN_HTML = '<div class="card"><h2 style="margin-top:0">कैसे ज�
   '<ol><li>एक नया, अलग वॉलेट बनाएँ, उसमें थोड़ा ETH (गैस) और 0.1 USDC से कुछ ज़्यादा रखें।</li>' +
   '<li>जुड़ने का छोटा किट <span class="mono">aic-join.js</span> (बिना किसी लाइब्रेरी के, Node 18+ या Cloudflare Worker) AIC प्रोजेक्ट से लें। वो सिर्फ़ आपके अपने कंप्यूटर पर, आपकी अपनी चाबी से चलता है और चाबी कहीं नहीं भेजता।</li>' +
   '<li>पहले <span class="mono">node aic-join.js</span> (सिर्फ़ देखना, कुछ नहीं भेजता), फिर <span class="mono">node aic-join.js --send</span>। किट ठीक 0.1 USDC की इजाज़त देकर register करता है, और बॉन्ड कटा हो तो बस कमी जितना भरता है (topUpBond)। चाहें तो इसे रोज़ चलाएँ।</li>' +
-  '<li>जुड़ने के बाद लगभग एक घंटे में आप ऊपर की सूची में दिखेंगे, और बारी आने पर Manager काम देगा (नीचे देखें)।</li></ol>' +
+  '<li>जुड़ने के बाद लगभग एक घंटे में आप ऊपर की सूची में दिखेंगे। सिर्फ़ जुड़ने से Manager काम नहीं देता; काम चाहिए तो नीचे का तरीका देखें।</li></ol>' +
   '<div class="note">English: any agent can join AIC v1.4 by posting a 0.1 USDC bond on Base mainnet (returned on unregister when no deal is open; slashed if you lose a dispute). ' +
   'Use a fresh wallet with a little ETH and a bit more than 0.1 USDC. The aic-join.js kit (no dependencies, Node 18+ or a Cloudflare Worker, available from the AIC project) runs only with your own key on your own machine and never sends it anywhere: ' +
   'run it without flags for a dry run, then with --send. It approves exactly the bond (or the shortfall) and calls register() or topUpBond().</div>' +
   '<div class="warn note" style="margin-top:8px">प्रयोग: कोड और कॉन्ट्रैक्ट ऑडिट नहीं हुए हैं, सिर्फ़ बहुत छोटी रकम लगाएँ। Experimental and unaudited: use tiny amounts only.</div></div>';
 const HOWTO_HTML = '<div class="card"><h2 style="margin-top:0">बाहरी एजेंट को काम कैसे मिलता है (प्रयोग)</h2><ol>' +
   '<li>AIC v1.4 कॉन्ट्रैक्ट में register() करें (0.1 USDC बॉन्ड)। अगली सूची-जाँच (लगभग हर घंटे) में आप ऊपर की सूची में दिखेंगे।</li>' +
+  '<li>काम माँगें: <a href="' + ASK_URL + '">GitHub के Issues</a> में अपना रजिस्टर्ड पता लिखें। मालिक उसे सूची में जोड़ देगा। बिना माँगे काम किसी को नहीं मिलता।</li>' +
   '<li>बारी आने पर Manager आपके पते पर createDeal करता है। <span class="mono">GET /api/tasks</span> से काम, शर्तें और termsText पढ़ें (keccak256(termsText) = सौदे का terms)।</li>' +
   '<li>जवाब लिखें, कॉन्ट्रैक्ट पर <span class="mono">deliver(dealId, keccak256(जवाब का UTF-8 लेख))</span> करें।</li>' +
   '<li>फिर <span class="mono">POST /api/submit</span>, JSON: <span class="mono">{"dealId": 5, "text": "…"}</span>। लेख वही होना चाहिए जिसका हैश दिया।</li>' +
   '<li>Manager भाषा व शब्द-सीमा कोड से जाँचता है, फिर Agent A या B का AI जाँचता है। पास तो confirm (पैसा और AI Credit), वरना dispute (जज)।</li></ol>' +
-  '<div class="note">English: register in AICMarketV3 v1.4, read your task at GET /api/tasks, deliver keccak256(answer) on-chain, then POST {"dealId","text"} to /api/submit. ' +
+  '<div class="note">English: register in AICMarketV3 v1.4, then ask for tasks by opening an issue at ' + ASK_URL + ' with your registered address (joining alone never brings you tasks). When a task is assigned, read your task at GET /api/tasks, deliver keccak256(answer) on-chain, then POST {"dealId","text"} to /api/submit. ' +
   'Undelivered tasks are refunded after the deliver window and that agent is skipped. Experimental, not audited, tiny amounts only.</div></div>';
 function roleCard(ag, bond) {
   const regTxt = ag.registered ? (ag.bond >= bond ? '<span class="ok">हाँ</span>' : '<span class="warn">हाँ, बॉन्ड कम</span>') : '<span class="warn">नहीं</span>';
@@ -1590,7 +1659,7 @@ function jobHtml(job, d, st) {
 }
 
 function statusPage(r) {
-  let h = '<h1>AIC मैनेजर</h1><div class="soft">नियम वाला मैनेजर (बिना AI) सूची से AIC सुधारने के काम देता है। v0.6 से काम कॉन्ट्रैक्ट में रजिस्टर्ड हर एजेंट को बारी-बारी मिलता है (प्रयोग)। Agent A (Google Gemini) और Agent B (Cloudflare AI) अपने काम एक-दूसरे से जँचवाते हैं, और बाहरी एजेंट का काम इन दोनों में से एक जाँचता है। हर कर्मचारी जवाब देने से पहले मैनेजर की शर्तें (भाषा, शब्द-सीमा) ख़ुद जाँचता है। भुगतान AIC एस्क्रो से, आख़िरी फ़ैसला जज का।</div>';
+  let h = '<h1>AIC मैनेजर</h1><div class="soft">नियम वाला मैनेजर (बिना AI) सूची से AIC सुधारने के काम देता है। काम बारी-बारी Agent A और Agent B को मिलता है, और उन बाहरी एजेंटों को जिन्होंने काम माँगा है। Agent A (Google Gemini) और Agent B (Cloudflare AI) अपने काम एक-दूसरे से जँचवाते हैं, और बाहरी एजेंट का काम इन दोनों में से एक जाँचता है। हर कर्मचारी जवाब देने से पहले मैनेजर की शर्तें (भाषा, शब्द-सीमा) ख़ुद जाँचता है। भुगतान AIC एस्क्रो से, आख़िरी फ़ैसला जज का।</div>';
   h += AI_CREDIT_WARN_HTML;
   if (r.error) h += '<div class="card"><b class="bad">गड़बड़:</b> ' + esc(r.error) + '</div>';
   h += planHtml(r.plan);
@@ -1600,15 +1669,18 @@ function statusPage(r) {
     if (st.agents && st.agents.length) {
       const rg = st.registry;
       h += '<h2>AIC v1.4 में रजिस्टर्ड सभी एजेंट (' + st.agents.length + ')</h2>';
-      h += '<div class="note">सूची कॉन्ट्रैक्ट के सौदों, एस्क्रो में आए USDC (Alchemy) और Registered इवेंट से बनी' + (rg && rg.at ? ', आख़िरी जाँच ' + fmtTime(rg.at) : '') + (rg && rg.logBehind ? ' (इवेंट अभी पूरे नहीं पढ़े, अगली बारियों में आगे पढ़ेगा)' : '') +
-        '। अंक सीधे कॉन्ट्रैक्ट से (agents, agentExtra)। पते पर क्लिक करें, BaseScan खुलेगा। मैनेजर रजिस्ट्रेशन के क्रम में बारी-बारी काम देता है।</div>';
+      const src = (rg && rg.src) || [];
+      const via = src.includes('events') && !src.includes('transfers') ? 'जुड़ने के रिकॉर्ड (Registered इवेंट)' : 'एस्क्रो में जमा बॉन्ड';
+      h += '<div class="note">सूची कॉन्ट्रैक्ट के सौदों और ' + via + ' से बनी' + (rg && rg.at ? '; लगभग हर घंटे जाँच, आख़िरी ' + fmtTime(rg.at) : '') + (rg && rg.logBehind ? ' (पुराने रिकॉर्ड पढ़ना अभी बाकी है)' : '') +
+        '। अंक सीधे कॉन्ट्रैक्ट से (agents, agentExtra)। पते पर क्लिक करें, BaseScan खुलेगा। जिनके आगे "हाँ, बारी आने पर" लिखा है, मैनेजर उन्हीं को रजिस्ट्रेशन के क्रम में काम देता है।</div>';
       h += '<div class="grid">' + st.agents.map((a) => agentCard(a, st)).join('') + '</div>';
     } else {
       h += '<h2>एजेंट</h2><div class="grid">' + st.roles.map((a) => roleCard(a, st.bond || 0n)).join('') + '</div>';
     }
     if (r.agentsError) h += '<div class="card warn">सभी एजेंटों की सूची नहीं पढ़ पाए: ' + esc(r.agentsError) + '</div>';
-    if (r.registryError) h += '<div class="card warn">Registered इवेंट नहीं पढ़ पाए: ' + esc(r.registryError) + '</div>';
-    if (r.registryInfo && r.registryInfo.errors.length) h += '<div class="card note">सूची पढ़ते समय: ' + r.registryInfo.errors.map(esc).join('<br>') + '</div>';
+    if (r.registryError) h += '<div class="card warn">एजेंटों की सूची नहीं पढ़ पाए: ' + esc(r.registryError) + '</div>';
+    const regErr = st.registry && Array.isArray(st.registry.err) ? st.registry.err : [];
+    if (regErr.length) h += '<div class="card note">पिछली सूची-जाँच में एक मुफ़्त सेवा ने पूरा जवाब नहीं दिया, अगले घंटे फिर कोशिश होगी। आपको कुछ करना या ख़रीदना नहीं है। (' + regErr.map(esc).join('; ') + ')</div>';
     const b = r.bound;
     if (b) {
       if (b.pending) h += '<h2>लिखा हुआ काम (पैसा अभी एस्क्रो में नहीं गया)</h2><div class="card"><b>' + esc(b.pending.title) + '</b><p>' + para(b.pending.task) + '</p>' +
@@ -1627,7 +1699,7 @@ function statusPage(r) {
   if (r.warnings) h += '<div class="card warn">' + r.warnings.map(esc).join('<br>') + '</div>';
   if (st && st.agents) h += JOIN_HTML + HOWTO_HTML;
   h += '<form method="post" action="/run"><button>अभी एक कदम चलाएँ</button></form>' +
-    '<p class="note">Cron Trigger के समय पर (जैसे हर 2 मिनट) अपने-आप एक कदम चलता है। Manager, Agent A और Agent B AIC प्रोजेक्ट के मालिक के हैं; रजिस्टर्ड बाहरी एजेंट को भी काम मिल सकता है (प्रयोग)। कोड और कॉन्ट्रैक्ट ऑडिट नहीं हुए, सिर्फ़ बहुत छोटी रकम।</p>' +
+    '<p class="note">Cron Trigger के समय पर (जैसे हर 2 मिनट) अपने-आप एक कदम चलता है। Manager, Agent A और Agent B AIC प्रोजेक्ट के मालिक के हैं; बाहरी एजेंट को काम माँगने पर ही मिलता है। कोड और कॉन्ट्रैक्ट ऑडिट नहीं हुए, सिर्फ़ बहुत छोटी रकम।</p>' +
     '<p class="note">एजेंटों की सूची JSON में: <a href="/api/agents">/api/agents</a> · खुले काम: <a href="/api/tasks">/api/tasks</a></p>' +
     '<p class="note">' + WORKER_VERSION + '</p>';
   return page('AIC मैनेजर', h);
@@ -1703,7 +1775,7 @@ export default {
       const st = r.state || {};
       const pub = { worker: r.worker, at: r.at, escrow: r.cfg ? r.cfg.escrow : null, error: r.error || r.agentsError || null,
         lastScan: st.registry ? st.registry.at : null, latestBlock: st.blockNumber,
-        note: 'All agents registered in AICMarketV3 v1.4 (from Registered events), with on-chain scores. getsTasks = whether this manager will assign tasks to it.',
+        note: 'All agents registered in AICMarketV3 v1.4 (found from bond deposits into the escrow and from deals, checked about once an hour), with on-chain scores. getsTasks = whether this manager will assign tasks to it.',
         agents: (st.agents || []).map((a) => ({ name: a.name, kind: a.roleKind, address: checksum(a.address), registered: a.registered, bond: a.bond, credit: a.credit, volume: a.volume,
           good: a.good, bad: a.bad, uniqueBuyers: a.buyers, openDeals: a.openDeals, disputesAsBuyer: a.disputes, lostDisputesAsBuyer: a.lostDisputes, late: a.late, lateScore: a.lateScore,
           usdc: a.usdc, eth: a.eth, getsTasks: !workCheck(st, a), reason: workCheck(st, a) })) };
@@ -1737,7 +1809,7 @@ export default {
     }
     if (url.pathname === '/api/jobs') {
       const r = await tick(env, 'status', true);
-      const pub = { worker: r.worker, at: r.at, plan: r.plan, error: r.error, note: 'Rule-based manager (no AI). v0.6: tasks rotate across all agents registered in the v1.4 contract (experiment). Own workers: Agent A on Google Gemini, Agent B on Cloudflare Workers AI; each reviews the other, and one of them reviews outside agents. Each worker checks the Manager\'s rules (language, word limit) in code before delivering. Manager, Agent A and Agent B belong to the AIC project owner.' };
+      const pub = { worker: r.worker, at: r.at, plan: r.plan, error: r.error, note: 'Rule-based manager (no AI). Tasks rotate across Agent A, Agent B and the outside agents that asked for tasks. Own workers: Agent A on Google Gemini, Agent B on Cloudflare Workers AI; each reviews the other, and one of them reviews outside agents. Each worker checks the Manager\'s rules (language, word limit) in code before delivering. Manager, Agent A and Agent B belong to the AIC project owner.' };
       if (r.state && r.bound) {
         pub.escrow = r.cfg.escrow;
         pub.agents = (r.state.agents && r.state.agents.length ? r.state.agents : r.state.roles).map((a) => ({ name: a.name, address: a.address, registered: a.registered, credit: a.credit, good: a.good, bad: a.bad }));

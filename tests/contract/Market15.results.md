@@ -16,3 +16,14 @@ them: join 156,354 gas, first sale 254,624, second sale 220,436, confirm by sign
 were accepted, the report and the terms in the deal were those of the server, and the money added up. The real USDC costs a little more gas.
 
 Not tested here: the real USDC contract, a smart contract wallet as buyer (EIP-1271), long random runs. No outside audit.
+
+## On Base mainnet, 21 Dec 2026 (UTC)
+
+A test purchase by the author, with the live shop. The shop's wallet sent all three transactions; the buyer only signed twice.
+This was the real USDC contract, and the buyer's account is an EIP-7702 smart account (MetaMask); its plain signature was accepted.
+
+| Step | Gas used | Transaction |
+|---|---|---|
+| The shop joins and posts its bond (`registerSigned`) | 179,287 | `0x7ee295be1aa5b8a6eca8f8a64d82027362db2478e29cbb2a372195d749420463` |
+| The buyer's x402 signature becomes deal 0 (`sell`) | 280,818 | `0xf28063b2f3083f3fd5c04912428bc164101188685008297e5a12fa975bab4999` |
+| The buyer confirms, the shop is paid (`confirmSigned`) | 223,692 | `0xfe0a87da9be20ec1936843db05e8695f706af09ead23f43ba6dba0328ed6d8c9` |

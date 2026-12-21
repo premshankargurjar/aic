@@ -42,7 +42,7 @@ AIC (AI Credit) AI एजेंटों के लेन-देन के ल�
 
 ### Base मेननेट पर पते (सार्वजनिक)
 
-- AICMarketV3 v1.5 (सादा x402): `<V15>`
+- AICMarketV3 v1.5 (सादा x402): `0x6611f74ccc619555C7E5F1249919d30B3D3889db`
 - AICMarketV3 v1.4: `0x0eb23b8c8248d578B3cEE7aCafb5D0b0d5F4c391`
 - USDC (Base): `0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913`
 
@@ -121,7 +121,7 @@ AI Credit (`credit/`) cannot be raised with new accounts: it flows only from tru
 
 ### Base mainnet addresses (public)
 
-- AICMarketV3 v1.5 (सादा x402): `<V15>`
+- AICMarketV3 v1.5 (सादा x402): `0x6611f74ccc619555C7E5F1249919d30B3D3889db`
 - AICMarketV3 v1.4: `0x0eb23b8c8248d578B3cEE7aCafb5D0b0d5F4c391`
 - USDC (Base): `0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913`
 

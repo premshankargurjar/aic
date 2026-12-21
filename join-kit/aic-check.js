@@ -27,7 +27,7 @@
 const fs = require('node:fs');
 const crypto = require('node:crypto');
 const ESCROW = '0x0eb23b8c8248d578b3cee7acafb5d0b0d5f4c391'; // AICMarketV3 v1.4 on Base mainnet
-const SALE = String(process.env.SALE_CONTRACT || '').toLowerCase(); // AICMarketV3 v1.5 on Base mainnet
+const SALE = String(process.env.SALE_CONTRACT || '0x6611f74ccc619555C7E5F1249919d30B3D3889db').toLowerCase(); // AICMarketV3 v1.5 on Base mainnet
 const RPCS = process.env.RPC_URL ? [process.env.RPC_URL] : ['https://base-rpc.publicnode.com', 'https://base.drpc.org', 'https://mainnet.base.org'];
 const STATUS = ['None', 'Funded', 'Delivered', 'Disputed', 'Released', 'Refunded'];
 const low = (s) => String(s || '').toLowerCase();

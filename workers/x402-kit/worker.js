@@ -74,7 +74,7 @@ const DEFAULTS = {
   RPC_URL: 'https://mainnet.base.org', // free public Base RPC (better: your own RPC_URL secret)
   ESCROW: '0x0eb23b8c8248d578B3cEE7aCafb5D0b0d5F4c391', // AICMarketV3 v1.4 on Base mainnet
   USDC: '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913', // USDC on Base
-  SALE_CONTRACT: '', // AICMarketV3 v1.5 on Base mainnet: plain x402 sales, on when the secret SELLER_KEY is set
+  SALE_CONTRACT: '0x6611f74ccc619555C7E5F1249919d30B3D3889db', // AICMarketV3 v1.5 on Base mainnet: plain x402 sales, on when the secret SELLER_KEY is set
   SELLER: '', // the older way (contract v1.4): your seller address, registered there
   PRICE_ATOMIC: '5000', // price in USDC units with 6 decimals: 5000 = 0.005 USDC
   PRODUCT_NAME: 'AIC demo trading signals',

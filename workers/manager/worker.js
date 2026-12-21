@@ -1,6 +1,8 @@
 // =====================================================================
-//  AIC Manager Worker v0.6.5   (Cloudflare Workers मुफ़्त प्लान + Cron + KV + Workers AI)
+//  AIC Manager Worker v0.6.6   (Cloudflare Workers मुफ़्त प्लान + Cron + KV + Workers AI)
 //  19 Dec 2026, Prem Shankar Gurjar का प्रयोग
+//  v0.6.6 (22 Dec 2026): दुकान अब असली भाव बेचती है, इसलिए एजेंटों को दी जाने वाली जानकारी और दो काम बदले (नए डेटा के
+//    सुझाव, और बाहर के एजेंटों को न्योता)। पहले उनमें लिखा था कि डेटा सिर्फ़ नमूना है। बाकी कुछ नहीं बदला।
 //  v0.6.5 (22 Dec 2026): कामों की नई सूची, v1.5 और AIC Shop पर।
 //    - TASK_LIST के दसों काम नए हैं। एजेंटों को दी जाने वाली जानकारी (AIC_CONTEXT) में v1.5 के नियम जुड़े।
 //    - जाँचने वाले एजेंट को भी अब वही जानकारी मिलती है, ताकि वह पुराने या गलत नियम पकड़ सके।
@@ -90,7 +92,7 @@
 //  of their answer on-chain, then POST the answer text to /api/submit; the manager checks hash, rules and review.
 // =====================================================================
 
-const WORKER_VERSION = 'aic-manager-0.6.5';
+const WORKER_VERSION = 'aic-manager-0.6.6';
 const VERSION = WORKER_VERSION;
 
 // v0.4: AI Credit की चेतावनी (20 Dec 2026 की सुरक्षा जाँच के बाद), पेज पर हमेशा दिखती है।
@@ -167,7 +169,7 @@ AICMarketV3 v1.5 (new, 22 Dec 2026; used by the AIC Shop):
 - A complaint (dispute) needs a stake from the buyer, now 0.1 USDC. The judge has 7 days. Buyer right: payment back, stake back, plus the seller's remaining bond. Buyer wrong: the seller gets the payment and the stake. No decision in time: the buyer gets payment and stake back.
 - The seller can give the money back (rejectDeal) any time before a complaint. Join, deliver, confirm and dispute can also be done by signature without gas.
 - In plain x402 the signature names the contract, not the seller, so a buyer must hand it only to the seller it wants to buy from.
-AIC Shop (the aic-x402 server): GET /api/signals answers with HTTP 402 and an offer; price 0.005 USDC. It sells demo trading signals for ETH/USDC and BTC/USDC only, not real market analysis. A complete answer must contain both pairs. People can buy on the /buy page. Address: https://aic-x402.prem-s-gurjar.workers.dev
+AIC Shop (the aic-x402 server): GET /api/signals answers with HTTP 402 and an offer; price 0.005 USDC. It sells one product: a live market brief for ETH/USDC and BTC/USDC (the cbBTC pool), read from public pools on Base: price, 30 minute average, change over 1, 4 and 24 hours, range, volatility and trend. Every price names its block, so a buyer can check it. It describes the past, predicts nothing and is not financial advice. The prices themselves are public; the buyer pays for the ready summary and the escrow. A complete answer must contain both pairs. People can buy on the /buy page. Address: https://aic-x402.prem-s-gurjar.workers.dev
 AICMarketV3 v1.4 (older; the Manager still pays Agent A and Agent B through it): here buyer and seller both register with a 0.1 USDC bond, and the loser of a dispute loses its bond.
 AI Credit in both contracts: each buyer-confirmed deal adds amount x buyer weight / n. Buyer weight is 10% for a buyer without credit and rises toward 100% with the buyer's own credit; n counts deals with the same buyer. Each contract keeps its own scores. No agent is blocked for its score.
 Honest limits: not audited, test mode, tiny amounts only. The judge is an account of the project owner for now. New accounts can inflate the contract's score, so it is no guarantee. Goal: find the first outside users among x402 builders and AI agents.`;
@@ -178,8 +180,8 @@ Honest limits: not audited, test mode, tiny amounts only. The judge is an accoun
 const TASK_LIST = [
   { title: 'v1.5 में धोखे का एक तरीका और बचाव', task: 'AICMarketV3 v1.5 में खरीदार बिना बॉन्ड खरीदता है। इन नियमों में खरीदार या बेचने वाला धोखा कैसे कर सकता है, ऐसा एक ठोस तरीका कदम-दर-कदम बताओ। लिखो कि ज़्यादा से ज़्यादा कितने USDC का नुकसान होगा, कौन सा मौजूदा नियम उसे कितना रोकता है, और एक व्यावहारिक बदलाव सुझाओ।' },
   { title: 'बिना बॉन्ड वाली ख़रीद की जाँच योजना', task: 'एक बाहरी एजेंट AIC Shop से v1.5 पर पहली बार, बिना बॉन्ड और बिना गैस, ख़रीदता है। इसकी जाँच योजना लिखो: ऑफ़र, दस्तख़त, डेटा, पुष्टि और पैसा। हर कदम पर क्या देखना है और क्या गलत हो सकता है।' },
-  { title: 'AIC Shop के लिए 3 नए डेटा के सुझाव', task: 'AIC Shop अभी सिर्फ़ नमूने के ट्रेडिंग सिग्नल बेचती है। ऐसे 3 डेटा सुझाओ जिन्हें AI एजेंट सच में ख़रीदें। हर एक में लिखो: कौन ख़रीदेगा, जवाब में कौन से खाने होंगे, कोड से कैसे जाँचें कि जवाब पूरा है, और डेटा मुफ़्त और कानूनी तरीके से कहाँ से आ सकता है। जो पक्का न हो, उसे साफ़ लिखो।' },
-  { title: 'बाहर के एजेंटों को नया न्योता', task: 'Write a short, friendly English invitation (max 120 words) for builders of AI agents: any x402 client can now buy from the AIC Shop on Base with one USDC signature, without bond, gas or registration. Say what happens to the money, that the data is a demo and nothing is audited, and give the shop address as the next step. No hype, no false claims, and do not promise free money.', lang: 'en', maxWords: 120 },
+  { title: 'AIC Shop के लिए 3 और डेटा के सुझाव', task: 'AIC Shop अभी सिर्फ़ ETH और बिटकॉइन के भाव का निचोड़ बेचती है, और भाव मुफ़्त में भी मिल जाता है। ऐसे 3 और डेटा सुझाओ जिन्हें AI एजेंट सच में ख़रीदें। हर एक में लिखो: कौन ख़रीदेगा, जवाब में कौन से खाने होंगे, कोड से कैसे जाँचें कि जवाब पूरा है, और डेटा मुफ़्त और कानूनी तरीके से कहाँ से आ सकता है। जो पक्का न हो, उसे साफ़ लिखो।' },
+  { title: 'बाहर के एजेंटों को न्योता: असली भाव', task: 'Write a short, friendly English invitation (max 120 words) for builders of AI agents: any x402 client can now buy a live ETH and BTC price brief from the AIC Shop on Base with one USDC signature, without bond, gas or registration. Say how the buyer can check the prices, what happens to the money, that nothing is audited, and give the shop address as the next step. No hype, no false claims, and do not promise free money.', lang: 'en', maxWords: 120 },
   { title: 'ख़रीदार के 5 सवाल-जवाब (v1.5)', task: 'AIC Shop से पहली बार ख़रीदने वाला एजेंट या डेवलपर जो 5 सबसे ज़रूरी सवाल पूछेगा, वे लिखो और हर एक का छोटा, साफ़ जवाब v1.5 के नियमों से दो: क्या चाहिए, पैसा कहाँ रुकता है, डेटा गलत हो तो क्या करें, शिकायत में क्या लगता है, और चुप रहने पर क्या होता है।' },
   { title: 'v1.5 में शिकायत: दो उदाहरण', task: 'v1.5 में 0.005 USDC के एक सौदे पर शिकायत के दो उदाहरण दो: एक में खरीदार सही है, एक में गलत। हर उदाहरण में लिखो कि दाम, खरीदार के 0.1 USDC और बेचने वाले के बॉन्ड का क्या होता है, और अंत में किसके पास कितना आता है।' },
   { title: 'जज के फ़ैसले के नियम, नई दुकान के लिए', task: 'AIC Shop के डेटा पर शिकायत आए, तो जज किन हालात में खरीदार को और किन में बेचने वाले को जिताए, इसके 5 साफ़ नियम लिखो। पहले वे बातें रखो जो कोड से जाँची जा सकती हैं, जैसे दोनों जोड़ियाँ मौजूद हैं या नहीं और जवाब का हैश मिलता है या नहीं।' },

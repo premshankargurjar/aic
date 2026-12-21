@@ -122,9 +122,7 @@ const sig = { VERSION: 'VERSION()', dealsCount: 'dealsCount()', deals: 'deals(ui
 ok(Object.keys(SEL).length === Object.keys(sig).length && Object.entries(sig).every(([k, s]) => textHash(s).slice(0, 10) === SEL[k]), 'function selectors match keccak256');
 const mgrSrc = fs.readFileSync('workers/manager/worker.js', 'utf8');
 const at = mgrSrc.indexOf('const TASK_LIST = ['), TASKS = new Function(mgrSrc.slice(at, mgrSrc.indexOf('];', at) + 2) + 'return TASK_LIST')();
-ok(TASKS.length === 10 && TASKS.every((t) => !CHECKLISTS[t.title] || textHash(taskText(t)).slice(0, 10) === CHECKLISTS[t.title].h), 'a question list is made for exactly the text of its task');
-const noList = TASKS.filter((t) => !CHECKLISTS[t.title]); // manager v0.6.5 has new tasks: until they get a list, the judge gives no opinion on them
-if (noList.length) console.log('TO DO: ' + noList.length + ' manager tasks have no question list yet: ' + noList.map((t) => t.title).join('; '));
+ok(TASKS.length === 10 && TASKS.every((t) => CHECKLISTS[t.title] && textHash(taskText(t)).slice(0, 10) === CHECKLISTS[t.title].h), 'every manager task has a question list made for exactly that text');
 ok(Object.values(CHECKLISTS).every((l) => { const keys = l.q.map((q) => q.key), basic = l.q.filter((q) => !q.strictOf); return new Set(keys).size === keys.length && basic.length >= 4 && l.q.every((q) => !q.strictOf || basic.some((b) => b.key === q.strictOf)) && (!l.q.some((q) => q.strictOf) || l.word); }), 'question lists are well formed');
 ok([...real.values()].every((d) => checkRules(d.result, d.rules).ok && !ORDER_SIGNS.some((re) => re.test(d.result))), 'real answers keep the rules and none looks like an order to the judge');
 
@@ -176,7 +174,7 @@ for (const [k, v] of [['pairDeals', 'pairDeals(address,address)'], ['deals', 'de
 
 // ---------- 5) deal 22: full run ----------
 let r = await get('/');
-ok(r.status === 200 && r.text.includes('सौदा #22') && r.text.includes('जूरी की राय लें') && r.text.includes('aic-judge-0.1.2') && r.text.includes('Agent B'), 'home page shows the open dispute, the button and the ranking');
+ok(r.status === 200 && r.text.includes('सौदा #22') && r.text.includes('जूरी की राय लें') && r.text.includes('aic-judge-0.1.3') && r.text.includes('Agent B'), 'home page shows the open dispute, the button and the ranking');
 r = await run(22);
 ok(r.status === 200 && r.text.includes('जूरी बैठ गई है') && r.text.includes('location.replace("/case?id=22")') && r.text.endsWith('</html>'), 'the button opens a waiting page that moves on to the case page');
 let c = kvj('judge:case:22');
@@ -369,5 +367,20 @@ const s15 = await score(); kv.set(BOOK_KEY, 'broken'); ok(await score() === s15 
 kv.set(BOOK_KEY, JSON.stringify({ ...book, escrow: '0x' + '12'.repeat(20) })); ok(await score() === s15, 'a book of another contract is not used');
 }
 
+// ---------- the ten tasks of manager v0.6.6: the jury sits on each of them ----------
+{ const hi = 'बेचने वाला बॉन्ड जमा करता है और खरीदार एक दस्तख़त से भुगतान करता है। पैसा कॉन्ट्रैक्ट में रुकता है और एक दिन तक शिकायत हो सकती है। दोनों जोड़ियाँ मौजूद हों तो जवाब पूरा माना जाता है। अंत में रकम उसी पक्ष को मिलती है जिसकी बात सही निकले। '.repeat(3).trim();
+  const en = 'Any x402 client can buy from the shop with one signature on Base. The money waits in a contract for one day. Nothing here is audited yet, so please use tiny amounts only. '.repeat(2).trim();
+  let id = 60, good = true, bad = true; const basic = (l) => l.q.filter((q) => !q.strictOf);
+  for (const t of TASKS) {
+    const lang = t.lang || 'hi', result = lang === 'en' ? en : lang === 'both' ? hi.slice(0, 220) + '\n\n' + en.slice(0, 220) : hi, rules = { lang, maxWords: t.maxWords || 350 }, l = CHECKLISTS[t.title];
+    for (const yes of [true, false]) {
+      newDay(); reset(); id++; addJob(id, { ...real.get(22), title: t.title, task: t.task, rules, result });
+      const want = new Map(l.q.map((q) => [q.ask, q.want])), quote = result.split(' ').slice(0, 8).join(' ');
+      for (const m of [GPT, MIS, GLM, GEM, QWE]) brains[m] = (i) => plain(ballot(i, (a) => ((want.get(a) === 'yes') === yes ? quote : '')));
+      await run(id); const o = kvj('judge:case:' + id), f = o && o.first;
+      if (!f || f.good !== (yes ? basic(l).length : 0)) { yes ? (good = false) : (bad = false); console.log('jury', t.title, yes, f && f.good, basic(l).length); }
+    }
+  }
+  ok(good, 'an answer that meets every condition gets them all, for each new task'); ok(bad, 'an answer that meets none gets none'); }
 console.log(`judge: ${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

@@ -1,6 +1,11 @@
 // =====================================================================
-//  AIC Alert Worker v0.3.1   (Cloudflare Workers मुफ़्त प्लान + Cron + KV)
+//  AIC Alert Worker v0.4   (Cloudflare Workers मुफ़्त प्लान + Cron + KV)
 //  20 Dec 2026, Prem Shankar Gurjar का प्रयोग
+//
+//  v0.4 (22 Dec 2026): सादे x402 वाली नई दुकान (कॉन्ट्रैक्ट v1.5) पर भी नज़र। वहाँ खरीदार एक दस्तख़त से ख़रीदता है और डेटा
+//   उसी समय मिल जाता है, इसलिए आपको deliver नहीं करना पड़ता। सूचनाएँ: बाहर का नया खरीदार, शिकायत (हर 24 घंटे पर याद),
+//   फ़ैसला, दुकान के खाते में गैस या जमानत कम होना, और रात के हिसाब में नई दुकान की बिक्री।
+//   Text variable SALE_CONTRACT (v1.5 का पता) और SALE_SHOP (उस दुकान का खाता); कोड में पहले से हों, तो कुछ नहीं डालना।
 //
 //  v0.3.1 (21 Dec 2026): रात के हिसाब में नया AI Credit, जो नकली खातों से नहीं बढ़ता। क्रेडिट सिर्फ़ भरोसे वाले खरीदार से
 //   मिलता है (शुरुआत Manager से; चाहें तो Text variable TRUST_ROOTS), और शिकायत हारने पर आधा होता है।
@@ -52,13 +57,14 @@
 //  English: a read-only watcher for the AIC escrow on Base mainnet. It sends a Telegram or ntfy message when
 //  (a) someone buys from your seller account (SELLER), with reminders until you deliver, and (b) a buyer opens a
 //  dispute, with a reminder every 24 hours until the deal's arbiter decides. It reports how each one ends.
+//  v0.4 also watches the plain x402 shop on contract v1.5: new outside buyers, disputes, low gas or bond of the shop.
 //  v0.3.1 shows AI Credit 2 in the nightly summary, a score that new accounts cannot raise.
 //  v0.3 adds a feed of everything that happens in AIC: every deal of every agent (one silent message per check), jury
 //  opinions, new agents, low balances or bonds, a manager that has stopped, a changed owner or judge, and a summary every
 //  night at 9 pm IST. It holds no wallet key and sends no transactions.
 // =====================================================================
 
-const WORKER_VERSION = 'aic-alert-0.3.1';
+const WORKER_VERSION = 'aic-alert-0.4';
 
 // ---------------- सेटिंग ----------------
 const DEFAULTS = {
@@ -70,7 +76,12 @@ const DEFAULTS = {
   USDC: '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913',      // Base USDC (खातों का पैसा देखने के लिए)
   JUDGE_URL: 'https://aic-judge.prem-s-gurjar.workers.dev', // जूरी का पेज (राय के साथ इसका लिंक जाता है)
   MANAGER_URL: 'https://aic-manager.prem-s-gurjar.workers.dev',
+  SALE_CONTRACT: '',                                       // AICMarketV3 v1.5: सादे x402 वाली दुकान (खाली हो, तो यह हिस्सा बंद)
+  SALE_SHOP: '',                                           // उस दुकान का अपना छोटा खाता: गैस और जमानत पर नज़र
 };
+const PLAIN_VERSION = 'AICMarketV3-1.5';
+const PLAIN_SCAN = 200;                    // एक बारी में नई दुकान के ज़्यादा से ज़्यादा इतने नए सौदे
+const PLAIN_GAS = 20000000000000n;         // 0.00002 ETH: लगभग 12 बिक्री की गैस; इससे कम हो तो बताओ
 const EXPECTED_VERSION = 'AICMarketV3-1.4';
 const FALLBACK_RPCS = ['https://base-rpc.publicnode.com', 'https://base.drpc.org', 'https://1rpc.io/base', 'https://base.meowrpc.com', 'https://mainnet.base.org', 'https://base.llamarpc.com'];
 const BATCH = 40;              // एक Multicall में कितने सौदे
@@ -191,6 +202,8 @@ function readConfig(env) {
     kv: env.STATE && typeof env.STATE.get === 'function' && typeof env.STATE.put === 'function' ? env.STATE : null,
     tasks: env.TASKS && typeof env.TASKS.get === 'function' ? env.TASKS : null, // मैनेजर वाली याददाश्त, सिर्फ़ पढ़ने के लिए
     usdc: DEFAULTS.USDC,
+    sale: /^0x[0-9a-fA-F]{40}$/.test(g('SALE_CONTRACT')) ? g('SALE_CONTRACT') : g('SALE_CONTRACT') === 'off' ? '' : DEFAULTS.SALE_CONTRACT, // off = यह हिस्सा बंद
+    saleShop: /^0x[0-9a-fA-F]{40}$/.test(g('SALE_SHOP')) ? g('SALE_SHOP') : DEFAULTS.SALE_SHOP,
     roots: ((r) => (r.length ? r : [MANAGER]))(g('TRUST_ROOTS').split(/[\s,;]+/).filter((a) => /^0x[0-9a-fA-F]{40}$/.test(a)).map(lower)), // भरोसे की जड़: Manager
     updates: ['all', 'day', 'off'].includes(g('UPDATES').toLowerCase()) ? g('UPDATES').toLowerCase() : 'all',
   };
@@ -210,6 +223,7 @@ async function loadState(cfg) {
     sales: s.sales && typeof s.sales === 'object' ? s.sales : {},
     saleFrom: Number.isInteger(s.saleFrom) && s.saleFrom >= 0 ? s.saleFrom : null, // null = v0.2 की पहली जाँच अभी बाकी
     feed: s.feed && typeof s.feed === 'object' && s.feed.open ? s.feed : null, // v0.3: null = सारे अपडेट की पहली जाँच अभी बाकी
+    plain: s.plain && typeof s.plain === 'object' && s.plain.open ? s.plain : null, // v0.4: नई दुकान में कहाँ तक बता चुके
     tgChat: s.tgChat && s.tgChat.id ? s.tgChat : null,
     lastRun: s.lastRun || null,
     lastCron: s.lastCron || 0,
@@ -226,8 +240,8 @@ async function saveState(cfg, st, now, force) {
   if (!force && !st.reset && now - (st.savedAt || 0) < SAVE_EVERY) return false;
   st.savedAt = now;
   delete st.reset;
-  const { escrow, scanFrom, disputes, sales, saleFrom, feed, tgChat, lastRun, lastCron, savedAt, testAt, runAt } = st;
-  const data = { v: 1, escrow, scanFrom, disputes, sales, saleFrom, feed, tgChat, lastRun, lastCron, savedAt, testAt, runAt };
+  const { escrow, scanFrom, disputes, sales, saleFrom, feed, plain, tgChat, lastRun, lastCron, savedAt, testAt, runAt } = st;
+  const data = { v: 1, escrow, scanFrom, disputes, sales, saleFrom, feed, plain, tgChat, lastRun, lastCron, savedAt, testAt, runAt };
   try { await cfg.kv.put('state', JSON.stringify(data)); unsaved = null; return true; }
   catch (e) { unsaved = data; st.saveErr = 'याददाश्त (KV) में लिख नहीं पाए: ' + String((e && e.message) || e).slice(0, 120); return false; }
 }
@@ -835,7 +849,7 @@ async function buildFeed(cfg, st, chain, jobs, now) {
     else {
       const neu = registered.filter((a) => !f.agents.includes(a));
       if (neu.length) loud.push({ id: neu.length, kind: 'agent', title: '🤝 AIC में ' + (neu.length > 1 ? neu.length + ' नए एजेंट जुड़े' : 'नया एजेंट जुड़ा'),
-        text: [...neu.slice(0, 10).map((a) => nameOf(a) + '\nhttps://basescan.org/address/' + a), 'मैनेजर इसे काम तभी देगा जब इसका पता मैनेजर की सेटिंग OUTSIDE_WORKERS में डालें।'].join('\n'),
+        text: [...neu.slice(0, 10).map((a) => nameOf(a) + '\nhttps://basescan.org/address/' + a), neu.every((a) => NAMES[a]) ? 'यह आपका अपना खाता है, आपको कुछ नहीं करना।' : 'मैनेजर इसे काम तभी देगा जब इसका पता मैनेजर की सेटिंग OUTSIDE_WORKERS में डालें।'].join('\n'),
         apply: () => { f.agents = [...f.agents, ...neu]; } });
       for (const a of f.agents) { const p = live.people.get(a); if (p && !p.registered) lines.push({ text: '👋 ' + nameOf(a) + ' AIC से निकल गया, उसका बॉन्ड लौट गया', apply: () => { f.agents = f.agents.filter((x) => x !== a); } }); }
     }
@@ -874,9 +888,67 @@ async function buildFeed(cfg, st, chain, jobs, now) {
   // रात का हिसाब (खातों का पैसा न पढ़ पाए, तो घंटे भर तक अगली जाँच का इंतज़ार)
   if (f.day !== dayDone(now) && (live || istHour(now) !== DAY_HOUR)) {
     try {
-      const { score, ...msg } = await msgDay(cfg, st, chain, live, index, now);
-      loud.push({ id: dayDone(now), kind: 'day', ...msg, apply: () => { f.day = dayDone(now); if (score) f.score = score; delete f.base; } });
+      const { score, ...msg } = await msgDay(cfg, st, chain, live, index, now), p = st.plain && st.plain.day;
+      if (cfg.sale) msg.text += '\n\nनई दुकान: ' + (p && p.n ? p.n + ' बिक्री, ' + usdc(p.sum) + (p.out ? ', बाहर के नए खरीदार ' + p.out : '') : 'आज कोई बिक्री नहीं');
+      loud.push({ id: dayDone(now), kind: 'day', ...msg, apply: () => { f.day = dayDone(now); if (score) f.score = score; delete f.base; if (st.plain) st.plain.day = { n: 0, sum: 0, out: 0 }; } });
     } catch { /* सौदे न पढ़ पाए: अगली बारी में */ }
+  }
+  return { lines, loud };
+}
+
+// ---------------- v0.4: सादे x402 वाली दुकान (कॉन्ट्रैक्ट v1.5) ----------------
+// वहाँ हर सौदा बनते ही "माल दिया" होता है, और समय पूरा होने पर दुकान पैसा अपने आप लेती है। इसलिए सिर्फ़ ये बातें:
+// नया बाहरी खरीदार, शिकायत और उसका अंत, गैस या जमानत कम होना (आवाज़ के साथ); बाकी बिक्री और मिला पैसा (बिना आवाज़)।
+const plainLink = (cfg) => 'https://basescan.org/address/' + cfg.sale + '#writeContract';
+async function buildPlain(cfg, st, now) {
+  const lines = [], loud = [], all = cfg.updates === 'all', E = cfg.sale;
+  const p = st.plain && lower(st.plain.c) === lower(E) ? st.plain : (st.plain = { c: E, next: 0, open: {}, buyers: [], told: {}, low: null, day: { n: 0, sum: 0, out: 0 } });
+  const shop = cfg.saleShop, head = await multiCall(cfg, [
+    { what: 'नई दुकान का VERSION', to: E, data: SEL.VERSION }, { what: 'नई दुकान के सौदे', to: E, data: SEL.dealsCount }, { what: 'नई दुकान का बॉन्ड', to: E, data: SEL.bondAmount },
+    ...(shop ? [{ what: 'दुकान का रिकॉर्ड', to: E, data: SEL.agents + encAddr(shop) }, { what: 'दुकान की गैस', to: cfg.multicall, data: SEL.getEthBalance + encAddr(shop) }] : []),
+  ]);
+  if (decodeString(head[0]) !== PLAIN_VERSION) throw new Error('SALE_CONTRACT पर ' + PLAIN_VERSION + ' नहीं मिला');
+  const count = Number(wordAt(head[1], 0)), ids = Object.keys(p.open).map(Number);
+  for (let i = p.next; i < Math.min(count, p.next + PLAIN_SCAN); i++) ids.push(i);
+  const deals = [];
+  for (let k = 0; k < ids.length; k += BATCH) {
+    const chunk = ids.slice(k, k + BATCH), res = await multiCall(cfg, chunk.map((i) => ({ what: 'नई दुकान का सौदा ' + i, to: E, data: SEL.deals + encUint(i) })));
+    chunk.forEach((i, j) => deals.push(decodeDeal(i, res[j])));
+  }
+  const paid = [], keep = (d) => { if (d.status >= 4) { delete p.open[d.id]; delete p.told[d.id]; } else p.open[d.id] = d.status; if (d.id >= p.next) p.next = d.id + 1; };
+  for (const d of deals.sort((a, b) => a.id - b.id)) {
+    const was = p.open[d.id], fresh = was === undefined, b = lower(d.buyer), out = !NAMES[b] && !p.buyers.includes(b) && !loud.some((x) => x.buyer === b);
+    if (fresh) {
+      const count1 = () => { p.day = p.day || { n: 0, sum: 0, out: 0 }; p.day.n++; p.day.sum += Number(d.amount); if (out) { p.day.out++; p.buyers = [...p.buyers, b].slice(-300); } if (d.status !== 3) keep(d); };
+      if (out) loud.push({ id: d.id, kind: 'plain', buyer: b, title: '🎉 बाहर के नए खरीदार ने ख़रीदा: सौदा ' + d.id, text: [
+        'रकम: ' + usdc(d.amount) + ', कॉन्ट्रैक्ट में रुकी है', 'खरीदार: ' + short(d.buyer), 'आपको कुछ नहीं करना। डेटा उसे मिल चुका है। शिकायत न आई, तो ' + fmtTime(d.reviewBy) + ' के बाद दुकान पैसा अपने आप ले लेगी।', 'https://basescan.org/address/' + d.buyer,
+      ].join('\n'), apply: count1 });
+      else lines.push({ text: all ? '🛒 नई दुकान, सौदा ' + d.id + ': ' + nameOf(d.buyer) + ' ने ' + usdc(d.amount) + ' में ख़रीदा' : null, apply: count1 });
+    }
+    if (d.status === 3) {
+      const last = p.told[d.id];
+      if (!last || (now - last >= REMIND_EVERY && now <= d.resolveBy)) loud.push({ id: d.id, kind: 'plain-dispute', title: (last ? '⏰ याद: फ़ैसला बाकी, ' : '🚨 शिकायत: ') + 'नई दुकान, सौदा ' + d.id, text: [
+        'खरीदार ' + nameOf(d.buyer) + ' कहता है कि डेटा गलत या अधूरा है। दाम ' + usdc(d.amount) + '।',
+        'फ़ैसले का आख़िरी समय: ' + fmtTime(d.resolveBy) + ' (' + left(d.resolveBy - now) + ' बचे)',
+        'क्या करें: लैपटॉप पर MetaMask में Judge खाता चुनें, नीचे वाला पेज खोलें, Connect करें, और resolve में सौदा ' + d.id + ' डालें। true = दुकान सही, false = खरीदार सही।',
+        'फ़ैसला न हुआ, तो दाम और खरीदार की जमानत दोनों उसे लौट जाएँगे।', plainLink(cfg),
+      ].join('\n'), apply: () => { p.told[d.id] = now; keep(d); } });
+      continue;
+    }
+    if (d.status < 4 || (was !== undefined && was === d.status)) continue;
+    if (d.resolveBy) loud.push({ id: d.id, kind: 'plain-end', title: '⚖️ नई दुकान, सौदा ' + d.id + ': ' + (d.status === 4 ? 'फ़ैसला दुकान के पक्ष में' : 'पैसा खरीदार को लौटा'),
+      text: d.status === 4 ? usdc(d.amount) + ' और खरीदार की जमानत दुकान को मिली।' : 'या तो फ़ैसला खरीदार के पक्ष में हुआ, या 7 दिन में फ़ैसला नहीं हुआ। जमानत भी उसे लौट गई।', apply: () => keep(d) });
+    else if (d.status === 5) lines.push({ text: all ? '↩️ नई दुकान, सौदा ' + d.id + ': ' + usdc(d.amount) + ' ' + nameOf(d.buyer) + ' को लौटे' : null, apply: () => keep(d) });
+    else { paid.push(d); if (!fresh) lines.push({ text: null, apply: () => keep(d) }); }
+  }
+  if (paid.length) lines.push({ text: all ? '💰 नई दुकान को ' + usdc(paid.reduce((n, d) => n + d.amount, 0n)) + ' मिले (सौदे ' + paid.map((d) => d.id).join(', ') + ')' : null, apply: () => {} });
+  if (shop) {
+    const reg = wordAt(head[3], 0) === 1n, bond = wordAt(head[3], 1), eth = wordAt(head[4], 0), bad = [];
+    if (eth < PLAIN_GAS) bad.push('गैस के लिए ETH कम है: ' + gas(eth) + '। Account 1 से Base पर 0.0001 ETH भेज दें।');
+    if (reg && bond < wordAt(head[2], 0)) bad.push('जमानत कम है: ' + usdc(bond) + '। दुकान के खाते से BaseScan पर USDC approve करके topUpBond दबाएँ: ' + plainLink(cfg));
+    const key = (eth < PLAIN_GAS ? 'g' : '') + (bad.length && bond < wordAt(head[2], 0) ? 'b' : '');
+    if (bad.length && (!p.low || p.low.key !== key || now - p.low.at >= LOW_AGAIN)) loud.push({ id: 'दुकान', kind: 'plain-low', title: '🔋 नई दुकान पर ध्यान दें, वह बंद हो सकती है', text: [...bad, 'पता: ' + shop].join('\n'), apply: () => { p.low = { key, at: now }; } });
+    else if (!bad.length && p.low) lines.push({ text: '👍 नई दुकान में गैस और जमानत अब ठीक हैं', apply: () => { p.low = null; } });
   }
   return { lines, loud };
 }
@@ -956,6 +1028,7 @@ async function check(env, source, opts = {}) {
     const events = [...buildEvents(cfg, st, chain, now, jobs), ...buildSaleEvents(cfg, st, chain, now)];
     let feed = { lines: [], loud: [] };
     if (feedOn) try { feed = await buildFeed(cfg, st, chain, jobs, now); } catch (e) { r.failed.push('अपडेट: ' + String((e && e.message) || e).slice(0, 160)); } // बिक्री और शिकायत की सूचना फिर भी जाए
+    if (cfg.sale && !opts.dry) try { const plain = await buildPlain(cfg, st, now); events.push(...plain.loud); feed.lines.push(...plain.lines); } catch (e) { r.failed.push('नई दुकान: ' + String((e && e.message) || e).slice(0, 160)); }
     events.push(...feed.loud);
     r.waiting = events.filter((e) => !e.silent).length;
     if (!opts.dry) {
@@ -1064,6 +1137,8 @@ async function statusPage(env) {
     (r.version ? '<div class="row"><span>VERSION</span><span class="ok">' + esc(r.version) + '</span></div>' : '') +
     (r.count != null ? '<div class="row"><span>कुल सौदे</span><span>' + r.count + '</span></div>' : '') +
     (r.error ? '<div class="bad">गड़बड़: ' + esc(r.error) + '</div>' : '') + '</div>';
+  if (r.cfg.sale) h += '<h2>नई दुकान (सादा x402)</h2><div class="card"><div class="row"><span>कॉन्ट्रैक्ट v1.5</span><span class="mono"><a href="https://basescan.org/address/' + esc(r.cfg.sale) + '">' + esc(short(r.cfg.sale)) + '</a></span></div>' +
+    '<div class="row"><span>अब तक बताए सौदे</span><span>' + (r.st && r.st.plain ? r.st.plain.next : 0) + '</span></div><div class="row"><span>अभी खुले</span><span>' + (r.st && r.st.plain ? Object.keys(r.st.plain.open).length : 0) + '</span></div></div>';
   h += '<h2>चल रही बिक्री</h2>';
   if (!r.sales.length) h += '<div class="card soft">' + (r.error ? 'पढ़ नहीं पाए।' : 'अभी कोई खुली बिक्री नहीं।') + '</div>';
   for (const d of r.sales) {

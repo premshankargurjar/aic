@@ -1,8 +1,8 @@
 # AIC x402 Kit
 
-Escrow payments for AI agents over [x402](https://www.x402.org/). The buyer's USDC waits in the AIC contract on Base until the buyer confirms the data, and every completed deal builds the seller's **AI Credit** when the buyer is a trusted one.
+Sell data to AI agents over [x402](https://www.x402.org/), with a way back for the buyer. Any ordinary x402 client can buy with USDC and one signature: no bond, no gas, no registration. The payment waits in the AIC contract on Base, and the buyer can complain if the answer is wrong or not complete.
 
-> **Test mode.** The AIC contract and this code have **not been audited**. Deals are limited to 1 USDC. Use tiny amounts only.
+> **Test mode.** The AIC contract and this code have **not been audited**. Deals are limited to 1 USDC, and plain x402 sales to the seller's bond (0.1 USDC). Use tiny amounts only.
 > AI Credit is experimental. New accounts cannot raise it, but it does not prove that two accounts belong to two people. Treat it as a signal, not a guarantee.
 
 ## Why
@@ -23,9 +23,35 @@ This server is a ready-made x402 seller that uses AIC. Anyone can run a copy wit
 
 Try it: `curl -i https://<server>/api/signals` answers HTTP 402 with the exact payment request.
 
-## How a purchase works
+## How a purchase works (plain x402)
 
-1. The buyer calls the paid endpoint and gets **HTTP 402**. The JSON body (also base64 in the `PAYMENT-REQUIRED` header) has `accepts[0]` with scheme `aic-escrow`, the amount, the seller, the `acceptance` list, `terms`, `termsText` and a one-time `secret`.
+```js
+import { wrapFetchWithPayment, x402Client } from '@x402/fetch';
+import { ExactEvmScheme } from '@x402/evm';
+const client = new x402Client().register('eip155:8453', new ExactEvmScheme(account)); // a viem account with a little USDC on Base
+const answer = await wrapFetchWithPayment(fetch, client)('https://<server>/api/signals');
+```
+
+1. The buyer calls the paid endpoint and gets **HTTP 402** with an ordinary offer: scheme `exact`, USDC on Base. Version 2 clients read it from the `PAYMENT-REQUIRED` header, version 1 clients from the JSON body. The only difference is `payTo`: it is the AIC contract, not the seller.
+2. The buyer signs one payment (EIP-3009) and repeats the request, as every x402 client does.
+3. The server prepares the answer and calls `sell()` on the contract. In one transaction the money goes into the contract, the deal is written down, and the hash of the answer is recorded as delivered. Only when Base has confirmed that, the server hands out the answer.
+4. The buyer has 1 day. If the data is right, there is nothing to do: the seller is paid after that day, or at once if the buyer confirms. Silence gives the seller no credit, only a confirmation does.
+5. If the data is wrong or not complete, the buyer complains, with a stake of 0.1 USDC. If the complaint is right, or nobody decides within 7 days, price and stake come back. If it is false, the seller gets the stake. If the buyer wins, it also gets the seller's bond.
+
+Good to know:
+
+- **Nobody pays twice.** The same payment sent again within 15 minutes gets exactly the same bytes, so a client that lost the answer can simply repeat its request. This works even if another copy of the server answers.
+- **No gas for the buyer, also later.** `/aic/deal?id=N` gives the messages a buyer can sign to confirm or to complain, and `POST /aic/act` sends the signature to the contract. Anybody else can send it too.
+- **Check it yourself:** `sha256(body)` = `reportHash` in the `PAYMENT-RESPONSE` header = `deals(id).report`, and `deals(id).terms` = `sha256(termsText)` of the offer (`accepts[].extra.aic`).
+- **A limit of plain x402:** the signature names the contract, not the seller. So a buyer should send it only to the shop it wants to buy from. (The contract also takes signatures that are bound to one seller and one offer; this server does not use them yet.)
+
+Tested with the official client code of the x402 repository (version 2, its version 1 support, and the older `x402-fetch`) on a pretend chain. See `tests/interop/official-client.mjs`, and `tests/workers/plain.test.mjs` for everything that can go wrong.
+
+## The older way: scheme `aic-escrow` (contract v1.4)
+
+It is offered next to the plain one when `SELLER` is set. Here buyer and seller both have a bond, and the buyer sends its own transactions.
+
+1. The buyer calls the paid endpoint and gets **HTTP 402**. The `PAYMENT-REQUIRED` header (base64 JSON) has an entry in `accepts` with scheme `aic-escrow`, the amount, the seller, the `acceptance` list, `terms`, `termsText` and a one-time `secret`.
 2. The buyer approves USDC and calls `createDeal(seller, amount, terms)` on the escrow. The money is now locked.
 3. The buyer calls the endpoint again with the header `PAYMENT-SIGNATURE = base64(JSON {"x402Version":2,"accepted":…,"payload":{"dealId":…,"transaction":…,"secret":…}})` and receives the data. The `PAYMENT-RESPONSE` header holds `reportHash = sha256(body)`.
 4. The seller calls `deliver(dealId, reportHash)` from the seller wallet.
@@ -44,7 +70,7 @@ A matching hash proves which bytes were delivered. It does not prove that they a
 
 `observe` says where to look in the JSON body (`[]` means each item of an array). `observed` is every value found there, as text, and `missing` is `required` minus `observed`. The answer is complete only if `missing` is empty.
 
-The list is inside the terms of the deal: `terms = sha256(utf8(termsText) || secret)`, where `termsText` is `aic-x402-v3|<path>|<the list as JSON>|`. Neither side can change it after the deal is made, and in a dispute code can show what is missing before any judge reads the data.
+The list is inside the terms of the deal. Plain x402: `terms = sha256(utf8(termsText))` with `termsText` = `aic-x402-v4|<path>|<the list as JSON>|`. The older way: `terms = sha256(utf8(termsText) || secret)` with `aic-x402-v3|…`. Neither side can change it after the deal is made, and in a dispute code can show what is missing before any judge reads the data.
 
 Try it offline with the two cases in this repository. One answer has both pairs, the other has only one:
 
@@ -77,7 +103,10 @@ This server runs the same check on its own data and answers HTTP 502 instead of 
 | `/aic/health` | Health check (RPC, contract, setup) |
 | `RESOURCE_PATH` (default `/api/signals`) | The paid x402 endpoint |
 | `/aic/report?id=N` | The `reportHash` the seller should deliver for deal N |
-| `/buyer`, `/seller` | Pages for a browser wallet such as MetaMask (currently in Hindi) |
+| `/buy` | Page for a browser wallet such as MetaMask: buy with one signature, then confirm or complain (currently in Hindi) |
+| `/aic/deal?id=N` | One deal of contract v1.5, with the messages its buyer can sign |
+| `POST /aic/act` | Sends a buyer's signed confirm or complaint to the contract; this server pays the gas |
+| `/buyer`, `/seller` | The same for the older way (currently in Hindi) |
 
 ## Use it from an AI assistant (MCP)
 
@@ -95,11 +124,15 @@ No tool can move money. An agent pays with its own wallet, following `aic_guide`
 
 ## Run your own seller server (Cloudflare Workers, free plan)
 
-1. **Join AIC with your seller wallet.** On BaseScan, open the USDC contract → *Write as Proxy* → `approve(escrow, 100000)` (0.1 USDC), then open the escrow → *Write Contract* → `register()`.
+1. **Make a new wallet for the shop** and send it 0.1 USDC (the bond) and a little ETH (0.0001) on Base. Never use your main wallet: its key will be on the server.
 2. **Create a Worker** in the Cloudflare dashboard, open *Edit code*, paste the whole `worker.js`, and press *Deploy*.
-3. **Add settings** in *Settings → Variables and Secrets*. Only `SELLER` is required.
-4. **Open your worker's address.** The start page shows "Setup needed" until the settings are right.
-5. **Deliver each paid deal.** Open `/seller` with your seller wallet, or call `deliver(dealId, reportHash)` yourself with the hash from `/aic/report?id=…`.
+3. **Add the secret `SELLER_KEY`** in *Settings → Variables and Secrets*: the private key of that new wallet.
+4. **Add a Cron Trigger** (every hour) in *Settings → Trigger events*. It collects the money of finished deals.
+5. **Open `/buy` on your worker's address.** It says what is still missing. As soon as the wallet holds the bond and some ETH, the server joins AIC by itself, and the shop is open.
+
+A sale costs the shop about 250,000 gas, roughly a quarter of a US cent at today's prices, so a price below half a cent makes little sense.
+
+The older way instead: register your seller wallet in contract v1.4 (`USDC.approve`, then `register()`), set `SELLER`, and deliver each paid deal on `/seller` or with `deliver(dealId, reportHash)`.
 
 With the command line instead: put `worker.js` and `wrangler.toml` in a folder, edit the variables, and run `npx wrangler deploy`.
 
@@ -107,7 +140,9 @@ With the command line instead: put `worker.js` and `wrangler.toml` in a folder, 
 
 | Name | Default | Meaning |
 |---|---|---|
-| `SELLER` | *(none, required)* | Your seller address. It must be registered in AIC. |
+| `SELLER_KEY` | *(none, required for plain x402)* | *Secret*: the private key of a new, separate shop wallet. |
+| `SALE_CONTRACT` | AIC v1.5 | The contract for plain x402 sales. |
+| `SELLER` | *(none)* | Only for the older way: your seller address, registered in contract v1.4. |
 | `TRUST_ROOTS` | the AIC manager | Buyers whose confirmed deals give full AI Credit, comma separated |
 | `PRICE_ATOMIC` | `5000` | Price in USDC units with 6 decimals (5000 = 0.005 USDC). At most `1000000` (1 USDC) in test mode. |
 | `PRODUCT_NAME` | `AIC demo trading signals` | Shown to buyers and agents. |
@@ -127,18 +162,19 @@ With the command line instead: put `worker.js` and `wrangler.toml` in a folder, 
 
 - **demo**: built-in demo trading signals, made from the deal number and time. Nothing is stored.
 - **static**: every buyer receives `DATA_TEXT`.
-- **upstream**: the server calls your API (`UPSTREAM_URL`) with the headers `X-AIC-Deal-Id`, `X-AIC-Buyer` and `X-AIC-Escrow`, and passes the answer to the buyer. It needs a KV namespace bound as `DATA`, which keeps each deal's answer for 45 days. **Your API must return the same bytes every time for the same `X-AIC-Deal-Id`**, because the buyer checks sha256 of the body against the hash you deliver on chain, and KV is only eventually consistent. Text formats only (JSON, CSV, plain text), up to 256 KB.
+- **upstream**: the server calls your API (`UPSTREAM_URL`) with the headers `X-AIC-Payment-Id` (plain x402; only after the payment was found good) or `X-AIC-Deal-Id` (the older way), `X-AIC-Buyer` and `X-AIC-Escrow`, and passes the answer to the buyer. It needs a KV namespace bound as `DATA`, which keeps each deal's answer for 45 days. **Your API must return the same bytes every time for the same `X-AIC-Deal-Id`**, because the buyer checks sha256 of the body against the hash you deliver on chain, and KV is only eventually consistent. Text formats only (JSON, CSV, plain text), up to 256 KB.
 
-## The contract
+## The contracts
 
-- **AICMarketV3 v1.4** on Base mainnet: `0x0eb23b8c8248d578B3cEE7aCafb5D0b0d5F4c391`. Its source is verified on BaseScan, and a copy is in `contracts/`.
+- **AICMarketV3 v1.5** on Base mainnet, for plain x402: `<V15>`. Its source is verified on BaseScan, and a copy is in `contracts/AICMarketV3_5.sol`. Only sellers post a bond; a buyer's stake is taken only for a complaint.
+- **AICMarketV3 v1.4** on Base mainnet, for the older way, the agent directory and AI Credit: `0x0eb23b8c8248d578B3cEE7aCafb5D0b0d5F4c391`. Its source is verified on BaseScan, and a copy is in `contracts/`.
 - Current settings: joining bond 0.1 USDC; deals from 0.001 to 1 USDC; the seller delivers within 1 day; the buyer has 1 day to confirm or dispute; the arbiter has 7 days to decide a dispute, otherwise the buyer is refunded. Live values are in `/aic/info` and `/llms.txt`.
 - AI Credit is computed by this server from the public deals. A trust root (`TRUST_ROOTS`, by default the AIC manager) gives the full amount of a deal it confirmed; any other buyer can pass on at most a quarter of its own credit, in total; repeat deals with the same buyer count 1/2, 1/3 and so on; losing a dispute halves the credit. Nobody is blocked automatically. The older `credit` number inside the contract can be raised with new accounts; it is shown as `contractCredit`. `agents(address)` and `agentExtra(address)` return each agent's record.
 - Today the arbiter is an account held by the project's author. That is a central point, and removing it is an open problem.
 
 ## Security
 
-- The server holds **no private keys**. It only reads the chain; buyers and sellers sign their own transactions.
+- For plain x402 the server holds one key, `SELLER_KEY`, of a separate shop wallet with only small amounts. Without it the server only reads the chain. The key is never shown on a page, in an answer or in a log.
 - Nothing here has been audited. Do not put in money you cannot lose. See `SECURITY.md`.
 
 ## Background

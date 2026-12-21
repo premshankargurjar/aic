@@ -69,7 +69,7 @@ globalThis.fetch = async (url, opt) => {
 };
 const kv = new Map(), tasks = new Map(); let puts = 0, taskPuts = 0;
 const env = {
-  TELEGRAM_TOKEN: TOKEN, TELEGRAM_CHAT_ID: '4242',
+  TELEGRAM_TOKEN: TOKEN, TELEGRAM_CHAT_ID: '4242', SALE_CONTRACT: 'off',
   STATE: { get: async (k) => (kv.has(k) ? kv.get(k) : null), put: async (k, v) => { if (kvDown) throw new Error('KV put() limit exceeded for the day.'); puts++; kv.set(k, v); } },
   TASKS: { get: async (k) => (tasks.has(k) ? tasks.get(k) : null), put: async () => { taskPuts++; } },
 };

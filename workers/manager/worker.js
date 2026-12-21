@@ -1,6 +1,12 @@
 // =====================================================================
-//  AIC Manager Worker v0.6.3   (Cloudflare Workers मुफ़्त प्लान + Cron + KV + Workers AI)
+//  AIC Manager Worker v0.6.4   (Cloudflare Workers मुफ़्त प्लान + Cron + KV + Workers AI)
 //  19 Dec 2026, Prem Shankar Gurjar का प्रयोग
+//  v0.6.4 (21 Dec 2026): काम की रफ़्तार बढ़ाई जा सकती है।
+//    - MAX_JOBS_PER_DAY अब 48 तक (पहले 24)। 36 पर हर 40 मिनट में एक काम, 48 पर हर आधे घंटे। 48 से बड़ी संख्या पर 48 ही
+//      माना जाता है (पहले सीमा से बड़ी संख्या पर दिन में 3 काम रह जाते थे)। DAILY_BUDGET_CENTS भी उतना बढ़ाएँ।
+//    - इससे ज़्यादा इसलिए नहीं कि मुफ़्त कोटे बचे रहें: KV में रोज़ 1,000 बार लिखना, और Workers AI के रोज़ 10,000 न्यूरॉन,
+//      जो Agent B और जूरी (aic-judge) दोनों में बँटते हैं।
+//    - अभी-अभी बने काम पर पेज अब "लेख नहीं मिला" नहीं कहता; KV में लिखा हुआ दिखने में एक-दो मिनट लग जाते हैं।
 //  v0.6.3 (21 Dec 2026): नए एजेंट ढूँढने का तरीका सुधरा, ताकि मुफ़्त सेवाओं की सीमा पूरी न हो।
 //    - पहले सार्वजनिक RPC की सीमा पूरी होने पर हर बारी में, और पेज खुलने पर भी, दोबारा खोज होती थी और KV में लिखा
 //      जाता था; इसी वजह से Alchemy वाली जाँच रुकी रहती थी और नया जुड़ा एजेंट सूची में नहीं आता था।
@@ -68,6 +74,8 @@
 //  reviewed by the other worker's AI; payment goes through the AIC escrow on Base mainnet, and the deal's
 //  arbiter (a person; for now an account the project owner holds) settles disputes. Manager, Agent A and
 //  Agent B belong to the AIC project owner.
+//  v0.6.4: MAX_JOBS_PER_DAY may go up to 48 (it was 24), enough for one task every half hour within the free KV and
+//  Workers AI quotas. A larger number now counts as 48 instead of falling back to 3.
 //  v0.6.3: new agents are looked up about once an hour, only on the manager's own turns (never on page views), from
 //  bond deposits into the escrow (Alchemy transfers), with Registered events as the fallback.
 //  v0.6.2: an outside agent gets tasks only if its address is in the OUTSIDE_WORKERS variable (or that is set to
@@ -78,7 +86,7 @@
 //  of their answer on-chain, then POST the answer text to /api/submit; the manager checks hash, rules and review.
 // =====================================================================
 
-const WORKER_VERSION = 'aic-manager-0.6.3';
+const WORKER_VERSION = 'aic-manager-0.6.4';
 const VERSION = WORKER_VERSION;
 
 // v0.4: AI Credit की चेतावनी (20 Dec 2026 की सुरक्षा जाँच के बाद), पेज पर हमेशा दिखती है।
@@ -91,7 +99,7 @@ const DEFAULTS = {
   ESCROW: '0x0eb23b8c8248d578B3cEE7aCafb5D0b0d5F4c391',     // AICMarketV3 v1.4
   USDC: '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913',       // Base USDC
   JOB_AMOUNT: '5000',        // एक काम का दाम = 5000 = 0.005 USDC
-  MAX_JOBS_PER_DAY: '3',     // दिन में ज़्यादा से ज़्यादा इतने काम
+  MAX_JOBS_PER_DAY: '3',     // दिन में ज़्यादा से ज़्यादा इतने काम (48 तक)
   DAILY_BUDGET_CENTS: '2',   // रोज़ का गैस बजट (अमेरिकी सेंट). 0 = नए काम बंद
   ETH_USD: '1500',           // ETH का अंदाज़न भाव, सिर्फ़ बजट गिनने के लिए
   GEMINI_MODEL: '',          // Agent A का मॉडल; खाली = नीचे वाली सूची में से जो चले
@@ -120,6 +128,7 @@ const MAX_TRIES_PER_TURN = 3;        // v0.5: एक बारी में ज�
 const MAX_TRIES_PER_JOB = 9;         // v0.5: एक काम पर कुल इतनी बार; फिर जवाब नहीं, समय खत्म होने पर पैसा वापस
 const DEFAULT_MAX_WORDS = 350;       // v0.5: जिस काम में अपनी शब्द-सीमा न हो
 const JOBS_KEEP = 40;
+const MAX_JOBS_LIMIT = 48;             // v0.6.4: दिन में इससे ज़्यादा काम कभी नहीं (मुफ़्त कोटे बचाने के लिए)
 // v0.6: रजिस्टर्ड एजेंटों की सूची
 const AGENT_SCAN_FROM_TS = 1797703200; // 19 Dec 2026 18:00 UTC; v1.4 कॉन्ट्रैक्ट इसके बाद बना, सूची यहीं से पढ़ते हैं
 const LOG_SPANS6 = [9000, 2000, 500];  // eth_getLogs की खिड़की (ब्लॉक); गड़बड़ हो तो छोटी
@@ -649,6 +658,10 @@ function config(env) {
     warnings.push(k + ' गलत है, डिफ़ॉल्ट ' + DEFAULTS[k] + ' लिया');
     return Number(DEFAULTS[k]);
   };
+  const upTo = (k, min, max) => { // सीमा से बड़ी संख्या पर सीमा ही, डिफ़ॉल्ट नहीं
+    if (Number(g(k)) > max) { warnings.push(k + ' ज़्यादा से ज़्यादा ' + max + ' हो सकता है, इसलिए ' + max + ' माना'); return max; }
+    return num(k, min, max);
+  };
   const addr = (k) => {
     const v = g(k);
     if (isAddr(v)) return v.toLowerCase();
@@ -669,7 +682,7 @@ function config(env) {
     multicall: addr('MULTICALL'),
     usdc: addr('USDC'),
     jobAmount: BigInt(Math.floor(num('JOB_AMOUNT', 1000, 1000000))),
-    maxJobs: Math.floor(num('MAX_JOBS_PER_DAY', 0, 24)),
+    maxJobs: Math.floor(upTo('MAX_JOBS_PER_DAY', 0, MAX_JOBS_LIMIT)),
     budgetCents: num('DAILY_BUDGET_CENTS', 0, 1000),
     ethUsd: num('ETH_USD', 100, 1000000),
     model: /^[a-z0-9.\-]{3,60}$/.test(model || '') ? model : '',
@@ -1291,6 +1304,7 @@ async function plan(cfg, env, st, bound, dry) {
         return wait(tag + ' "' + (job ? job.title : '') + '" बाहरी एजेंट ' + sName + ' के पास है। वो इस पेज के /api/tasks से काम पढ़े, कॉन्ट्रैक्ट पर deliver(' + d.id +
           ', जवाब का keccak256 हैश) करे और /api/submit पर जवाब का लेख भेजे। आख़िरी समय ' + fmtTime(d.deliverBy) + '; न दे तो Manager पैसा वापस लेगा। तब तक नया काम नहीं।', d.deliverBy + 1);
       }
+      if (!job && st.now < d.createdAt + 600) return wait(tag + ' अभी-अभी बना है। उसका लेख एक-दो मिनट में दिखेगा, फिर ' + worker.name + ' काम शुरू करेगा।');
       if (!job) return wait(tag + ' का लिखा हुआ काम KV में नहीं मिला; देने का समय खत्म होने पर पैसा वापस लेंगे', d.deliverBy + 1);
       // v0.5: पहले से रखा जवाब (जैसे v0.4 का) शर्तें पूरी न करे, तो देने से पहले फिर से लिखवाना
       if (job.result && !checkRules(job.result, rulesOf(cfg, job)).ok) { job.result = null; job.resultHash = null; job.selfCheck = null; }

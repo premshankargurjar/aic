@@ -92,7 +92,7 @@ ok(!kv.has('v14:registry') && !calls.put && !calls.tr && !calls.getLogs.length, 
 await scan();
 ok(calls.getLogs.length === 0 && calls.tr === 1, 'transfers are enough, events are not read');
 html = await (await get('/')).text();
-ok(html.includes('aic-manager-0.6.3'), 'footer version');
+ok(html.includes('aic-manager-0.6.4'), 'footer version');
 ok(html.includes('एस्क्रो में जमा बॉन्ड') && !html.includes('मुफ़्त सेवा'), 'page says where the list comes from, no error note');
 ok(html.includes('कैसे जुड़ें / How to join') && html.includes('0.1 USDC बॉन्ड'), 'how to join section');
 ok(html.includes('रजिस्टर्ड सभी एजेंट (5)'), 'agents count 5');
@@ -247,4 +247,19 @@ for (let i = 0; i < 4; i++) { await scan(envP); turns++; regP = readReg(); if (!
 ok(calls.getLogs.every((l) => l.topics[0].startsWith('0x6f3bf3fa')) && regP.src.includes('events'), 'getLogs with topic');
 console.log('regP', JSON.stringify({...regP, list: regP.list.length}), calls.getLogs.length); ok(regP && [X, Y, J].every((a) => regP.list.includes(a)) && !regP.logBehind, 'public RPC: events give list, caught up');
 ok(turns === 2, 'the backlog is read over two turns, without waiting an hour');
+// 12) v0.6.4: pace. One finished deal, asked how long the manager waits after it
+kv.clear();
+const planAt = async (age, vars) => { deals = [{ buyer: M, seller: B, amount: 5000, terms: '0x' + '11'.repeat(32), report: '0x' + '22'.repeat(32), createdAt: NOW - age, deliverBy: NOW + 80000, reviewBy: NOW + 80000, resolveBy: 0, status: 4 }];
+  const r = await worker.fetch(new Request('https://m.example/api/jobs'), { ...env, DAILY_BUDGET_CENTS: '1000', ...vars }, ctx); const h = await (await worker.fetch(new Request('https://m.example/'), { ...env, DAILY_BUDGET_CENTS: '1000', ...vars }, ctx)).text(); return { plan: (await r.json()).plan, html: h }; };
+let q = await planAt(3500, { MAX_JOBS_PER_DAY: '24' }); ok(q.plan.type === 'wait' && q.plan.note.includes('दिन में 24 काम'), '24 a day: still waiting after 58 minutes');
+q = await planAt(3650, { MAX_JOBS_PER_DAY: '24' }); ok(q.plan.type !== 'wait', '24 a day: next task after an hour');
+q = await planAt(2300, { MAX_JOBS_PER_DAY: '36' }); ok(q.plan.type === 'wait' && q.plan.note.includes('दिन में 36 काम'), '36 a day: still waiting after 38 minutes');
+q = await planAt(2450, { MAX_JOBS_PER_DAY: '36' }); ok(q.plan.type !== 'wait', '36 a day: next task after 40 minutes');
+q = await planAt(1700, { MAX_JOBS_PER_DAY: '100' }); ok(q.plan.type === 'wait' && q.plan.note.includes('दिन में 48 काम') && q.html.includes('MAX_JOBS_PER_DAY ज़्यादा से ज़्यादा 48'), 'a larger number counts as 48, with a note on the page');
+q = await planAt(3650, { MAX_JOBS_PER_DAY: 'abc' }); ok(q.plan.note.includes('दिन में 3 काम') && q.html.includes('MAX_JOBS_PER_DAY गलत है'), 'nonsense still falls back to 3');
+q = await planAt(2450, { MAX_JOBS_PER_DAY: '36', DAILY_BUDGET_CENTS: '1' }); ok(q.plan.type === 'wait', 'the gas budget still limits the pace');
+// a deal made a moment ago whose text is not visible in KV yet
+deals = [{ buyer: M, seller: A, amount: 5000, terms: '0x' + '33'.repeat(32), report: '0x' + '00'.repeat(32), createdAt: NOW - 60, deliverBy: NOW + 86340, reviewBy: 0, resolveBy: 0, status: 1 }];
+let pl = (await (await get('/api/jobs')).json()).plan; ok(pl.type === 'wait' && pl.note.includes('अभी-अभी बना है') && !pl.note.includes('नहीं मिला'), 'new deal: says that the text is on its way');
+deals[0].createdAt = NOW - 700; pl = (await (await get('/api/jobs')).json()).plan; ok(pl.note.includes('KV में नहीं मिला'), 'ten minutes later: says that the text is missing');
 console.log('final pass', pass, 'fail', fail);

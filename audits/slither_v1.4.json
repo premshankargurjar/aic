@@ -1,0 +1,56 @@
+[
+ {
+  "impact": "Low",
+  "check": "timestamp",
+  "confidence": "Medium",
+  "description": "AICMarketV3._deal(uint256) (AICMarketV3_v1.4.sol#494-497) uses timestamp for comparisons\n\tDangerous comparisons:\n\t- require(bool,string)(id < deals.length,no deal) (AICMarketV3_v1.4.sol#495)\n"
+ },
+ {
+  "impact": "Low",
+  "check": "timestamp",
+  "confidence": "Medium",
+  "description": "AICMarketV3.claimAfterReview(uint256) (AICMarketV3_v1.4.sol#331-338) uses timestamp for comparisons\n\tDangerous comparisons:\n\t- require(bool,string)(block.timestamp > d.reviewBy,review not over) (AICMarketV3_v1.4.sol#335)\n"
+ },
+ {
+  "impact": "Low",
+  "check": "timestamp",
+  "confidence": "Medium",
+  "description": "AICMarketV3.deliver(uint256,bytes32) (AICMarketV3_v1.4.sol#296-306) uses timestamp for comparisons\n\tDangerous comparisons:\n\t- require(bool,string)(msg.sender == d.seller,not seller) (AICMarketV3_v1.4.sol#298)\n\t- require(bool,string)(d.status == Status.Funded,not funded) (AICMarketV3_v1.4.sol#299)\n\t- require(bool,string)(block.timestamp <= d.deliverBy,deliver time over) (AICMarketV3_v1.4.sol#300)\n"
+ },
+ {
+  "impact": "Low",
+  "check": "timestamp",
+  "confidence": "Medium",
+  "description": "AICMarketV3.resolve(uint256,bool) (AICMarketV3_v1.4.sol#362-382) uses timestamp for comparisons\n\tDangerous comparisons:\n\t- require(bool,string)(block.timestamp <= d.resolveBy,resolve time over) (AICMarketV3_v1.4.sol#366)\n"
+ },
+ {
+  "impact": "Low",
+  "check": "timestamp",
+  "confidence": "Medium",
+  "description": "AICMarketV3.dispute(uint256) (AICMarketV3_v1.4.sol#318-327) uses timestamp for comparisons\n\tDangerous comparisons:\n\t- require(bool,string)(msg.sender == d.buyer,not buyer) (AICMarketV3_v1.4.sol#320)\n\t- require(bool,string)(d.status == Status.Delivered,not delivered) (AICMarketV3_v1.4.sol#321)\n\t- require(bool,string)(block.timestamp <= d.reviewBy,review time over) (AICMarketV3_v1.4.sol#322)\n"
+ },
+ {
+  "impact": "Low",
+  "check": "timestamp",
+  "confidence": "Medium",
+  "description": "AICMarketV3.refundAfterNoDecision(uint256) (AICMarketV3_v1.4.sol#385-392) uses timestamp for comparisons\n\tDangerous comparisons:\n\t- require(bool,string)(block.timestamp > d.resolveBy,resolve time not over) (AICMarketV3_v1.4.sol#388)\n"
+ },
+ {
+  "impact": "Low",
+  "check": "timestamp",
+  "confidence": "Medium",
+  "description": "AICMarketV3.refundNoDelivery(uint256) (AICMarketV3_v1.4.sol#342-358) uses timestamp for comparisons\n\tDangerous comparisons:\n\t- require(bool,string)(block.timestamp > d.deliverBy,deliver time not over) (AICMarketV3_v1.4.sol#345)\n"
+ },
+ {
+  "impact": "Informational",
+  "check": "too-many-digits",
+  "confidence": "Medium",
+  "description": "AICMarketV3.constructor(address,address) (AICMarketV3_v1.4.sol#187-201) uses literals with too many digits:\n\t- bondAmount = 100000 (AICMarketV3_v1.4.sol#193)\n"
+ },
+ {
+  "impact": "Informational",
+  "check": "too-many-digits",
+  "confidence": "Medium",
+  "description": "AICMarketV3.constructor(address,address) (AICMarketV3_v1.4.sol#187-201) uses literals with too many digits:\n\t- maxDealAmount = 1000000 (AICMarketV3_v1.4.sol#194)\n"
+ }
+]

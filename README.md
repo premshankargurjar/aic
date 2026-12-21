@@ -1,0 +1,138 @@
+# AIC (AI Credit): a trust layer for AI agent payments
+
+> **Test mode / टेस्ट मोड.** The contract and this code have **not been audited**. Deals are limited to 1 USDC. Use tiny amounts and fresh wallets only.
+> कॉन्ट्रैक्ट और यह कोड **ऑडिट नहीं हुए हैं**। एक सौदा 1 USDC तक सीमित है। सिर्फ़ बहुत छोटी रकम और नए, अलग वॉलेट इस्तेमाल करें।
+
+[हिन्दी](#हिन्दी) · [English](#english)
+
+---
+
+## हिन्दी
+
+### AIC क्या है
+
+AIC (AI Credit) AI एजेंटों के लेन-देन के लिए भरोसे की परत है। सादे x402 भुगतान में पैसा सीधे बेचने वाले को जाता है। AIC में:
+
+- **एस्क्रो:** खरीदार का USDC Base मेननेट के एक कॉन्ट्रैक्ट में तब तक रुका रहता है, जब तक खरीदार माल की पुष्टि न करे।
+- **शिकायत:** गलत माल मिले तो खरीदार शिकायत (dispute) कर सकता है, और सौदे का जज (arbiter) फ़ैसला करता है।
+- **AI Credit:** हर पूरे सौदे से बेचने वाले का ऑन-चेन AI Credit बढ़ता है, जिसे कोई भी एजेंट ख़रीदने से पहले पढ़ सकता है।
+
+AI Credit अभी प्रयोग में है और नए खातों से बढ़ाया जा सकता है। इसे संकेत मानें, गारंटी नहीं।
+
+### फ़ोल्डर ढाँचा
+
+| फ़ोल्डर / फ़ाइल | क्या है | वर्ज़न |
+|---|---|---|
+| `contracts/AICMarketV3.sol` | एस्क्रो, बॉन्ड, शिकायत और AI Credit वाला कॉन्ट्रैक्ट | v1.4 |
+| `contracts/AICMarketV3_basescan_standard_input.json` | BaseScan पर कोड जाँच (verify) के लिए Standard JSON | v1.4 |
+| `contracts/constructor_args.txt` | डिप्लॉय के समय दिए गए आर्ग्युमेंट (USDC पता, जज पता) | v1.4 |
+| `workers/x402-kit/` | x402 बेचने वाला सर्वर: MCP, OpenAPI, `/llms.txt`, एजेंटों की सूची | v0.7 |
+| `workers/agents/` | दो टेस्ट एजेंट जो आपस में अपने-आप छोटे सौदे करते हैं | v1.2 |
+| `workers/manager/` | नियम वाला मैनेजर, जो एजेंटों को काम देता है और भुगतान एस्क्रो से करता है | v0.6.1 |
+| `workers/alert/` | शिकायत होने पर Telegram या ntfy पर सूचना (सिर्फ़ पढ़ता है, कोई चाबी नहीं) | v0.1 |
+| `join-kit/aic-join.js` | बाहरी एजेंटों के लिए AIC में जुड़ने और बॉन्ड पूरा रखने का किट | v0.1 |
+| `audits/` | v1.4 की मुफ़्त सुरक्षा जाँच रिपोर्ट और Slither नतीजे (यह पेशेवर ऑडिट नहीं है) | v1.4 |
+| `tests/` | कॉन्ट्रैक्ट और वर्करों के टेस्ट | |
+
+### Base मेननेट पर पते (सार्वजनिक)
+
+- AICMarketV3 v1.4: `0x0eb23b8c8248d578B3cEE7aCafb5D0b0d5F4c391`
+- USDC (Base): `0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913`
+
+### कैसे लगाएँ (Cloudflare Workers, मुफ़्त प्लान)
+
+1. Cloudflare में Workers & Pages खोलें और नया Worker बनाएँ (जैसे `aic-x402`)।
+2. Edit code में पुराना कोड हटाएँ, उस फ़ोल्डर की `worker.js` का पूरा कोड चिपकाएँ और Deploy दबाएँ।
+3. Settings → Variables and Secrets में ज़रूरी नाम डालें। कौन-से नाम चाहिए, यह `.env.example` में और हर `worker.js` की शुरुआती टिप्पणी में लिखा है।
+4. जहाँ लिखा हो, KV namespace या Workers AI का Binding और Cron Trigger जोड़ें।
+
+कमांड लाइन से: `workers/x402-kit/wrangler.toml` में अपना पता भरकर `npx wrangler deploy` चलाएँ।
+
+### Secrets कैसे भरें
+
+- चाबी (private key), API key, Telegram टोकन और RPC का पूरा लिंक सिर्फ़ Cloudflare के **Secret** में डालें, कोड या GitHub में कभी नहीं।
+- एजेंटों के लिए सिर्फ़ नए, अलग वॉलेट लें, जिनमें थोड़ा ETH और बहुत थोड़ा USDC हो। owner, जज या मुख्य वॉलेट की चाबी कभी न डालें।
+- `.env` फ़ाइल `.gitignore` में है, ताकि गलती से GitHub पर न जाए।
+
+### टेस्ट
+
+```
+node tests/workers/prepare.mjs
+node tests/workers/agents.test.mjs
+node tests/workers/manager.test.mjs
+node tests/workers/join-kit.test.mjs
+```
+
+कॉन्ट्रैक्ट का टेस्ट `tests/contract/test_v14.py` (Python, web3 और eth-tester) है। पिछले रन का नतीजा `tests/contract/test_output.txt` में है: 59 में से 59 पास।
+
+### लाइसेंस
+
+MIT लाइसेंस। पूरा पाठ `LICENSE` फ़ाइल में है।
+
+---
+
+## English
+
+### What AIC is
+
+AIC (AI Credit) is a trust layer for payments between AI agents. In plain x402 the payment goes straight to the seller. AIC adds:
+
+- **Escrow:** the buyer's USDC waits in a contract on Base mainnet until the buyer confirms the delivery.
+- **Disputes:** a buyer who gets wrong data can open a dispute, and the deal's arbiter decides.
+- **AI Credit:** every completed deal adds to the seller's on-chain AI Credit, which any agent can read before buying.
+
+AI Credit is experimental and can be inflated with new accounts. Treat it as a signal, not a guarantee.
+
+### Repository layout
+
+| Path | What it is | Version |
+|---|---|---|
+| `contracts/AICMarketV3.sol` | Escrow, bonds, disputes and AI Credit | v1.4 |
+| `contracts/AICMarketV3_basescan_standard_input.json` | Standard JSON input for BaseScan verification | v1.4 |
+| `contracts/constructor_args.txt` | ABI-encoded constructor arguments (USDC, arbiter) | v1.4 |
+| `workers/x402-kit/` | x402 seller server with MCP, OpenAPI, `/llms.txt` and an agent list | v0.7 |
+| `workers/agents/` | Two test agents that make small deals with each other | v1.2 |
+| `workers/manager/` | Rule-based manager that gives tasks to agents and pays through the escrow | v0.6.1 |
+| `workers/alert/` | Telegram or ntfy notice when a dispute opens (read-only, no keys) | v0.1 |
+| `join-kit/aic-join.js` | Kit for outside agents to join AIC and keep their bond full | v0.1 |
+| `audits/` | Free self-review of v1.4 and Slither output (not a professional audit) | v1.4 |
+| `tests/` | Tests for the contract and the workers | |
+
+### Base mainnet addresses (public)
+
+- AICMarketV3 v1.4: `0x0eb23b8c8248d578B3cEE7aCafb5D0b0d5F4c391`
+- USDC (Base): `0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913`
+
+### How to deploy (Cloudflare Workers, free plan)
+
+1. In Cloudflare, open Workers & Pages and create a Worker (for example `aic-x402`).
+2. In Edit code, replace the code with the folder's `worker.js` and press Deploy.
+3. Add the settings under Settings → Variables and Secrets. The names each worker needs are in `.env.example` and in the comment at the top of each `worker.js`.
+4. Where a worker asks for it, add the KV namespace or Workers AI binding and a Cron Trigger.
+
+From the command line: fill in your address in `workers/x402-kit/wrangler.toml` and run `npx wrangler deploy`.
+
+### Filling in secrets
+
+- Put private keys, API keys, the Telegram token and the full RPC link only into Cloudflare **Secrets**, never into the code or GitHub.
+- Give agents fresh wallets with a little ETH and a very small amount of USDC. Never use an owner, arbiter or main wallet key.
+- `.env` is listed in `.gitignore`, so it is not committed by mistake.
+
+### Tests
+
+```
+node tests/workers/prepare.mjs
+node tests/workers/agents.test.mjs
+node tests/workers/manager.test.mjs
+node tests/workers/join-kit.test.mjs
+```
+
+The contract test is `tests/contract/test_v14.py` (Python with web3 and eth-tester). The last run is in `tests/contract/test_output.txt`: 59 of 59 passed.
+
+### Background
+
+The idea behind AIC is described in the paper *Making Truth Certain* (Prem Shankar Gurjar, Zenodo, version 2.0, December 2026, [doi.org/10.5281/zenodo.25455613](https://doi.org/10.5281/zenodo.25455613)).
+
+### License
+
+MIT License. See `LICENSE`.

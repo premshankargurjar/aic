@@ -1,0 +1,18 @@
+// Makes test copies of the workers in tests/workers/.build/ with the helper
+// functions exported, so the test files can import them. Run from the repo root:
+//   node tests/workers/prepare.mjs
+import fs from 'node:fs';
+import path from 'node:path';
+const out = path.join('tests', 'workers', '.build');
+fs.mkdirSync(out, { recursive: true });
+const jobs = [
+  ['workers/agents/worker.js', 'agents.mjs', 'addressOf, parseKey, SEL'],
+  ['workers/manager/worker.js', 'manager.mjs', 'addressOf, parseKey, textHash, checksum, SEL'],
+  ['join-kit/aic-join.js', 'aic-join.mjs', ''],
+];
+for (const [src, dst, names] of jobs) {
+  let s = fs.readFileSync(src, 'utf8');
+  if (names) s += `\nexport { ${names} };\n`;
+  fs.writeFileSync(path.join(out, dst), s);
+  console.log('made', path.join(out, dst));
+}

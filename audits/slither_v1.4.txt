@@ -1,0 +1,18 @@
+WARNING:CryticCompile:Warning: Warning: Contract code size is 25804 bytes and exceeds 24576 bytes (a limit introduced in Spurious Dragon). This contract may not be deployable on Mainnet. Consider enabling the optimizer (with a low "runs" value!), turning off revert strings, or using libraries.
+  --> contracts/AICMarketV3.sol:69:1:
+   |
+69 | contract AICMarketV3 {
+   | ^ (Relevant source part starts here and spans across multiple lines).
+
+
+
+Counter({'Low': 7, 'Informational': 2})
+[Low/timestamp] AICMarketV3._deal(uint256) (AICMarketV3_v1.4.sol#494-497) uses timestamp for comparisons
+[Low/timestamp] AICMarketV3.claimAfterReview(uint256) (AICMarketV3_v1.4.sol#331-338) uses timestamp for comparisons
+[Low/timestamp] AICMarketV3.deliver(uint256,bytes32) (AICMarketV3_v1.4.sol#296-306) uses timestamp for comparisons
+[Low/timestamp] AICMarketV3.resolve(uint256,bool) (AICMarketV3_v1.4.sol#362-382) uses timestamp for comparisons
+[Low/timestamp] AICMarketV3.dispute(uint256) (AICMarketV3_v1.4.sol#318-327) uses timestamp for comparisons
+[Low/timestamp] AICMarketV3.refundAfterNoDecision(uint256) (AICMarketV3_v1.4.sol#385-392) uses timestamp for comparisons
+[Low/timestamp] AICMarketV3.refundNoDelivery(uint256) (AICMarketV3_v1.4.sol#342-358) uses timestamp for comparisons
+[Informational/too-many-digits] AICMarketV3.constructor(address,address) (AICMarketV3_v1.4.sol#187-201) uses literals with too many digits:
+[Informational/too-many-digits] AICMarketV3.constructor(address,address) (AICMarketV3_v1.4.sol#187-201) uses literals with too many digits:

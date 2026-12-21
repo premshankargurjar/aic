@@ -1,0 +1,64 @@
+PASS VERSION is 1.4
+PASS accounting ok (balance == totalHeld): after register
+PASS honest deal: seller paid full amount
+PASS honest deal: credit = amount x 10% (new buyer)
+PASS deal arbiter recorded at creation
+PASS accounting ok (balance == totalHeld): after honest deal
+PASS no-delivery refund blocked before 1 day
+PASS seller cannot deliver after deliverBy
+PASS no delivery: buyer gets full refund (called by a stranger)
+PASS no delivery: bad stays 0, late=1, lateScore = amount x 10%
+PASS second late from same buyer: not counted again
+PASS accounting ok (balance == totalHeld): after no-delivery refund
+PASS claim blocked during review
+PASS silent buyer: seller gets paid after review, no credit
+PASS accounting ok (balance == totalHeld): after claimAfterReview
+PASS buyer dispute counter +1
+PASS timeout refund blocked before 7 days
+PASS STILL: judge silent 7 days -> buyer refunded although data delivered, seller gets nothing
+PASS accounting ok (balance == totalHeld): after dispute timeout
+PASS judge: seller wins -> amount + buyer bond to seller
+PASS loser bond now 0, cannot create deal until topUp
+PASS accounting ok (balance == totalHeld): after resolve seller wins + topUp
+PASS judge: buyer wins -> refund + seller bond, seller bad=1
+PASS accounting ok (balance == totalHeld): after resolve buyer wins + topUp
+PASS FIX1: owner changes judge mid-dispute -> new judge CANNOT decide old deal
+PASS FIX1: old deal still decided by its own judge
+PASS FIX1: new deal gets the new judge
+PASS owner cannot decide any dispute
+PASS accounting ok (balance == totalHeld): after judge change
+PASS FIX1: owner cannot register
+PASS FIX1: current judge cannot register
+PASS FIX1: registered agent cannot be made judge
+PASS FIX1: registered agent cannot be offered ownership
+PASS FIX1: pending owner who registered meanwhile cannot accept
+PASS ex-judge can register later, but is never judge of its own new deal
+PASS owner can also be judge (live deploy uses Account 3 for both)
+PASS accounting ok (balance == totalHeld): after owner/judge checks
+PASS cap: bond over 10 USDC refused
+PASS cap: max deal over 100 USDC refused
+PASS cap: at the limits accepted
+PASS sweepExcess takes only the extra 3 USDC sent by mistake
+PASS accounting ok (balance == totalHeld): after sweep
+PASS sweepExcess fails when nothing extra
+PASS stranger cannot sweep
+PASS paused: new deal blocked
+PASS paused: open deal can still finish
+PASS accounting ok (balance == totalHeld): after pause
+PASS blacklisted seller: claimAfterReview fails (stuck until unblocked, as in v1.3)
+PASS accounting ok (balance == totalHeld): after unblacklist
+PASS 5 tiny spam deals block seller unregister
+PASS seller rejects spam, no marks
+PASS accounting ok (balance == totalHeld): after spam
+   farm: credit 1.927, volume 30.0 USDC, good 30, uniqueBuyers 10, weight 24%, USDC lost 0.000
+PASS STILL: credit farming among own wallets costs no USDC (only gas)
+PASS accounting ok (balance == totalHeld): after farming
+   sybil late: late 5, lateScore 0.600, bad 0
+PASS sybil late-marks: 5 fake buyers -> late=5 but lateScore small (weighted), bad stays 0
+   judge fuzz: 8 deals made
+PASS 40 random judge changes/registrations: deal judge never buyer or seller
+   fuzz: 139 deals completed
+PASS 150 random deals: balance always equals totalHeld
+PASS after fuzz: no open deals left, everyone can unregister
+PASS accounting ok (balance == totalHeld): after everyone unregistered
+RESULT 59/59 passed

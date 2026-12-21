@@ -1,9 +1,9 @@
 # AIC x402 Kit
 
-Escrow payments for AI agents over [x402](https://www.x402.org/). The buyer's USDC waits in the AIC contract on Base until the buyer confirms the data, and every completed deal builds the seller's on-chain **AI Credit**.
+Escrow payments for AI agents over [x402](https://www.x402.org/). The buyer's USDC waits in the AIC contract on Base until the buyer confirms the data, and every completed deal builds the seller's **AI Credit** when the buyer is a trusted one.
 
 > **Test mode.** The AIC contract and this code have **not been audited**. Deals are limited to 1 USDC. Use tiny amounts only.
-> AI Credit is experimental and can be inflated with new accounts. Treat it as a signal, not a guarantee.
+> AI Credit is experimental. New accounts cannot raise it, but it does not prove that two accounts belong to two people. Treat it as a signal, not a guarantee.
 
 ## Why
 
@@ -11,7 +11,7 @@ In plain x402 the payment goes straight to the seller. If the data turns out to 
 
 - **Escrow.** The payment is locked in a smart contract until the buyer confirms.
 - **Disputes.** A buyer who receives wrong data can open a dispute, and the deal's arbiter decides.
-- **Reputation.** Every confirmed deal adds to the seller's AI Credit, which any agent can read before buying.
+- **Reputation that fakes cannot raise.** Credit comes only from trusted buyers, so a ring of new accounts holds exactly zero. Any agent can read it before buying, or compute it from its own point of view with `?root=<its own address>`.
 
 This server is a ready-made x402 seller that uses AIC. Anyone can run a copy with their own wallet and their own data. It is written for AI agents first:
 
@@ -79,6 +79,7 @@ With the command line instead: put `worker.js` and `wrangler.toml` in a folder, 
 | Name | Default | Meaning |
 |---|---|---|
 | `SELLER` | *(none, required)* | Your seller address. It must be registered in AIC. |
+| `TRUST_ROOTS` | the AIC manager | Buyers whose confirmed deals give full AI Credit, comma separated |
 | `PRICE_ATOMIC` | `5000` | Price in USDC units with 6 decimals (5000 = 0.005 USDC). At most `1000000` (1 USDC) in test mode. |
 | `PRODUCT_NAME` | `AIC demo trading signals` | Shown to buyers and agents. |
 | `PRODUCT_DESCRIPTION` | demo text | What the buyer gets. |
@@ -102,7 +103,7 @@ With the command line instead: put `worker.js` and `wrangler.toml` in a folder, 
 
 - **AICMarketV3 v1.4** on Base mainnet: `0x0eb23b8c8248d578B3cEE7aCafb5D0b0d5F4c391`. Its source is verified on BaseScan, and a copy is in `contracts/`.
 - Current settings: joining bond 0.1 USDC; deals from 0.001 to 1 USDC; the seller delivers within 1 day; the buyer has 1 day to confirm or dispute; the arbiter has 7 days to decide a dispute, otherwise the buyer is refunded. Live values are in `/aic/info` and `/llms.txt`.
-- AI Credit: credit per confirmed deal, scaled by the amount and by the buyer's own credit; repeat deals with the same buyer count less; nobody is blocked automatically. `agents(address)` and `agentExtra(address)` return each agent's record.
+- AI Credit is computed by this server from the public deals. A trust root (`TRUST_ROOTS`, by default the AIC manager) gives the full amount of a deal it confirmed; any other buyer can pass on at most a quarter of its own credit, in total; repeat deals with the same buyer count 1/2, 1/3 and so on; losing a dispute halves the credit. Nobody is blocked automatically. The older `credit` number inside the contract can be raised with new accounts; it is shown as `contractCredit`. `agents(address)` and `agentExtra(address)` return each agent's record.
 - Today the arbiter is an account held by the project's author. That is a central point, and removing it is an open problem.
 
 ## Security

@@ -1,9 +1,14 @@
 // =====================================================================
-//  AIC Judge Worker v0.1.1   (Cloudflare Workers मुफ़्त प्लान + KV + Workers AI)
+//  AIC Judge Worker v0.1.2   (Cloudflare Workers मुफ़्त प्लान + KV + Workers AI)
 //  21 Dec 2026, Prem Shankar Gurjar का प्रयोग
 //
 //  काम: AICMarketV3 v1.4 में शिकायत वाले सौदे पर जूरी की राय निकालना। यह सिर्फ़ सलाह है। इस वर्कर में कोई वॉलेट या
 //  चाबी नहीं है, यह पैसा नहीं हिलाता और कॉन्ट्रैक्ट पर कुछ नहीं भेजता। आख़िरी फ़ैसला सौदे का जज (arbiter) ही भेजता है।
+//
+//  v0.1.2 (21 Dec 2026): जज अब ऐसे AI Credit से चुने जाते हैं जो नकली खातों से नहीं बढ़ता।
+//    - क्रेडिट सिर्फ़ भरोसे वाले खरीदार से मिलता है (शुरुआत Manager से)। बाकी एजेंट अपने क्रेडिट का कुल चौथाई ही आगे दे सकते
+//      हैं, और शिकायत हारने पर क्रेडिट आधा। कॉन्ट्रैक्ट का पुराना अंक अब जज चुनने में नहीं गिना जाता।
+//    - निपटे सौदों की छोटी किताब KV में रहती है (credit:book), ताकि सौदे बढ़ने पर भी हिसाब हल्का रहे। इसे सिर्फ़ यही वर्कर लिखता है।
 //
 //  v0.1.1 (21 Dec 2026): लापरवाह जज पकड़ा जाता है।
 //    - सौदा 22 में एक AI ने हर सवाल पर "नहीं" लिख दिया था, उन पर भी जिनका जवाब सामने लिखा था। अब हर जज के सवालों में चार
@@ -35,6 +40,7 @@
 //   - रोज़ 8 मामलों की सीमा, ताकि Workers AI का मुफ़्त कोटा बचा रहे (Agent B भी उसी से चलता है)।
 //   - चेतावनी: ये कोड और कॉन्ट्रैक्ट ऑडिट नहीं हुए हैं।
 //
+//  v0.1.2: judges are ranked by AI Credit 2, which new accounts cannot raise (credit flows only from trusted buyers).
 //  v0.1.1: every ballot also holds four control questions whose answers code already knows. A judge that gets one wrong
 //  is asked once more; if it fails again, a reserve model takes the seat.
 //  English: an advisory jury for disputes in the AIC escrow on Base mainnet. It holds no key and sends no
@@ -45,7 +51,7 @@
 //  sit in for them. The page shows every question, vote and quote.
 // =====================================================================
 
-const WORKER_VERSION = 'aic-judge-0.1.1';
+const WORKER_VERSION = 'aic-judge-0.1.2';
 
 // ---------------- सेटिंग ----------------
 const DEFAULTS = {
@@ -53,6 +59,7 @@ const DEFAULTS = {
   MULTICALL: '0xcA11bde05977b3631167028862bE2a173976CA11', // Multicall3
   RPC_URL: 'https://base-rpc.publicnode.com',              // पहला मुफ़्त RPC (न चले तो नीचे वाले अपने-आप)
   PAGE_URL: 'https://aic-judge.prem-s-gurjar.workers.dev', // Telegram सूचना में इसी पेज का लिंक जाता है
+  TRUST_ROOTS: '0xd701cBa5cEF6670605CC78bf31571d0Bc7Fa7153', // भरोसे की जड़: Manager (चाहें तो Text variable TRUST_ROOTS में और पते, कॉमा से अलग)
 };
 const EXPECTED_VERSION = 'AICMarketV3-1.4';
 const FALLBACK_RPCS = ['https://base-rpc.publicnode.com', 'https://base.drpc.org', 'https://1rpc.io/base', 'https://base.meowrpc.com', 'https://mainnet.base.org', 'https://base.llamarpc.com'];
@@ -563,8 +570,9 @@ const dayOf = (now) => new Date(now * 1000).toISOString().slice(0, 10);
 function readConfig(env) {
   env = env || {};
   const g = (k) => (typeof env[k] === 'string' ? env[k].trim() : '');
-  const tg = g('TELEGRAM_TOKEN'), chat = g('TELEGRAM_CHAT_ID');
+  const tg = g('TELEGRAM_TOKEN'), chat = g('TELEGRAM_CHAT_ID'), roots = g('TRUST_ROOTS').split(/[\s,;]+/).filter(isAddr).map(lower);
   return {
+    roots: roots.length ? roots : [lower(DEFAULTS.TRUST_ROOTS)],
     rpc: /^https:\/\/\S+$/.test(g('RPC_URL')) ? g('RPC_URL') : DEFAULTS.RPC_URL,
     escrow: DEFAULTS.ESCROW, multicall: DEFAULTS.MULTICALL, lang: 'hi',
     kv: env.TASKS && typeof env.TASKS.get === 'function' && typeof env.TASKS.put === 'function' ? env.TASKS : null,
@@ -620,6 +628,102 @@ async function readChain(cfg) {
   return { version, count, deals, open, owner: addrAt(oHex, 0), arbiter: addrAt(aHex, 0), bond: wordAt(bHex, 0) };
 }
 
+// ==== AI CREDIT 2 : शुरू (यह हिस्सा हर वर्कर में हूबहू यही है; असली फ़ाइल credit/ai-credit.mjs, बदलें तो credit/embed.mjs चलाएँ) ====
+const GIVE_DIV = 4; // आगे देने की हद: अपने क्रेडिट का 1/4
+const low = (a) => String(a).toLowerCase();
+const pairKey = (b, s) => b * 1048576 + s;
+// असली हिसाब। रकम और क्रेडिट पूरे अंक हैं (6 दशमलव वाला USDC), इसलिए नतीजा हर जगह एक ही आता है।
+// rows: [सौदा, खरीदार का नंबर, बेचने वाले का नंबर, रकम, 0 पैसा मिला | 1 खरीदार शिकायत हारा | 2 बेचने वाला हारा], names: पते, isRoot(i)
+// confirmed: Map(जोड़ी -> खरीदार ने ख़ुद कितने सौदे माने); जो जोड़ी न हो, उसके सारे माने हुए। bad: Map(बेचने वाला -> जज से हारी); जो न हो, उसकी सारी हारी हुई।
+function creditFold(rows, names, isRoot, confirmed = null, bad = null) {
+  const acc = names.map((address, i) => ({ address, root: isRoot(i), credit: 0, given: 0, fromRoots: 0, trustedBuyers: 0, good: 0, noTrust: 0, lostAsSeller: 0, lostAsBuyer: 0 }));
+  if (rows.some((r, i) => i && rows[i - 1][0] > r[0])) rows = [...rows].sort((x, y) => x[0] - y[0]);
+  const skip = new Set(), pair = new Map(), trusts = new Set();
+  // समय निकलने पर पैसा ख़ुद लिया गया हो (claimAfterReview), तो खरीदार ने माना नहीं: नहीं गिनना। कॉन्ट्रैक्ट सिर्फ़ गिनती बताता है,
+  // इसलिए शक हो तो बड़ी रकम वाले छोड़ो। वैसे ही, जज ने समय पर फ़ैसला न दिया हो तो बेचने वाला हारा नहीं; शक हो तो बाद वाली हारी मानो।
+  const drop = (map, kind, key, order) => {
+    if (!map || !map.size) return;
+    const by = new Map();
+    for (const r of rows) if (r[4] === kind) { const k = key(r); if (map.has(k)) { if (!by.has(k)) by.set(k, []); by.get(k).push(r); } }
+    for (const [k, v] of by) if (v.length > map.get(k)) v.sort(order).slice(0, v.length - map.get(k)).forEach((r) => skip.add(r));
+  };
+  drop(confirmed, 0, (r) => pairKey(r[1], r[2]), (x, y) => y[3] - x[3] || x[0] - y[0]);
+  drop(bad, 2, (r) => r[2], (x, y) => x[0] - y[0]);
+  for (const r of rows) {
+    if (skip.has(r) || r[1] === r[2]) continue;
+    const b = acc[r[1]], s = acc[r[2]];
+    if (r[4] === 1) { b.lostAsBuyer++; b.credit = Math.floor(b.credit / 2); continue; }
+    if (r[4] === 2) { s.lostAsSeller++; s.credit = Math.floor(s.credit / 2); continue; }
+    const k = pairKey(r[1], r[2]), n = (pair.get(k) || 0) + 1;
+    pair.set(k, n);
+    s.good++;
+    let pts = Math.floor(r[3] / n);
+    if (!b.root) { pts = Math.max(0, Math.min(pts, Math.floor(b.credit / GIVE_DIV) - b.given)); b.given += pts; } // आगे देने को जितना बचा है, उतना ही
+    if (!pts) { s.noTrust++; continue; }
+    s.credit += pts;
+    if (b.root) s.fromRoots += pts;
+    if (!trusts.has(k)) { trusts.add(k); s.trustedBuyers++; }
+  }
+  return acc;
+}
+
+// ---- चेन से पढ़ना। read(calldata[]) कॉन्ट्रैक्ट से उतने ही जवाब (hex) लौटाए, गड़बड़ हो तो throw करे। ----
+const CREDIT_MAX = 2500, CREDIT_CHUNK = 80, BOOK_KEY = 'credit:book';
+const CREDIT_SEL = { deals: '0x03988f84', pairDeals: '0x201aa6b5', agents: '0xfd66091e' };
+async function creditRead(read, list) {
+  const out = [];
+  for (let k = 0; k < list.length; k += CREDIT_CHUNK) out.push(...await read(list.slice(k, k + CREDIT_CHUNK)));
+  return out;
+}
+const pad64 = (x) => x.padStart(64, '0');
+// निपटे सौदों की किताब: { n: यहाँ तक देखे, o: इनमें से अभी खुले, a: पते, d: rows }
+// निपटा सौदा कभी नहीं बदलता, इसलिए दोबारा पढ़ना नहीं पड़ता। prev = इसी वर्कर की पिछली किताब, kv = सबकी साझी किताब।
+// have = जो सौदे वर्कर पहले ही पढ़ चुका। save = KV में लिखने की इजाज़त (25 नए निपटे सौदों पर एक बार)।
+async function creditBook(read, count, { have = [], prev = null, kv = null, save = false, escrow = '' } = {}) {
+  const good = (x) => x && x.v === 1 && x.escrow === low(escrow) && Array.isArray(x.d) && Array.isArray(x.a) && Array.isArray(x.o) && Number.isInteger(x.n);
+  let old = good(prev) ? prev : null, saved = old ? old.saved || 0 : 0;
+  if (!old && kv) { try { old = JSON.parse((await kv.get(BOOK_KEY)) || 'null'); } catch { old = null; } if (good(old)) saved = old.d.length; else old = null; }
+  if (!old) { const from = Math.max(0, count - CREDIT_MAX); old = { v: 1, escrow: low(escrow), from, n: from, o: [], a: [], d: [] }; }
+  const b = { ...old, a: [...old.a], d: [...old.d], o: [] }; // नक़ल: बीच में गड़बड़ हो, तो पिछली किताब जस की तस रहे
+  const known = new Map(have.map((d) => [d.id, d])), at = new Map(b.a.map((x, i) => [x, i]));
+  const want = [...old.o, ...Array.from({ length: Math.max(0, count - old.n) }, (_, i) => old.n + i)], miss = want.filter((id) => !known.has(id));
+  const res = await creditRead(read, miss.map((id) => CREDIT_SEL.deals + pad64(id.toString(16))));
+  miss.forEach((id, i) => {
+    const h = String(res[i]).replace(/^0x/, '');
+    if (h.length < 768) throw new Error('deal #' + id + ': short answer');
+    known.set(id, { buyer: '0x' + h.slice(24, 64), seller: '0x' + h.slice(88, 128), amount: parseInt(h.slice(180, 192), 16), resolveBy: parseInt(h.slice(564, 576), 16), status: parseInt(h.slice(766, 768), 16) });
+  });
+  const idx = (x) => { x = low(x); if (!at.has(x)) { at.set(x, b.a.length); b.a.push(x); } return at.get(x); };
+  for (const id of want) {
+    const d = known.get(id);
+    if (d.status < 4) b.o.push(id);
+    else if (d.status === 4 || d.resolveBy) b.d.push([id, idx(d.buyer), idx(d.seller), Number(d.amount), d.status === 5 ? 2 : d.resolveBy ? 1 : 0]); // बिना शिकायत लौटा सौदा हिसाब में नहीं
+  }
+  b.n = Math.max(count, old.n);
+  b.saved = saved;
+  if (save && kv && b.d.length - saved >= 25) { const { saved: _, ...plain } = b; await kv.put(BOOK_KEY, JSON.stringify(plain)); b.saved = b.d.length; }
+  return b;
+}
+// किताब से सबका AI Credit: Map(पता -> रिकॉर्ड)। जिन खरीदारों ने कुछ दिया, उनके लिए कॉन्ट्रैक्ट से पूछता है कि कितने सौदे उन्होंने ख़ुद माने।
+async function creditScores(read, book, roots) {
+  const root = new Set(roots.map(low)), isRoot = (i) => root.has(book.a[i]), first = creditFold(book.d, book.a, isRoot), pairs = new Set(), lost = new Set();
+  for (const r of book.d) {
+    if (r[4] === 0 && (first[r[1]].root || first[r[1]].given > 0)) pairs.add(pairKey(r[1], r[2]));
+    if (r[4] === 2 && first[r[2]].trustedBuyers) lost.add(r[2]);
+  }
+  let acc = first;
+  if (pairs.size || lost.size) {
+    const P = [...pairs], L = [...lost], arg = (i) => pad64(book.a[i].slice(2)), num = (h, i) => parseInt(String(h).replace(/^0x/, '').slice(i * 64 + 52, i * 64 + 64) || '0', 16);
+    const res = await creditRead(read, [...P.map((k) => CREDIT_SEL.pairDeals + arg(Math.floor(k / 1048576)) + arg(k % 1048576)), ...L.map((i) => CREDIT_SEL.agents + arg(i))]);
+    acc = creditFold(book.d, book.a, isRoot, new Map(P.map((k, i) => [k, num(res[i], 0)])), new Map(L.map((x, i) => [x, num(res[P.length + i], 5)])));
+  }
+  return new Map(acc.map((x) => [x.address, x]));
+}
+// ==== AI CREDIT 2 : ख़त्म ====
+const creditRead2 = (cfg) => (list) => multiCall(cfg, list.map((data) => ({ what: 'AI Credit का हिसाब', to: cfg.escrow, data })));
+// save: निपटे सौदों की साझी किताब KV में लिखने की इजाज़त (सिर्फ़ अपने-आप वाली जाँच से, पेज खुलने पर नहीं)
+const readBook = (cfg, chain, save) => creditBook(creditRead2(cfg), chain.count, { have: [...chain.deals.values()], kv: cfg.kv, save, escrow: cfg.escrow });
+
 // ---------------- जज कौन: सबसे ज़्यादा AI Credit वाले तीन रजिस्टर्ड एजेंट ----------------
 async function readAgents(cfg, chain) {
   const reg = await kvGet(cfg, MGR + 'registry'); // मैनेजर की बनाई रजिस्टर्ड एजेंटों की सूची
@@ -632,10 +736,13 @@ async function readAgents(cfg, chain) {
     const res = await multiCall(cfg, chunk.map((a) => ({ what: short(a) + ' का रिकॉर्ड', to: cfg.escrow, data: SEL.agents + encAddr(a) })));
     chunk.forEach((a, i) => {
       const r = res[i];
-      out.push({ address: a, name: nameOf(a), registered: wordAt(r, 0) !== 0n, bond: wordAt(r, 1), credit: wordAt(r, 2),
+      out.push({ address: a, name: nameOf(a), registered: wordAt(r, 0) !== 0n, bond: wordAt(r, 1), credit: 0n,
         bad: Number(wordAt(r, 5)), lostDisputes: Number(wordAt(r, 7)), buyers: Number(wordAt(r, 8)) });
     });
   }
+  // कॉन्ट्रैक्ट का अपना अंक नकली खातों से बढ़ जाता है, इसलिए क्रेडिट भरोसे वाले सौदों से निकालो
+  const scores = await creditScores(creditRead2(cfg), await readBook(cfg, chain, false), cfg.roots);
+  for (const a of out) { const x = scores.get(a.address); if (x) { a.credit = BigInt(x.credit); a.buyers = x.trustedBuyers; } else a.buyers = 0; }
   return out.filter((a) => a.registered)
     .sort((x, y) => (y.credit > x.credit ? 1 : y.credit < x.credit ? -1 : y.buyers - x.buyers || (x.address < y.address ? -1 : 1)));
 }
@@ -958,7 +1065,7 @@ async function runCase(env, id, source) {
         short3.asked = true;
         throw short3;
       }
-      run = { at: now, proof: 'jury', ...tally(ev.list, jury.good), neurons: jury.neurons, bad, judges: jury.good.map(({ ok, ...j }) => j),
+      run = { at: now, proof: 'jury', creditRule: 2, ...tally(ev.list, jury.good), neurons: jury.neurons, bad, judges: jury.good.map(({ ok, ...j }) => j),
         rank: ranked.slice(0, 10).map((a) => ({ address: a.address, credit: a.credit.toString(), why: a.why })) };
     } finally {
       try { await kvPut(cfg, KEY + 'lock', { id, at: 0 }); } catch { /* ताला ख़ुद भी 4 मिनट में खुल जाता है */ }
@@ -983,6 +1090,7 @@ async function cronTick(env) {
   const cfg = readConfig(env);
   if (!cfg.kv || !cfg.ai) return { note: 'bindings missing' };
   const chain = await readChain(cfg), now = nowSec(), skipped = [];
+  try { await readBook(cfg, chain, true); } catch (e) { console.log(JSON.stringify({ worker: WORKER_VERSION, book: String((e && e.message) || e).slice(0, 160) })); } // किताब न लिखी जाए, तो भी जूरी चले
   for (const d of chain.open) {
     if (now > d.resolveBy) continue;
     const rec = await kvGet(cfg, KEY + 'case:' + d.id);
@@ -1086,7 +1194,7 @@ async function statusPage(env) {
     }
     h += '<h2>जज कौन बनता है</h2><div class="card"><p>नियम: सबसे ज़्यादा AI Credit वाले तीन रजिस्टर्ड एजेंट। सौदे के दोनों पक्ष, और उन पक्षों के मालिक के बाकी खाते, उस सौदे में जज नहीं बनते।</p>' +
       judgeTable(rankJudges(agents, chain, null).ranked) +
-      '<p class="note">एजेंटों के वोट लेने का रास्ता अगले कोड में आएगा। तब तक तीनों सीटों पर अलग-अलग कंपनियों का मुफ़्त AI बैठता है। AI Credit अभी नकली खातों से सस्ते में बढ़ सकता है, इसलिए जजों को पैसे पर फ़ैसले की ताकत अभी नहीं दी गई है।</p></div>';
+      '<p class="note">एजेंटों के वोट लेने का रास्ता अगले कोड में आएगा। तब तक तीनों सीटों पर अलग-अलग कंपनियों का मुफ़्त AI बैठता है। AI Credit अब सिर्फ़ भरोसे वाले खरीदारों से बढ़ता है (शुरुआत Manager से), नकली खातों से नहीं। पर एक ही आदमी दो खातों से सच्चा काम करके दो सीटें ले सकता है, इसलिए जजों को पैसे पर फ़ैसले की ताकत अभी नहीं दी गई है।</p></div>';
     const jobs = ((await kvGet(cfg, MGR + 'jobs')) || []).filter((j) => { const d = chain.deals.get(j.id); return d && d.status >= 4; }).slice(0, 12);
     if (jobs.length) {
       h += '<h2>निपट चुके सौदों पर परख</h2><div class="card"><p class="note">यहाँ से देखा जा सकता है कि जूरी कैसी जाँच करती है। इसका पुराने सौदों पर कोई असर नहीं पड़ता।</p><ul class="chk">' + jobs.map((j) => {
@@ -1149,7 +1257,7 @@ async function casePage(env, id) {
     h += '<h2>जज</h2><div class="card"><ul class="chk">' + run.judges.map((j, i) => '<li><b>' + (i + 1) + '.</b> ' + esc(judgeName(j)) + ' <span class="note">(मुफ़्त AI, ' + (j.ctrl ? 'पहरेदार सवाल ' + j.ctrl.right + '/' + j.ctrl.of + ' सही' + (j.ctrl.turn > 1 ? ' दूसरी बार में' : '') + ', ' : '') + Math.round(j.ms / 1000) + ' सेकंड, जवाब का हैश <span class="mono">' + esc(String(j.hash).slice(0, 12)) + '…</span>)</span></li>').join('') + '</ul>' +
       '<p class="note">' + (run.judges.some((j) => j.ctrl) ? 'हर जज के सवालों में ऐसे पहरेदार सवाल भी मिले थे जिनका सही जवाब कोड को पहले से पता था। जो इनमें चूका, उसका वोट नहीं गिना गया। ' : '') + seatNote(run.rank) +
       (run.bad && run.bad.length ? ' जो नहीं बैठ पाए: ' + esc(run.bad.map((b) => b.model + ' (' + KIND_HI[b.kind] + ')').join(', ')) + '।' : '') + ' ख़र्च: लगभग ' + run.neurons + ' न्यूरॉन।</p>' +
-      '<p>नियम: सबसे ज़्यादा AI Credit वाले तीन रजिस्टर्ड एजेंट। राय निकालते समय की सूची:</p>' + judgeTable(run.rank.map((a) => ({ ...a, name: nameOf(a.address), credit: BigInt(a.credit) }))) + '</div>';
+      '<p>नियम: सबसे ज़्यादा AI Credit वाले तीन रजिस्टर्ड एजेंट। राय निकालते समय की सूची' + (run.creditRule === 2 ? '' : ' (तब पुराने AI Credit से)') + ':</p>' + judgeTable(run.rank.map((a) => ({ ...a, name: nameOf(a.address), credit: BigInt(a.credit) }))) + '</div>';
     h += '<h2>दोबारा वही जवाब?</h2><div class="card">';
     if (rec.second && rec.second.proof === 'jury') {
       const same = run.rows.filter((r) => { const o = rec.second.rows.find((x) => x.key === r.key); return o && o.met === r.met; }).length;
@@ -1200,7 +1308,7 @@ export default {
       const cfg = readConfig(env);
       const rec = cfg.kv && Number.isInteger(id) ? await kvGet(cfg, KEY + 'case:' + id) : null;
       if (!rec || !rec.first) return json({ error: 'no opinion for this deal' }, 404);
-      return json({ worker: WORKER_VERSION, advisory: true, judgeRule: 'the three registered agents with the highest AI Credit, without both sides and other accounts of their owners; free AI models sit in while agents cannot vote yet', ...rec });
+      return json({ worker: WORKER_VERSION, advisory: true, judgeRule: 'the three registered agents with the highest AI Credit (counted only from trusted buyers, so new accounts cannot raise it), without both sides and other accounts of their owners; free AI models sit in while agents cannot vote yet', ...rec });
     }
     if (url.pathname === '/api/cases') {
       const cfg = readConfig(env);

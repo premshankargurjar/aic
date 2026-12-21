@@ -4,8 +4,9 @@ let pass = 0, fail = 0;
 const ok = (c, m) => { if (c) pass++; else { fail++; console.log('FAIL:', m); } };
 const M = '0xd701cba5cef6670605cc78bf31571d0bc7fa7153', A = '0xf19c3cba7daef06b3ff4169e0735a639fc1e9ee1', B = '0x121c1135724a0259a4c560ccbd2a0af3a1e8f89f';
 const U = 1_000_000n, u = (n) => (Number(n) / 1e6).toFixed(6).replace(/0+$/, '').replace(/\.$/, '');
+const OTHER2 = '0x' + '99'.repeat(20);
 const who = (i) => '0x' + (0xf000 + i).toString(16).padStart(40, '0');
-const sum = (m, list) => list.reduce((t, a) => t + (m.get(a) ? m.get(a).credit ?? m.get(a) : 0n), 0n);
+const sum = (m, list) => list.reduce((t, a) => t + (m.get(a) ? m.get(a).credit : 0), 0);
 
 // ---- 1) the 26 real deals of AICMarketV3 v1.4 on Base (0 to 25), from the CreditAdded and BondSlashed events ----
 const real = Array.from({ length: 26 }, (_, id) => {
@@ -18,27 +19,27 @@ ok(oldNow.get(B) === BigInt(chain.filter((x, i) => x && real[i].seller === B).re
 const now = aiCredit(real, { roots: [M] });
 console.log('today on Base        old rule -> new rule');
 for (const [n, a] of [['Agent B', B], ['Agent A', A]]) console.log(' ', n, '           ', u(oldNow.get(a)), '->', u(now.get(a).credit));
-let h20 = 0n; for (let n = 1n; n <= 20n; n++) h20 += 5000n / n;
-ok(now.get(B).credit === h20 + 1000n && now.get(A).credit === 5000n, 'new rule, by hand: ' + now.get(B).credit + ' ' + now.get(A).credit);
-ok(now.get(A).lostAsSeller === 1 && now.get(M).lostAsBuyer === 1 && now.get(B).trustedBuyers.size === 2, 'losses and trusted buyers');
+let h20 = 0; for (let n = 1; n <= 20; n++) h20 += Math.floor(5000 / n);
+ok(now.get(B).credit === h20 + 1000 && now.get(A).credit === 5000, 'new rule, by hand: ' + now.get(B).credit + ' ' + now.get(A).credit);
+ok(now.get(A).lostAsSeller === 1 && now.get(M).lostAsBuyer === 1 && now.get(B).trustedBuyers === 2, 'losses and trusted buyers');
 
 // ---- 2) attacks with new accounts only ----
 const attack = (deals) => { const all = [...real, ...deals.map((d, i) => ({ status: 4, disputed: false, ...d, id: 26 + i }))]; return [oldCredit(all), aiCredit(all, { roots: [M] })]; };
 let boss = who(0), list = Array.from({ length: 10 }, (_, i) => ({ buyer: who(i + 1), seller: boss, amount: U }));
 let [o, n] = attack(list);
 console.log('10 fake buyers, one 1-USDC deal each:   old', u(o.get(boss)), '  new', u(n.get(boss).credit));
-ok(o.get(boss) === U && n.get(boss).credit === 0n && n.get(boss).good === 10 && n.get(boss).noTrust === 10, 'ten fake buyers');
+ok(o.get(boss) === U && n.get(boss).credit === 0 && n.get(boss).good === 10 && n.get(boss).noTrust === 10, 'ten fake buyers');
 for (const [k, rounds] of [[10, 1], [30, 1], [30, 3]]) {
   const d = []; for (let r = 0; r < rounds; r++) for (let s = 0; s < k; s++) for (let b = 0; b < k; b++) if (s !== b) d.push({ buyer: who(b), seller: who(s), amount: U });
   [o, n] = attack(d); const all = Array.from({ length: k }, (_, i) => who(i)), best = all.map((a) => o.get(a)).sort((x, y) => (y > x ? 1 : -1))[0];
   console.log(`${k} fakes selling to each other, ${d.length} deals: old best`, u(best), '  new, all together', u(sum(n, all)));
-  ok(sum(n, all) === 0n, 'ring of ' + k);
+  ok(sum(n, all) === 0, 'ring of ' + k);
 }
 
 // ---- 3) the attacker first earns real credit, then tries to multiply it with fakes: random search for the best trick ----
 function rnd(seed) { let x = seed >>> 0; return () => { x ^= x << 13; x >>>= 0; x ^= x >>> 17; x ^= x << 5; x >>>= 0; return x / 4294967296; }; }
 const X = who(500), earned = 40;                         // 40 real jobs of 0.005 USDC for the manager
-let c0 = 0n, worstAll = 0, worstOwn = 0, worstFake = 0;
+let c0 = 0, worstAll = 0, worstOwn = 0, worstFake = 0;
 for (let seed = 1; seed <= 6000; seed++) {
   const r = rnd(seed * 7919), k = 1 + Math.floor(r() * 7), mine = [X, ...Array.from({ length: k }, (_, i) => who(501 + i))], d = [];
   let id = 0, jobs = 0; const steps = 20 + Math.floor(r() * 120);
@@ -56,7 +57,7 @@ for (let seed = 1; seed <= 6000; seed++) {
   }
   while (jobs < earned) job();
   const m = aiCredit(d, { roots: [M] }); c0 = m.get(X).fromRoots;
-  const T = Number(sum(m, mine)) / Number(c0), own = Number(m.get(X).credit) / Number(c0), fake = Math.max(...mine.slice(1).map((a) => Number(m.get(a) ? m.get(a).credit : 0n))) / Number(c0);
+  const T = Number(sum(m, mine)) / Number(c0), own = Number(m.get(X).credit) / Number(c0), fake = Math.max(...mine.slice(1).map((a) => Number(m.get(a) ? m.get(a).credit : 0))) / Number(c0);
   worstAll = Math.max(worstAll, T); worstOwn = Math.max(worstOwn, own); worstFake = Math.max(worstFake, fake);
 }
 console.log(`attacker who really earned ${u(c0)} (40 jobs), best of 6000 random tricks: all accounts ${worstAll.toFixed(3)}x, own account ${worstOwn.toFixed(3)}x, best fake ${worstFake.toFixed(3)}x of what was earned`);
@@ -67,24 +68,66 @@ ok(worstFake <= 4 / 15 + 1e-9, 'one fake never passes 4/15: ' + worstFake);
 // ---- 4) cheating costs, and a new account does not wash it off ----
 const seq = (...x) => x.map((d, id) => ({ id, amount: 1000000n, status: 4, disputed: false, ...d }));
 let m = aiCredit(seq({ buyer: M, seller: X }, { buyer: X, seller: who(600) }, { buyer: who(601), seller: X, status: 5, disputed: true }), { roots: [M] });
-ok(m.get(X).credit === 500000n && m.get(who(600)).credit === 250000n, 'moved to a new name before cheating: a quarter survives there, the cheater is halved');
+ok(m.get(X).credit === 500000 && m.get(who(600)).credit === 250000, 'moved to a new name before cheating: a quarter survives there, the cheater is halved');
 m = aiCredit(seq({ buyer: M, seller: X }, { buyer: X, seller: who(600), status: 4, disputed: true }), { roots: [M] });
-ok(m.get(X).credit === 500000n && !m.get(who(600)), 'a buyer who loses a dispute is halved, and gives nothing');
-m = aiCredit(seq({ buyer: who(700), seller: B, status: 5, disputed: true }), { roots: [M], bad: new Map() });
+ok(m.get(X).credit === 500000 && !m.get(who(600)).credit, 'a buyer who loses a dispute is halved, and gives nothing');
+m = aiCredit(seq({ buyer: who(700), seller: B, status: 5, disputed: true }), { roots: [M], bad: new Map([[B, 0]]) });
 ok(!m.get(B) || m.get(B).lostAsSeller === 0, 'no decision in time is not a loss');
 
 // ---- 5) honest use still works ----
 m = aiCredit(seq({ buyer: M, seller: A }, { buyer: A, seller: who(800), amount: 100000n }, { buyer: who(800), seller: who(801), amount: 20000n }), { roots: [M] });
-ok(m.get(who(800)).credit === 100000n && m.get(who(801)).credit === 20000n, 'credit travels through honest buyers');
-ok(aiCredit(seq({ buyer: M, seller: A }, { buyer: M, seller: A }, { buyer: M, seller: A }), { roots: [M] }).get(A).credit === 1000000n + 500000n + 333333n, 'same buyer: 1, 1/2, 1/3');
+ok(m.get(who(800)).credit === 100000 && m.get(who(801)).credit === 20000, 'credit travels through honest buyers');
+ok(aiCredit(seq({ buyer: M, seller: A }, { buyer: M, seller: A }, { buyer: M, seller: A }), { roots: [M] }).get(A).credit === 1000000 + 500000 + 333333, 'same buyer: 1, 1/2, 1/3');
 { // splitting one deal into many never pays
-  let best = 0n; for (const k of [1, 2, 5, 10, 100]) { const c = aiCredit(Array.from({ length: k }, (_, id) => ({ id, buyer: M, seller: A, amount: U / BigInt(k), status: 4 })), { roots: [M] }).get(A).credit; if (k === 1) best = c; else ok(c < best, 'split in ' + k); } }
-m = aiCredit(real, { roots: [A] }); ok(m.get(B).credit === 1500n && !m.get(M).credit, 'your own root: what I bought myself counts for me');
-ok(aiCredit(real, { roots: [] }).get(B).credit === 0n, 'no root, no credit');
+  let best = 0; for (const k of [1, 2, 5, 10, 100]) { const c = aiCredit(Array.from({ length: k }, (_, id) => ({ id, buyer: M, seller: A, amount: U / BigInt(k), status: 4 })), { roots: [M] }).get(A).credit; if (k === 1) best = c; else ok(c < best, 'split in ' + k); } }
+m = aiCredit(real, { roots: [A] }); ok(m.get(B).credit === 1500 && !m.get(M).credit, 'your own root: what I bought myself counts for me');
+ok(aiCredit(real, { roots: [] }).get(B).credit === 0, 'no root, no credit');
 
 // ---- 6) money taken after the buyer kept quiet is not a confirmation ----
 m = aiCredit(seq({ buyer: M, seller: A, amount: 5000n }, { buyer: M, seller: A, amount: 900000n }), { roots: [M], confirmed: new Map([[M + '>' + A, 1]]) });
-ok(m.get(A).credit === 5000n && m.get(A).good === 1, 'only confirmed deals count, the small one when in doubt');
-ok(GIVE_DIV === 4n, 'share');
+ok(m.get(A).credit === 5000 && m.get(A).good === 1, 'only confirmed deals count, the small one when in doubt');
+ok(GIVE_DIV === 4, 'share');
+// ---- 7) reading the chain: a fake contract, the book of finished deals, KV ----
+import { creditBook, creditScores, BOOK_KEY, CREDIT_SEL } from '../../credit/ai-credit.mjs';
+{
+  const W = (v) => BigInt(v).toString(16).padStart(64, '0'), ad = (a) => a.slice(2).padStart(64, '0'), ESC = '0x0EB23b8c8248d578b3cee7acafb5d0b0d5f4c391';
+  const list = real.map((d) => ({ ...d })), quiet = new Set(); let calls = 0, reads = 0; // quiet = paid without the buyer confirming
+  const hex = (d) => '0x' + ad(d.buyer) + ad(d.seller) + W(d.amount) + W(7) + W(8) + W(1) + W(2) + W(3) + W(d.disputed ? 99 : 0) + W(5) + W(6) + W(d.status);
+  const read = async (datas) => { calls++; reads += datas.length; return datas.map((x) => {
+    const sel = x.slice(0, 10), a = '0x' + x.slice(34, 74), b = '0x' + x.slice(98, 138);
+    if (sel === CREDIT_SEL.deals) return hex(list[Number(BigInt('0x' + x.slice(10)))]);
+    if (sel === CREDIT_SEL.pairDeals) return '0x' + W(list.filter((d) => d.buyer === a && d.seller === b && d.status === 4 && !d.disputed && !quiet.has(d.id)).length);
+    if (sel === CREDIT_SEL.agents) return '0x' + W(1).repeat(5) + W(list.filter((d) => d.seller === a && d.status === 5 && d.disputed).length) + W(0).repeat(3);
+    throw new Error('call ' + sel); }); };
+  const kv = new Map(); let puts = 0; const KV = { get: async (k) => kv.get(k) ?? null, put: async (k, v) => { puts++; kv.set(k, v); } };
+  const score = async (book, roots = [M]) => (await creditScores(read, book, roots));
+  let bk = await creditBook(read, list.length, { escrow: ESC }); let sc = await score(bk);
+  ok(sc.get(B).credit === now.get(B).credit && sc.get(A).credit === now.get(A).credit && calls === 2, 'from the chain: the same numbers, in ' + calls + ' requests');
+  calls = reads = 0; bk = await creditBook(read, list.length, { escrow: ESC, prev: bk }); ok(calls === 0, 'finished deals are not read again');
+  list.push({ id: 26, buyer: M, seller: A, amount: 5000n, status: 1 }, { id: 27, buyer: M, seller: B, amount: 5000n, status: 4 }); bk = await creditBook(read, list.length, { escrow: ESC, prev: bk });
+  ok(reads === 2 && bk.o.join() === '26' && bk.n === 28, 'only the new ones are read; the open one is remembered');
+  list[26].status = 4; reads = 0; bk = await creditBook(read, list.length, { escrow: ESC, prev: bk }); sc = await score(bk);
+  ok(bk.o.length === 0 && sc.get(A).credit === aiCredit(list, { roots: [M] }).get(A).credit, 'it counts once it is finished');
+  bk = await creditBook(read, list.length, { escrow: ESC, kv: KV }); ok(puts === 0, 'a reader never writes');
+  bk = await creditBook(read, list.length, { escrow: ESC, kv: KV, save: true }); ok(puts === 1 && kv.has(BOOK_KEY), 'the keeper writes the first 25');
+  calls = 0; bk = await creditBook(read, list.length, { escrow: ESC, kv: KV, save: true }); ok(calls === 0 && puts === 1, 'then it reads from KV and does not write again');
+  for (let i = 0; i < 24; i++) list.push({ id: list.length, buyer: M, seller: B, amount: 5000n, status: 4 }); await creditBook(read, list.length, { escrow: ESC, kv: KV, save: true }); ok(puts === 1, '24 more: no write');
+  list.push({ id: list.length, buyer: M, seller: B, amount: 5000n, status: 4 }); bk = await creditBook(read, list.length, { escrow: ESC, kv: KV, save: true }); ok(puts === 2, '25 more: one write');
+  ok((await score(bk)).get(B).credit === aiCredit(list, { roots: [M] }).get(B).credit, 'book and direct sum agree');
+  bk = await creditBook(read, list.length, { escrow: OTHER2, kv: KV }); ok(bk.from === 0 && bk.d.length > 0 && bk.escrow === OTHER2, 'another contract does not use this book');
+  kv.set(BOOK_KEY, '{broken'); ok((await creditBook(read, list.length, { escrow: ESC, kv: KV })).d.length === bk.d.length, 'a broken book is rebuilt');
+  bk = await creditBook(read, list.length, { escrow: ESC }); ok((await creditBook(read, 20, { escrow: ESC, prev: bk })).n === list.length, 'an old answer from the RPC does not cut the book');
+  quiet.add(24); sc = await score(bk); ok(sc.get(A).good === list.filter((d) => d.seller === A && d.status === 4 && !d.disputed).length - 1, 'money taken after silence is not a confirmation');
+  let threw = false; try { await creditBook(async () => { throw new Error('rpc'); }, list.length + 1, { escrow: ESC, prev: bk }); } catch { threw = true; } ok(threw && bk.n === list.length, 'a failed read leaves the book as it was');
+  // speed: 2500 deals from the chain, and 10000 from KV
+  const many = Array.from({ length: 10000 }, (_, id) => ({ id, buyer: id % 9 ? M : A, seller: id % 9 ? (id % 3 ? B : A) : who(id % 50), amount: 5000n, status: 4, disputed: false })), hx = many.map(hex);
+  const fast = async (datas) => datas.map((x) => (x.startsWith(CREDIT_SEL.deals) ? hx[Number(BigInt('0x' + x.slice(10)))] : '0x' + W(1e6)));
+  const t = async (f) => { const c = process.cpuUsage(); const r = await f(); const u = process.cpuUsage(c); return [((u.user + u.system) / 1000).toFixed(1), r]; };
+  for (let w = 0; w < 3; w++) await creditScores(fast, await creditBook(fast, 2500, { escrow: ESC }), [M]);
+  const [t1] = await t(async () => creditScores(fast, await creditBook(fast, 2500, { escrow: ESC }), [M]));
+  let big = null; { const b0 = await creditBook(fast, 2500, { escrow: ESC }); b0.from = 0; big = await creditBook(fast, 10000, { escrow: ESC, prev: b0 }); } const text = JSON.stringify(big);
+  const [t2] = await t(async () => creditScores(fast, await creditBook(fast, 10000, { escrow: ESC, kv: { get: async () => text } }), [M]));
+  console.log(`time (warm, node): 2500 deals from the chain ${t1} ms, 10000 deals from KV ${t2} ms (${(text.length / 1024).toFixed(0)} KB)`);
+}
 console.log('pass', pass, 'fail', fail);
 if (fail) process.exitCode = 1;

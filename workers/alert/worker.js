@@ -1,6 +1,9 @@
 // =====================================================================
-//  AIC Alert Worker v0.3   (Cloudflare Workers मुफ़्त प्लान + Cron + KV)
+//  AIC Alert Worker v0.3.1   (Cloudflare Workers मुफ़्त प्लान + Cron + KV)
 //  20 Dec 2026, Prem Shankar Gurjar का प्रयोग
+//
+//  v0.3.1 (21 Dec 2026): रात के हिसाब में नया AI Credit, जो नकली खातों से नहीं बढ़ता। क्रेडिट सिर्फ़ भरोसे वाले खरीदार से
+//   मिलता है (शुरुआत Manager से; चाहें तो Text variable TRUST_ROOTS), और शिकायत हारने पर आधा होता है।
 //
 //  v0.3 (21 Dec 2026): AIC के सारे अपडेट Telegram पर।
 //   (ग) बिना आवाज़: हर 15 मिनट की जाँच में जो नया हुआ हो, सब एक ही छोटे संदेश में। मैनेजर ने किसे क्या काम दिया, किसने
@@ -49,12 +52,13 @@
 //  English: a read-only watcher for the AIC escrow on Base mainnet. It sends a Telegram or ntfy message when
 //  (a) someone buys from your seller account (SELLER), with reminders until you deliver, and (b) a buyer opens a
 //  dispute, with a reminder every 24 hours until the deal's arbiter decides. It reports how each one ends.
+//  v0.3.1 shows AI Credit 2 in the nightly summary, a score that new accounts cannot raise.
 //  v0.3 adds a feed of everything that happens in AIC: every deal of every agent (one silent message per check), jury
 //  opinions, new agents, low balances or bonds, a manager that has stopped, a changed owner or judge, and a summary every
 //  night at 9 pm IST. It holds no wallet key and sends no transactions.
 // =====================================================================
 
-const WORKER_VERSION = 'aic-alert-0.3';
+const WORKER_VERSION = 'aic-alert-0.3.1';
 
 // ---------------- सेटिंग ----------------
 const DEFAULTS = {
@@ -187,6 +191,7 @@ function readConfig(env) {
     kv: env.STATE && typeof env.STATE.get === 'function' && typeof env.STATE.put === 'function' ? env.STATE : null,
     tasks: env.TASKS && typeof env.TASKS.get === 'function' ? env.TASKS : null, // मैनेजर वाली याददाश्त, सिर्फ़ पढ़ने के लिए
     usdc: DEFAULTS.USDC,
+    roots: ((r) => (r.length ? r : [MANAGER]))(g('TRUST_ROOTS').split(/[\s,;]+/).filter((a) => /^0x[0-9a-fA-F]{40}$/.test(a)).map(lower)), // भरोसे की जड़: Manager
     updates: ['all', 'day', 'off'].includes(g('UPDATES').toLowerCase()) ? g('UPDATES').toLowerCase() : 'all',
   };
 }
@@ -565,8 +570,101 @@ function buildEvents(cfg, st, chain, now, jobs = new Map()) {
   return ev;
 }
 
+// ==== AI CREDIT 2 : शुरू (यह हिस्सा हर वर्कर में हूबहू यही है; असली फ़ाइल credit/ai-credit.mjs, बदलें तो credit/embed.mjs चलाएँ) ====
+const GIVE_DIV = 4; // आगे देने की हद: अपने क्रेडिट का 1/4
+const low = (a) => String(a).toLowerCase();
+const pairKey = (b, s) => b * 1048576 + s;
+// असली हिसाब। रकम और क्रेडिट पूरे अंक हैं (6 दशमलव वाला USDC), इसलिए नतीजा हर जगह एक ही आता है।
+// rows: [सौदा, खरीदार का नंबर, बेचने वाले का नंबर, रकम, 0 पैसा मिला | 1 खरीदार शिकायत हारा | 2 बेचने वाला हारा], names: पते, isRoot(i)
+// confirmed: Map(जोड़ी -> खरीदार ने ख़ुद कितने सौदे माने); जो जोड़ी न हो, उसके सारे माने हुए। bad: Map(बेचने वाला -> जज से हारी); जो न हो, उसकी सारी हारी हुई।
+function creditFold(rows, names, isRoot, confirmed = null, bad = null) {
+  const acc = names.map((address, i) => ({ address, root: isRoot(i), credit: 0, given: 0, fromRoots: 0, trustedBuyers: 0, good: 0, noTrust: 0, lostAsSeller: 0, lostAsBuyer: 0 }));
+  if (rows.some((r, i) => i && rows[i - 1][0] > r[0])) rows = [...rows].sort((x, y) => x[0] - y[0]);
+  const skip = new Set(), pair = new Map(), trusts = new Set();
+  // समय निकलने पर पैसा ख़ुद लिया गया हो (claimAfterReview), तो खरीदार ने माना नहीं: नहीं गिनना। कॉन्ट्रैक्ट सिर्फ़ गिनती बताता है,
+  // इसलिए शक हो तो बड़ी रकम वाले छोड़ो। वैसे ही, जज ने समय पर फ़ैसला न दिया हो तो बेचने वाला हारा नहीं; शक हो तो बाद वाली हारी मानो।
+  const drop = (map, kind, key, order) => {
+    if (!map || !map.size) return;
+    const by = new Map();
+    for (const r of rows) if (r[4] === kind) { const k = key(r); if (map.has(k)) { if (!by.has(k)) by.set(k, []); by.get(k).push(r); } }
+    for (const [k, v] of by) if (v.length > map.get(k)) v.sort(order).slice(0, v.length - map.get(k)).forEach((r) => skip.add(r));
+  };
+  drop(confirmed, 0, (r) => pairKey(r[1], r[2]), (x, y) => y[3] - x[3] || x[0] - y[0]);
+  drop(bad, 2, (r) => r[2], (x, y) => x[0] - y[0]);
+  for (const r of rows) {
+    if (skip.has(r) || r[1] === r[2]) continue;
+    const b = acc[r[1]], s = acc[r[2]];
+    if (r[4] === 1) { b.lostAsBuyer++; b.credit = Math.floor(b.credit / 2); continue; }
+    if (r[4] === 2) { s.lostAsSeller++; s.credit = Math.floor(s.credit / 2); continue; }
+    const k = pairKey(r[1], r[2]), n = (pair.get(k) || 0) + 1;
+    pair.set(k, n);
+    s.good++;
+    let pts = Math.floor(r[3] / n);
+    if (!b.root) { pts = Math.max(0, Math.min(pts, Math.floor(b.credit / GIVE_DIV) - b.given)); b.given += pts; } // आगे देने को जितना बचा है, उतना ही
+    if (!pts) { s.noTrust++; continue; }
+    s.credit += pts;
+    if (b.root) s.fromRoots += pts;
+    if (!trusts.has(k)) { trusts.add(k); s.trustedBuyers++; }
+  }
+  return acc;
+}
+
+// ---- चेन से पढ़ना। read(calldata[]) कॉन्ट्रैक्ट से उतने ही जवाब (hex) लौटाए, गड़बड़ हो तो throw करे। ----
+const CREDIT_MAX = 2500, CREDIT_CHUNK = 80, BOOK_KEY = 'credit:book';
+const CREDIT_SEL = { deals: '0x03988f84', pairDeals: '0x201aa6b5', agents: '0xfd66091e' };
+async function creditRead(read, list) {
+  const out = [];
+  for (let k = 0; k < list.length; k += CREDIT_CHUNK) out.push(...await read(list.slice(k, k + CREDIT_CHUNK)));
+  return out;
+}
+const pad64 = (x) => x.padStart(64, '0');
+// निपटे सौदों की किताब: { n: यहाँ तक देखे, o: इनमें से अभी खुले, a: पते, d: rows }
+// निपटा सौदा कभी नहीं बदलता, इसलिए दोबारा पढ़ना नहीं पड़ता। prev = इसी वर्कर की पिछली किताब, kv = सबकी साझी किताब।
+// have = जो सौदे वर्कर पहले ही पढ़ चुका। save = KV में लिखने की इजाज़त (25 नए निपटे सौदों पर एक बार)।
+async function creditBook(read, count, { have = [], prev = null, kv = null, save = false, escrow = '' } = {}) {
+  const good = (x) => x && x.v === 1 && x.escrow === low(escrow) && Array.isArray(x.d) && Array.isArray(x.a) && Array.isArray(x.o) && Number.isInteger(x.n);
+  let old = good(prev) ? prev : null, saved = old ? old.saved || 0 : 0;
+  if (!old && kv) { try { old = JSON.parse((await kv.get(BOOK_KEY)) || 'null'); } catch { old = null; } if (good(old)) saved = old.d.length; else old = null; }
+  if (!old) { const from = Math.max(0, count - CREDIT_MAX); old = { v: 1, escrow: low(escrow), from, n: from, o: [], a: [], d: [] }; }
+  const b = { ...old, a: [...old.a], d: [...old.d], o: [] }; // नक़ल: बीच में गड़बड़ हो, तो पिछली किताब जस की तस रहे
+  const known = new Map(have.map((d) => [d.id, d])), at = new Map(b.a.map((x, i) => [x, i]));
+  const want = [...old.o, ...Array.from({ length: Math.max(0, count - old.n) }, (_, i) => old.n + i)], miss = want.filter((id) => !known.has(id));
+  const res = await creditRead(read, miss.map((id) => CREDIT_SEL.deals + pad64(id.toString(16))));
+  miss.forEach((id, i) => {
+    const h = String(res[i]).replace(/^0x/, '');
+    if (h.length < 768) throw new Error('deal #' + id + ': short answer');
+    known.set(id, { buyer: '0x' + h.slice(24, 64), seller: '0x' + h.slice(88, 128), amount: parseInt(h.slice(180, 192), 16), resolveBy: parseInt(h.slice(564, 576), 16), status: parseInt(h.slice(766, 768), 16) });
+  });
+  const idx = (x) => { x = low(x); if (!at.has(x)) { at.set(x, b.a.length); b.a.push(x); } return at.get(x); };
+  for (const id of want) {
+    const d = known.get(id);
+    if (d.status < 4) b.o.push(id);
+    else if (d.status === 4 || d.resolveBy) b.d.push([id, idx(d.buyer), idx(d.seller), Number(d.amount), d.status === 5 ? 2 : d.resolveBy ? 1 : 0]); // बिना शिकायत लौटा सौदा हिसाब में नहीं
+  }
+  b.n = Math.max(count, old.n);
+  b.saved = saved;
+  if (save && kv && b.d.length - saved >= 25) { const { saved: _, ...plain } = b; await kv.put(BOOK_KEY, JSON.stringify(plain)); b.saved = b.d.length; }
+  return b;
+}
+// किताब से सबका AI Credit: Map(पता -> रिकॉर्ड)। जिन खरीदारों ने कुछ दिया, उनके लिए कॉन्ट्रैक्ट से पूछता है कि कितने सौदे उन्होंने ख़ुद माने।
+async function creditScores(read, book, roots) {
+  const root = new Set(roots.map(low)), isRoot = (i) => root.has(book.a[i]), first = creditFold(book.d, book.a, isRoot), pairs = new Set(), lost = new Set();
+  for (const r of book.d) {
+    if (r[4] === 0 && (first[r[1]].root || first[r[1]].given > 0)) pairs.add(pairKey(r[1], r[2]));
+    if (r[4] === 2 && first[r[2]].trustedBuyers) lost.add(r[2]);
+  }
+  let acc = first;
+  if (pairs.size || lost.size) {
+    const P = [...pairs], L = [...lost], arg = (i) => pad64(book.a[i].slice(2)), num = (h, i) => parseInt(String(h).replace(/^0x/, '').slice(i * 64 + 52, i * 64 + 64) || '0', 16);
+    const res = await creditRead(read, [...P.map((k) => CREDIT_SEL.pairDeals + arg(Math.floor(k / 1048576)) + arg(k % 1048576)), ...L.map((i) => CREDIT_SEL.agents + arg(i))]);
+    acc = creditFold(book.d, book.a, isRoot, new Map(P.map((k, i) => [k, num(res[i], 0)])), new Map(L.map((x, i) => [x, num(res[P.length + i], 5)])));
+  }
+  return new Map(acc.map((x) => [x.address, x]));
+}
+// ==== AI CREDIT 2 : ख़त्म ====
+
 // ---------------- (ग, घ, ङ) सारे अपडेट ----------------
-// st.feed = { next, open: {id: हालत}, jury: [बताई जा चुकी राय], agents: [रजिस्टर्ड], reg, low, day, base: {पता: कल का Credit},
+// st.feed = { next, open: {id: हालत}, jury: [बताई जा चुकी राय], agents: [रजिस्टर्ड], reg, low, day, score: {पता: कल का AI Credit},
 //             job: {id, at} (मैनेजर का आख़िरी काम), idle, rule: {owner, arbiter, paused} }
 async function tasksGet(cfg, key) {
   if (!cfg.tasks) return null;
@@ -605,7 +703,7 @@ async function readLive(cfg, list) {
   ]);
   const who2 = new Map(people.map((a, i) => {
     const h = r[4 + OWN.length * 2 + i];
-    return [a, { a, registered: wordAt(h, 0) !== 0n, bond: wordAt(h, 1), credit: wordAt(h, 2), good: Number(wordAt(h, 4)), bad: Number(wordAt(h, 5)) }];
+    return [a, { a, registered: wordAt(h, 0) !== 0n, bond: wordAt(h, 1), good: Number(wordAt(h, 4)), bad: Number(wordAt(h, 5)) }];
   }));
   return {
     bondMin: wordAt(r[0], 0), rule: { owner: addrAt(r[1], 0), arbiter: addrAt(r[2], 0), paused: wordAt(r[3], 0) !== 0n }, people: who2,
@@ -663,13 +761,19 @@ async function msgDay(cfg, st, chain, live, index, now) {
     const res = await multiCall(cfg, ids.map((i) => ({ what: 'सौदा #' + i, to: cfg.escrow, data: SEL.deals + encUint(i) })));
     ids.forEach((i, j) => all.push(decodeDeal(i, res[j])));
   }
-  const today = all.filter((d) => d.createdAt > now - 86400), base = st.feed.base || {};
+  const today = all.filter((d) => d.createdAt > now - 86400), base = st.feed.score || null; // null = पहला हिसाब, तुलना के लिए कल का अंक नहीं
+  // AI Credit: भरोसे वाले सौदों से। न निकल पाए, तो बाकी हिसाब फिर भी जाए।
+  let scores = null;
+  try {
+    const read = (list) => multiCall(cfg, list.map((data) => ({ what: 'AI Credit का हिसाब', to: cfg.escrow, data })));
+    scores = await creditScores(read, await creditBook(read, chain.count, { have: all, kv: cfg.tasks, escrow: cfg.escrow }), cfg.roots);
+  } catch { scores = null; }
   const sum = (list) => {
     const n = (...x) => list.filter((d) => x.includes(d.status)).length;
     return [['पूरे', n(4)], ['चल रहे', n(1, 2)], ['शिकायत में', n(3)], ['पैसा लौटा', n(5)]].filter((x) => x[1]).map((x) => x.join(' ')).join(', ') || 'कोई नहीं';
   };
   const jury = index.filter((x) => x.at > now - 86400).length;
-  const score = live ? [...live.people.values()].filter((p) => p.registered && (p.good || p.bad || p.credit > 0n)).sort((a, b) => (b.credit > a.credit ? 1 : b.credit < a.credit ? -1 : 0)) : [];
+  const score = live && scores ? [...live.people.values()].filter((p) => p.registered).map((p) => ({ ...p, now: (scores.get(p.a) || { credit: 0 }).credit })).filter((p) => p.now || p.good || p.bad).sort((a, b) => b.now - a.now || b.good - a.good) : [];
   return {
     title: '🌙 AIC का हिसाब, ' + fmtTime(now).split(',')[0],
     text: [
@@ -679,11 +783,12 @@ async function msgDay(cfg, st, chain, live, index, now) {
       ...(cfg.tasks ? ['जूरी ने देखे: ' + (jury || 'कोई नहीं')] : []),
       'अब तक कुल सौदे: ' + chain.count,
       ...(score.length ? ['', 'AI Credit', ...score.slice(0, 10).map((p) => {
-        const up = base[p.a] != null ? p.credit - BigInt(base[p.a]) : 0n;
-        return nameOf(p.a) + ': ' + fixed(p.credit, 6) + (up > 0n ? ' (आज +' + fixed(up, 6) + ')' : '') + ', अच्छे काम ' + p.good + (p.bad ? ', हारी शिकायत ' + p.bad : '');
-      }), ...(score.length > 10 ? ['और ' + (score.length - 10) + ' एजेंट'] : [])] : []),
+        const up = base ? p.now - (base[p.a] || 0) : 0;
+        return nameOf(p.a) + ': ' + fixed(p.now, 6) + (up ? ' (आज ' + (up > 0 ? '+' : '−') + fixed(Math.abs(up), 6) + ')' : '') + ', अच्छे काम ' + p.good + (p.bad ? ', हारी शिकायत ' + p.bad : '');
+      }), ...(score.length > 10 ? ['और ' + (score.length - 10) + ' एजेंट'] : [])] : live && !scores ? ['', 'AI Credit: अभी नहीं निकल पाया'] : []),
       ...(live ? ['', 'खातों में', ...moneyLines(live)] : []),
     ].join('\n'),
+    score: scores ? Object.fromEntries([...scores.values()].filter((x) => x.credit).map((x) => [x.address, x.credit])) : null,
   };
 }
 // इस बारी में क्या-क्या बताना है। lines = एक ही बिना आवाज़ वाले संदेश की पंक्तियाँ; loud = अलग-अलग संदेश, आवाज़ के साथ।
@@ -697,13 +802,12 @@ async function buildFeed(cfg, st, chain, jobs, now) {
   try { live = await readLive(cfg, [...((f && f.agents) || []), ...(listed || []), ...all.slice(-40).flatMap((d) => [d.seller, d.buyer])]); }
   catch { live = null; } // यह न पढ़ पाए, तो सौदों के अपडेट फिर भी जाएँ
   const registered = live ? [...live.people.values()].filter((p) => p.registered).map((p) => p.a) : null;
-  const credits = () => Object.fromEntries([...live.people.values()].filter((p) => p.registered).map((p) => [p.a, p.credit.toString()]));
   const told = (x) => x.id + '@' + x.at;
   if (!f) { // पहली जाँच: पुरानी बातें नहीं दोहरानी, सिर्फ़ बताना कि अब से क्या-क्या आएगा
     const mine = all.filter(isMgr).pop();
     const fresh = {
       next: chain.end, open: Object.fromEntries(all.filter((d) => d.status >= 1 && d.status <= 3).map((d) => [d.id, phase(d, now)])),
-      jury: cfg.tasks ? index.map(told) : null, agents: registered, reg: !!listed, low: {}, day: dayDone(now), base: live ? credits() : {},
+      jury: cfg.tasks ? index.map(told) : null, agents: registered, reg: !!listed, low: {}, day: dayDone(now), score: null,
       job: mine ? { id: mine.id, at: mine.createdAt } : { id: -1, at: now }, idle: null, rule: live ? live.rule : null,
     };
     loud.push({ id: 'शुरुआत', kind: 'hello', ...msgHello(live), apply: () => { st.feed = fresh; } });
@@ -770,7 +874,8 @@ async function buildFeed(cfg, st, chain, jobs, now) {
   // रात का हिसाब (खातों का पैसा न पढ़ पाए, तो घंटे भर तक अगली जाँच का इंतज़ार)
   if (f.day !== dayDone(now) && (live || istHour(now) !== DAY_HOUR)) {
     try {
-      loud.push({ id: dayDone(now), kind: 'day', ...(await msgDay(cfg, st, chain, live, index, now)), apply: () => { f.day = dayDone(now); if (live) f.base = credits(); } });
+      const { score, ...msg } = await msgDay(cfg, st, chain, live, index, now);
+      loud.push({ id: dayDone(now), kind: 'day', ...msg, apply: () => { f.day = dayDone(now); if (score) f.score = score; delete f.base; } });
     } catch { /* सौदे न पढ़ पाए: अगली बारी में */ }
   }
   return { lines, loud };

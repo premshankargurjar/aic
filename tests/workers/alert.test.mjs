@@ -126,7 +126,7 @@ const env2 = { ...env, SELLER: OTHER.toUpperCase().replace('0X', '0x'), STATE: {
 deals = [mk(OTHER, BUYER, 1), mk(SHOP, BUYER, 1)];
 m = await cron(env2); ok(m.length === 1 && /#0/.test(m[0]) && !m[0].includes('prem-s-gurjar'), 'SELLER picks the shop; no foreign link');
 html = await page('/', { ...env2, SELLER: '0x123' }); ok(html.includes('SELLER में कोई पता ठीक नहीं') && html.includes('Account 1'), 'bad SELLER is reported, default used');
-const js = JSON.parse(await page('/api/status', env2)); ok(js.worker === 'aic-alert-0.3' && js.sales.length === 1 && js.sales[0].status === 'Funded', 'api/status lists sales');
+const js = JSON.parse(await page('/api/status', env2)); ok(js.worker === 'aic-alert-0.3.1' && js.sales.length === 1 && js.sales[0].status === 'Funded', 'api/status lists sales');
 ok(![await page(), await page('/api/status')].some((x) => x.includes(TOKEN)), 'token never shown');
 console.log('pass', pass, 'fail', fail);
 if (fail) process.exitCode = 1;

@@ -1,5 +1,5 @@
 // =====================================================================
-//  ai-credit.mjs · AI Credit 2, a score that fake accounts cannot raise   (22 Dec 2026, MIT)
+//  ai-credit.mjs · AI Credit 2, a score that fake accounts cannot raise   (21 Dec 2026, MIT)
 //  AIC (AI Credit), Prem Shankar Gurjar का प्रयोग। शुद्ध हिसाब: न नेटवर्क, न चाबी, न पैसा।
 //
 //  कमज़ोरी (v1.4 का फ़ॉर्मूला): हर नया खाता भी 10% वज़न देता है, इसलिए नकली खरीदार बनाकर क्रेडिट बढ़ जाता है।
@@ -22,52 +22,107 @@
 //  to trust our root can pass its own (for example its own address).
 //  It does NOT prove that two accounts belong to two people, and it says nothing about work that no trusted buyer bought.
 // =====================================================================
-export const GIVE_DIV = 4n; // आगे देने की हद: अपने क्रेडिट का 1/4
+// ==== AI CREDIT 2 : शुरू (यह हिस्सा हर वर्कर में हूबहू यही है; असली फ़ाइल credit/ai-credit.mjs, बदलें तो credit/embed.mjs चलाएँ) ====
+const GIVE_DIV = 4; // आगे देने की हद: अपने क्रेडिट का 1/4
 const low = (a) => String(a).toLowerCase();
-
-// deals: [{ id, buyer, seller, amount (BigInt, 6 दशमलव), status (4 = पैसा बेचने वाले को, 5 = खरीदार को), disputed }]
-// opts.roots: भरोसे वाले खरीदार
-// opts.confirmed: Map('buyer>seller' -> खरीदार ने ख़ुद कितने सौदे माने) = कॉन्ट्रैक्ट का pairDeals। न दें, तो सारे माने हुए समझो।
-// opts.bad: Map(seller -> जज से हारी शिकायतें) = कॉन्ट्रैक्ट का agents().bad। न दें, तो हर लौटी शिकायत हारी हुई समझो।
-export function aiCredit(deals, { roots = [], confirmed = null, bad = null } = {}) {
-  const root = new Set(roots.map(low)), acc = new Map(), pair = new Map();
-  const get = (a) => {
-    a = low(a);
-    if (!acc.has(a)) acc.set(a, { address: a, root: root.has(a), credit: 0n, given: 0n, fromRoots: 0n, trustedBuyers: new Set(), good: 0, noTrust: 0, lostAsSeller: 0, lostAsBuyer: 0 });
-    return acc.get(a);
+const pairKey = (b, s) => b * 1048576 + s;
+// असली हिसाब। रकम और क्रेडिट पूरे अंक हैं (6 दशमलव वाला USDC), इसलिए नतीजा हर जगह एक ही आता है।
+// rows: [सौदा, खरीदार का नंबर, बेचने वाले का नंबर, रकम, 0 पैसा मिला | 1 खरीदार शिकायत हारा | 2 बेचने वाला हारा], names: पते, isRoot(i)
+// confirmed: Map(जोड़ी -> खरीदार ने ख़ुद कितने सौदे माने); जो जोड़ी न हो, उसके सारे माने हुए। bad: Map(बेचने वाला -> जज से हारी); जो न हो, उसकी सारी हारी हुई।
+function creditFold(rows, names, isRoot, confirmed = null, bad = null) {
+  const acc = names.map((address, i) => ({ address, root: isRoot(i), credit: 0, given: 0, fromRoots: 0, trustedBuyers: 0, good: 0, noTrust: 0, lostAsSeller: 0, lostAsBuyer: 0 }));
+  if (rows.some((r, i) => i && rows[i - 1][0] > r[0])) rows = [...rows].sort((x, y) => x[0] - y[0]);
+  const skip = new Set(), pair = new Map(), trusts = new Set();
+  // समय निकलने पर पैसा ख़ुद लिया गया हो (claimAfterReview), तो खरीदार ने माना नहीं: नहीं गिनना। कॉन्ट्रैक्ट सिर्फ़ गिनती बताता है,
+  // इसलिए शक हो तो बड़ी रकम वाले छोड़ो। वैसे ही, जज ने समय पर फ़ैसला न दिया हो तो बेचने वाला हारा नहीं; शक हो तो बाद वाली हारी मानो।
+  const drop = (map, kind, key, order) => {
+    if (!map || !map.size) return;
+    const by = new Map();
+    for (const r of rows) if (r[4] === kind) { const k = key(r); if (map.has(k)) { if (!by.has(k)) by.set(k, []); by.get(k).push(r); } }
+    for (const [k, v] of by) if (v.length > map.get(k)) v.sort(order).slice(0, v.length - map.get(k)).forEach((r) => skip.add(r));
   };
-  const list = [...deals].sort((x, y) => x.id - y.id), skip = new Set();
-  // पैसा समय निकलने पर ख़ुद लिया गया हो (claimAfterReview), तो खरीदार ने माना नहीं: ऐसे सौदे नहीं गिनने।
-  // कॉन्ट्रैक्ट सिर्फ़ गिनती बताता है, इसलिए शक हो तो बड़ी रकम वाले छोड़ो (क्रेडिट कम ही रहे, ज़्यादा नहीं)।
-  if (confirmed) {
-    const by = new Map();
-    for (const d of list) if (d.status === 4 && !d.disputed) { const k = low(d.buyer) + '>' + low(d.seller); if (!by.has(k)) by.set(k, []); by.get(k).push(d); }
-    for (const [k, v] of by) v.sort((x, y) => (y.amount > x.amount ? 1 : y.amount < x.amount ? -1 : x.id - y.id)).slice(0, Math.max(0, v.length - (confirmed.get(k) || 0))).forEach((d) => skip.add(d.id));
-  }
-  // शिकायत के बाद पैसा लौटा, पर जज ने फ़ैसला नहीं दिया (समय निकला): बेचने वाला हारा नहीं। गिनती कम हो, तो बाद वाली हारी मानो।
-  if (bad) {
-    const by = new Map();
-    for (const d of list) if (d.status === 5 && d.disputed) { const k = low(d.seller); if (!by.has(k)) by.set(k, []); by.get(k).push(d); }
-    for (const [k, v] of by) v.slice(0, Math.max(0, v.length - (bad.get(k) || 0))).forEach((d) => skip.add(d.id));
-  }
-  for (const d of list) {
-    if (skip.has(d.id) || low(d.buyer) === low(d.seller)) continue;
-    if (d.status === 4 && !d.disputed) {
-      const b = get(d.buyer), s = get(d.seller), k = b.address + '>' + s.address, n = (pair.get(k) || 0) + 1;
-      pair.set(k, n);
-      s.good++;
-      const full = BigInt(d.amount) / BigInt(n);
-      let pts = full;
-      if (!b.root) {
-        const room = b.credit / GIVE_DIV - b.given; // आगे देने को कितना बचा है
-        pts = room <= 0n ? 0n : full < room ? full : room;
-        b.given += pts;
-      }
-      if (pts > 0n) { s.credit += pts; s.trustedBuyers.add(b.address); if (b.root) s.fromRoots += pts; } else s.noTrust++;
-    } else if (d.status === 4 && d.disputed) { const b = get(d.buyer); b.lostAsBuyer++; b.credit /= 2n; } // खरीदार हारा
-    else if (d.status === 5 && d.disputed) { const s = get(d.seller); s.lostAsSeller++; s.credit /= 2n; }    // बेचने वाला हारा
+  drop(confirmed, 0, (r) => pairKey(r[1], r[2]), (x, y) => y[3] - x[3] || x[0] - y[0]);
+  drop(bad, 2, (r) => r[2], (x, y) => x[0] - y[0]);
+  for (const r of rows) {
+    if (skip.has(r) || r[1] === r[2]) continue;
+    const b = acc[r[1]], s = acc[r[2]];
+    if (r[4] === 1) { b.lostAsBuyer++; b.credit = Math.floor(b.credit / 2); continue; }
+    if (r[4] === 2) { s.lostAsSeller++; s.credit = Math.floor(s.credit / 2); continue; }
+    const k = pairKey(r[1], r[2]), n = (pair.get(k) || 0) + 1;
+    pair.set(k, n);
+    s.good++;
+    let pts = Math.floor(r[3] / n);
+    if (!b.root) { pts = Math.max(0, Math.min(pts, Math.floor(b.credit / GIVE_DIV) - b.given)); b.given += pts; } // आगे देने को जितना बचा है, उतना ही
+    if (!pts) { s.noTrust++; continue; }
+    s.credit += pts;
+    if (b.root) s.fromRoots += pts;
+    if (!trusts.has(k)) { trusts.add(k); s.trustedBuyers++; }
   }
   return acc;
+}
+
+// ---- चेन से पढ़ना। read(calldata[]) कॉन्ट्रैक्ट से उतने ही जवाब (hex) लौटाए, गड़बड़ हो तो throw करे। ----
+const CREDIT_MAX = 2500, CREDIT_CHUNK = 80, BOOK_KEY = 'credit:book';
+const CREDIT_SEL = { deals: '0x03988f84', pairDeals: '0x201aa6b5', agents: '0xfd66091e' };
+async function creditRead(read, list) {
+  const out = [];
+  for (let k = 0; k < list.length; k += CREDIT_CHUNK) out.push(...await read(list.slice(k, k + CREDIT_CHUNK)));
+  return out;
+}
+const pad64 = (x) => x.padStart(64, '0');
+// निपटे सौदों की किताब: { n: यहाँ तक देखे, o: इनमें से अभी खुले, a: पते, d: rows }
+// निपटा सौदा कभी नहीं बदलता, इसलिए दोबारा पढ़ना नहीं पड़ता। prev = इसी वर्कर की पिछली किताब, kv = सबकी साझी किताब।
+// have = जो सौदे वर्कर पहले ही पढ़ चुका। save = KV में लिखने की इजाज़त (25 नए निपटे सौदों पर एक बार)।
+async function creditBook(read, count, { have = [], prev = null, kv = null, save = false, escrow = '' } = {}) {
+  const good = (x) => x && x.v === 1 && x.escrow === low(escrow) && Array.isArray(x.d) && Array.isArray(x.a) && Array.isArray(x.o) && Number.isInteger(x.n);
+  let old = good(prev) ? prev : null, saved = old ? old.saved || 0 : 0;
+  if (!old && kv) { try { old = JSON.parse((await kv.get(BOOK_KEY)) || 'null'); } catch { old = null; } if (good(old)) saved = old.d.length; else old = null; }
+  if (!old) { const from = Math.max(0, count - CREDIT_MAX); old = { v: 1, escrow: low(escrow), from, n: from, o: [], a: [], d: [] }; }
+  const b = { ...old, a: [...old.a], d: [...old.d], o: [] }; // नक़ल: बीच में गड़बड़ हो, तो पिछली किताब जस की तस रहे
+  const known = new Map(have.map((d) => [d.id, d])), at = new Map(b.a.map((x, i) => [x, i]));
+  const want = [...old.o, ...Array.from({ length: Math.max(0, count - old.n) }, (_, i) => old.n + i)], miss = want.filter((id) => !known.has(id));
+  const res = await creditRead(read, miss.map((id) => CREDIT_SEL.deals + pad64(id.toString(16))));
+  miss.forEach((id, i) => {
+    const h = String(res[i]).replace(/^0x/, '');
+    if (h.length < 768) throw new Error('deal #' + id + ': short answer');
+    known.set(id, { buyer: '0x' + h.slice(24, 64), seller: '0x' + h.slice(88, 128), amount: parseInt(h.slice(180, 192), 16), resolveBy: parseInt(h.slice(564, 576), 16), status: parseInt(h.slice(766, 768), 16) });
+  });
+  const idx = (x) => { x = low(x); if (!at.has(x)) { at.set(x, b.a.length); b.a.push(x); } return at.get(x); };
+  for (const id of want) {
+    const d = known.get(id);
+    if (d.status < 4) b.o.push(id);
+    else if (d.status === 4 || d.resolveBy) b.d.push([id, idx(d.buyer), idx(d.seller), Number(d.amount), d.status === 5 ? 2 : d.resolveBy ? 1 : 0]); // बिना शिकायत लौटा सौदा हिसाब में नहीं
+  }
+  b.n = Math.max(count, old.n);
+  b.saved = saved;
+  if (save && kv && b.d.length - saved >= 25) { const { saved: _, ...plain } = b; await kv.put(BOOK_KEY, JSON.stringify(plain)); b.saved = b.d.length; }
+  return b;
+}
+// किताब से सबका AI Credit: Map(पता -> रिकॉर्ड)। जिन खरीदारों ने कुछ दिया, उनके लिए कॉन्ट्रैक्ट से पूछता है कि कितने सौदे उन्होंने ख़ुद माने।
+async function creditScores(read, book, roots) {
+  const root = new Set(roots.map(low)), isRoot = (i) => root.has(book.a[i]), first = creditFold(book.d, book.a, isRoot), pairs = new Set(), lost = new Set();
+  for (const r of book.d) {
+    if (r[4] === 0 && (first[r[1]].root || first[r[1]].given > 0)) pairs.add(pairKey(r[1], r[2]));
+    if (r[4] === 2 && first[r[2]].trustedBuyers) lost.add(r[2]);
+  }
+  let acc = first;
+  if (pairs.size || lost.size) {
+    const P = [...pairs], L = [...lost], arg = (i) => pad64(book.a[i].slice(2)), num = (h, i) => parseInt(String(h).replace(/^0x/, '').slice(i * 64 + 52, i * 64 + 64) || '0', 16);
+    const res = await creditRead(read, [...P.map((k) => CREDIT_SEL.pairDeals + arg(Math.floor(k / 1048576)) + arg(k % 1048576)), ...L.map((i) => CREDIT_SEL.agents + arg(i))]);
+    acc = creditFold(book.d, book.a, isRoot, new Map(P.map((k, i) => [k, num(res[i], 0)])), new Map(L.map((x, i) => [x, num(res[P.length + i], 5)])));
+  }
+  return new Map(acc.map((x) => [x.address, x]));
+}
+// ==== AI CREDIT 2 : ख़त्म ====
+export { GIVE_DIV, CREDIT_MAX, BOOK_KEY, CREDIT_SEL, creditFold, creditBook, creditScores };
+
+// सीधे सौदों की सूची से (टेस्ट और हमलों के लिए)। deals: [{ id, buyer, seller, amount, status (4 = पैसा बेचने वाले को, 5 = खरीदार को), disputed }]
+export function aiCredit(deals, { roots = [], confirmed = null, bad = null } = {}) {
+  const names = [], at = new Map(), idx = (x) => { x = low(x); if (!at.has(x)) { at.set(x, names.length); names.push(x); } return at.get(x); };
+  const rows = deals.filter((d) => d.status === 4 || (d.status === 5 && d.disputed)).map((d) => [d.id, idx(d.buyer), idx(d.seller), Number(d.amount), d.status === 5 ? 2 : d.disputed ? 1 : 0]);
+  const root = new Set(roots.map(low));
+  const acc = creditFold(rows, names, (i) => root.has(names[i]), confirmed && new Map([...confirmed].map(([k, v]) => [pairKey(...k.split('>').map(idx)), v])), bad && new Map([...bad].map(([k, v]) => [idx(k), v])));
+  return new Map(acc.map((x) => [x.address, x]));
 }
 
 // तुलना के लिए: कॉन्ट्रैक्ट v1.4 का अपना हिसाब (_release और buyerWeight), वही पूरे अंकों वाला गणित

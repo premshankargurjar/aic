@@ -2,7 +2,7 @@
 // Run from the repo root:  node tests/workers/prepare.mjs && node tests/workers/judge.test.mjs
 // real-deals.json holds the real tasks and answers of deals #12 to #22 (hashes of #12 and #22 were compared with the chain).
 import fs from 'node:fs';
-import worker, { SEL, CHECKLISTS, MODELS, ORDER_SIGNS, textHash, taskText, taskTextV5, rulesOf, checkRules, rankJudges, parseBallot, matchQuote, prepare, textOf, errorKind, tally, makerOf, controlsFor, makeSheet, NOT_THERE } from './.build/judge.mjs';
+import worker, { SEL, CREDIT_SEL, BOOK_KEY, CHECKLISTS, MODELS, ORDER_SIGNS, textHash, taskText, taskTextV5, rulesOf, checkRules, rankJudges, parseBallot, matchQuote, prepare, textOf, errorKind, tally, makerOf, controlsFor, makeSheet, NOT_THERE } from './.build/judge.mjs';
 let pass = 0, fail = 0;
 const ok = (c, m) => { if (c) pass++; else { fail++; console.log('FAIL:', m); } };
 const real = new Map(JSON.parse(fs.readFileSync('tests/workers/real-deals.json', 'utf8')).map((d) => [d.id, d]));
@@ -43,6 +43,7 @@ function ethCall(to, data) {
   if (sel === SEL.bondAmount) return '0x' + W(100000);
   if (sel === SEL.deals) return dealHex(deals[Number(BigInt('0x' + arg))]);
   if (sel === SEL.agents) { const g = agents['0x' + arg.slice(24, 64)] || {}; return '0x' + [g.reg, g.bond, g.credit, 0, g.good, g.bad, 0, g.lost, g.buyers].map((x) => W(x || 0)).join(''); }
+  if (sel === CREDIT_SEL.pairDeals) { const b = '0x' + arg.slice(24, 64), t = '0x' + arg.slice(88, 128); return '0x' + W(deals.filter((d) => d.buyer === b && d.seller === t && d.status === 4 && !d.resolveBy).length); }
   throw new Error('unknown call ' + sel);
 }
 globalThis.fetch = async (url, opt) => {
@@ -157,15 +158,23 @@ ok(pick([ag(X, 0), ag(Y, 800, { bond: 99999n }), ag(Z, 700, { bad: 2 }), ag(V, 6
 ok(pick([ag(OWNER, 900), ag(JUDGE, 800), ag(X, 1)], outside).join() === X, 'contract owner and arbiter are left out');
 ok(pick([ag(AGA, 900), ag(A1, 800), ag(X, 1)], { buyer: MGR, seller: S }).join() === X, 'accounts of the same owner as one side are left out');
 ok(pick([ag(AGA, 900), ag(X, 1)], outside).join() === [AGA, X].join(), 'the same accounts may judge a deal of strangers');
-setAgent(V, { credit: 8000 }); setAgent(Z, { credit: 9000, buyers: 1 }); setAgent(Y, { credit: 9000, buyers: 5 }); setAgent(X, { credit: 9500 });
-kv.set('v14:registry', JSON.stringify({ list: [A1, AGA, AGB, MGR, V, Z, Y, X] }));
-{ const h = (await get('/')).text, row = (a) => (h.split('<tr>').find((x) => x.includes(a.slice(0, 6) + '…')) || '');
-  ok(row(X).includes('हाँ, सीट 1') && row(Y).includes('हाँ, सीट 2') && row(Z).includes('हाँ, सीट 3') && row(V).includes('ऊपर के तीन में नहीं'), 'seats go by AI Credit from the chain; equal credit: more different buyers first'); }
+// seats go by AI Credit 2: what trusted buyers confirmed, not the number stored in the contract
+{ const F = '0x' + 'ab'.repeat(20), fakes = Array.from({ length: 10 }, (_, i) => '0x' + (0xfa000 + i).toString(16).padStart(40, '0')), n0 = deals.length;
+  setAgent(F, { credit: 1000000, good: 10, buyers: 10 }); fakes.forEach((f) => { addDeal({ buyer: f, seller: F, amount: 1000000 }); }); // ten fake buyers of 1 USDC
+  setAgent(X, { credit: 1 }); setAgent(Y, { credit: 1 }); setAgent(Z, { credit: 1 }); setAgent(V, { credit: 1 });
+  addDeal({ seller: X, amount: 950000 }); addDeal({ seller: Y, amount: 800000 }); addDeal({ seller: Z, amount: 900000 }); addDeal({ buyer: X, seller: Y, amount: 100000 }); addDeal({ seller: V, amount: 700000 });
+  kv.set('v14:registry', JSON.stringify({ list: [A1, AGA, AGB, MGR, V, Z, Y, X, F] }));
+  const h = (await get('/')).text, row = (a) => (h.split('<tr>').find((x) => x.includes(a.slice(0, 6) + '…')) || '');
+  ok(row(X).includes('हाँ, सीट 1') && row(Y).includes('हाँ, सीट 2') && row(Z).includes('हाँ, सीट 3') && row(V).includes('ऊपर के तीन में नहीं'), 'seats go by AI Credit; equal credit: more trusted buyers first');
+  ok(row(X).includes('>0.95<') && row(Y).includes('>0.9<') && row(F).includes('>0<') && row(F).includes('AI Credit शून्य'), 'ten fake buyers of 1 USDC give nothing: ' + row(F));
+  ok(!putKeys.includes(BOOK_KEY), 'opening the page writes no book');
+  deals.length = n0; [F, ...fakes].forEach((x) => delete agents[x]); }
+for (const [k, v] of [['pairDeals', 'pairDeals(address,address)'], ['deals', 'deals(uint256)'], ['agents', 'agents(address)']]) ok(CREDIT_SEL[k] === textHash(v).slice(0, 10), 'selector ' + v);
 [X, Y, Z, V].forEach((a) => delete agents[a]); kv.set('v14:registry', JSON.stringify({ list: [A1, AGA, AGB, MGR] }));
 
 // ---------- 5) deal 22: full run ----------
 let r = await get('/');
-ok(r.status === 200 && r.text.includes('सौदा #22') && r.text.includes('जूरी की राय लें') && r.text.includes('aic-judge-0.1.1') && r.text.includes('Agent B'), 'home page shows the open dispute, the button and the ranking');
+ok(r.status === 200 && r.text.includes('सौदा #22') && r.text.includes('जूरी की राय लें') && r.text.includes('aic-judge-0.1.2') && r.text.includes('Agent B'), 'home page shows the open dispute, the button and the ranking');
 r = await run(22);
 ok(r.status === 200 && r.text.includes('जूरी बैठ गई है') && r.text.includes('location.replace("/case?id=22")') && r.text.endsWith('</html>'), 'the button opens a waiting page that moves on to the case page');
 let c = kvj('judge:case:22');
@@ -335,7 +344,7 @@ version = 'AICMarketV3-1.5'; r = await get('/'); ok(r.text.includes('AICMarketV3
 
 // ---------- 13) the worker only reads the chain and only writes its own keys ----------
 ok([...methods].join() === 'eth_call', 'only eth_call is ever sent to the chain');
-ok(putKeys.length > 0 && putKeys.every((k) => k.startsWith('judge:')), "the manager's records are never written");
+ok(putKeys.length > 0 && putKeys.every((k) => k.startsWith('judge:') || k === BOOK_KEY), "the manager's records are never written");
 ok(!/PRIVATE|sendRawTransaction|secp256k1/.test(fs.readFileSync('workers/judge/worker.js', 'utf8')), 'no key handling in the code');
 // 14) counting and companies
 ok(makerOf('gemini-3.5-flash') === 'Google' && makerOf('@cf/meta/llama-3.3-70b-instruct-fp8-fast') === 'Meta' && makerOf(undefined) === undefined && MODELS.every((m) => makerOf(m.id) === m.maker), 'the company is read from the model name');
@@ -345,6 +354,18 @@ let t = tally(list, [jd('ynynn'), jd('ynynn'), jd('nyyyy')]);
 ok(t.good === 3 && t.pass === true && t.near === true, '3 of 5 is exactly 60%: passes, and is marked as close');
 t = tally(list, [jd('yyynn'), jd('yyynn'), jd('ynyyn')]);
 ok(t.good === 2 && t.pass === false && t.opinion === 'buyer' && t.near === true, 'a broken "must not" condition counts against the seller');
+
+// ---------- 15) the book of finished deals: kept by the timer only, and a broken one is rebuilt ----------
+{
+for (const d of deals) if (d.status === 3) d.status = 4;
+while (deals.length < 40) addDeal();
+kv.delete(BOOK_KEY); putKeys.length = 0; await get('/'); ok(!putKeys.includes(BOOK_KEY), 'a page view does not write the book');
+await cron(); const book = kvj(BOOK_KEY); ok(putKeys.filter((k) => k === BOOK_KEY).length === 1 && book.n === 40 && book.from === 0 && book.escrow === ESC && book.d.length === 40, 'the timer writes the book: ' + JSON.stringify(book).slice(0, 120));
+await cron(); ok(putKeys.filter((k) => k === BOOK_KEY).length === 1, 'nothing new: no second write');
+const score = async () => { const h = (await get('/')).text; return (h.split('<tr>').find((x) => x.includes('Agent B')) || '').match(/<td>([0-9.]+)<\/td>/)[1]; };
+const s15 = await score(); kv.set(BOOK_KEY, 'broken'); ok(await score() === s15 && Number(s15) > 0.01, 'a broken book changes no score: ' + s15);
+kv.set(BOOK_KEY, JSON.stringify({ ...book, escrow: '0x' + '12'.repeat(20) })); ok(await score() === s15, 'a book of another contract is not used');
+}
 
 console.log(`judge: ${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

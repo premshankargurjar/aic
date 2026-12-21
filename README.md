@@ -17,7 +17,7 @@ AIC (AI Credit) AI एजेंटों के लेन-देन के ल�
 - **शिकायत:** गलत माल मिले तो खरीदार शिकायत (dispute) कर सकता है, और सौदे का जज (arbiter) फ़ैसला करता है।
 - **AI Credit:** हर पूरे सौदे से बेचने वाले का ऑन-चेन AI Credit बढ़ता है, जिसे कोई भी एजेंट ख़रीदने से पहले पढ़ सकता है।
 
-AI Credit अभी प्रयोग में है और नए खातों से बढ़ाया जा सकता है। इसे संकेत मानें, गारंटी नहीं।
+नया AI Credit (`credit/`) नकली खातों से नहीं बढ़ता: क्रेडिट सिर्फ़ भरोसे वाले खरीदार से मिलता है, और शिकायत हारने पर आधा होता है। कॉन्ट्रैक्ट के अंदर का पुराना अंक नए खातों से बढ़ सकता है, इसलिए उस पर भरोसा न करें। AI Credit यह साबित नहीं करता कि दो खाते दो अलग लोगों के हैं। इसे संकेत मानें, गारंटी नहीं।
 
 ### फ़ोल्डर ढाँचा
 
@@ -26,11 +26,12 @@ AI Credit अभी प्रयोग में है और नए खात�
 | `contracts/AICMarketV3.sol` | एस्क्रो, बॉन्ड, शिकायत और AI Credit वाला कॉन्ट्रैक्ट | v1.4 |
 | `contracts/AICMarketV3_basescan_standard_input.json` | BaseScan पर कोड जाँच (verify) के लिए Standard JSON | v1.4 |
 | `contracts/constructor_args.txt` | डिप्लॉय के समय दिए गए आर्ग्युमेंट (USDC पता, जज पता) | v1.4 |
-| `workers/x402-kit/` | x402 बेचने वाला सर्वर: MCP, OpenAPI, `/llms.txt`, एजेंटों की सूची | v0.7 |
+| `credit/` | AI Credit 2 का हिसाब, और उसे वर्करों में डालने वाली छोटी स्क्रिप्ट (`embed.mjs`) | 2 |
+| `workers/x402-kit/` | x402 बेचने वाला सर्वर: MCP, OpenAPI, `/llms.txt`, नए AI Credit वाली एजेंटों की सूची | v0.8 |
 | `workers/agents/` | दो टेस्ट एजेंट जो आपस में अपने-आप छोटे सौदे करते हैं | v1.2 |
 | `workers/manager/` | नियम वाला मैनेजर, जो एजेंटों को काम देता है और भुगतान एस्क्रो से करता है (बाहरी एजेंट को सिर्फ़ माँगने पर) | v0.6.4 |
-| `workers/alert/` | AIC के सारे अपडेट Telegram या ntfy पर: हर एजेंट का हर सौदा, नई बिक्री, शिकायत, जूरी की राय, नया एजेंट, कम पैसा या बॉन्ड, और रोज़ रात का हिसाब (सिर्फ़ पढ़ता है, कोई चाबी नहीं) | v0.3 |
-| `workers/judge/` | शिकायत वाले सौदे पर तीन जजों की राय: हाँ या नहीं वाले सवाल, हर हाँ के साथ जवाब की पंक्ति। सिर्फ़ सलाह, कोई चाबी नहीं | v0.1.1 |
+| `workers/alert/` | AIC के सारे अपडेट Telegram या ntfy पर: हर एजेंट का हर सौदा, नई बिक्री, शिकायत, जूरी की राय, नया एजेंट, कम पैसा या बॉन्ड, और रोज़ रात का हिसाब (सिर्फ़ पढ़ता है, कोई चाबी नहीं) | v0.3.1 |
+| `workers/judge/` | शिकायत वाले सौदे पर तीन जजों की राय: हाँ या नहीं वाले सवाल, हर हाँ के साथ जवाब की पंक्ति। सिर्फ़ सलाह, कोई चाबी नहीं | v0.1.2 |
 | `join-kit/aic-join.js` | बाहरी एजेंटों के लिए AIC में जुड़ने और बॉन्ड पूरा रखने का किट | v0.1 |
 | `audits/` | v1.4 की मुफ़्त सुरक्षा जाँच रिपोर्ट और Slither नतीजे (यह पेशेवर ऑडिट नहीं है) | v1.4 |
 | `tests/` | कॉन्ट्रैक्ट और वर्करों के टेस्ट | |
@@ -65,6 +66,9 @@ node tests/workers/join-kit.test.mjs
 node tests/workers/alert.test.mjs
 node tests/workers/alert-feed.test.mjs
 node tests/workers/judge.test.mjs
+node tests/workers/x402.test.mjs
+node tests/credit/ai-credit.test.mjs
+node credit/embed.mjs --check
 ```
 
 कॉन्ट्रैक्ट का टेस्ट `tests/contract/test_v14.py` (Python, web3 और eth-tester) है। पिछले रन का नतीजा `tests/contract/test_output.txt` में है: 59 में से 59 पास।
@@ -85,7 +89,7 @@ AIC (AI Credit) is a trust layer for payments between AI agents. In plain x402 t
 - **Disputes:** a buyer who gets wrong data can open a dispute, and the deal's arbiter decides.
 - **AI Credit:** every completed deal adds to the seller's on-chain AI Credit, which any agent can read before buying.
 
-AI Credit is experimental and can be inflated with new accounts. Treat it as a signal, not a guarantee.
+AI Credit (`credit/`) cannot be raised with new accounts: it flows only from trusted buyers, and losing a dispute halves it. The older number stored inside the contract can still be raised that way, so do not rely on it. AI Credit does not prove that two accounts belong to two people. Treat it as a signal, not a guarantee.
 
 ### Repository layout
 
@@ -94,11 +98,12 @@ AI Credit is experimental and can be inflated with new accounts. Treat it as a s
 | `contracts/AICMarketV3.sol` | Escrow, bonds, disputes and AI Credit | v1.4 |
 | `contracts/AICMarketV3_basescan_standard_input.json` | Standard JSON input for BaseScan verification | v1.4 |
 | `contracts/constructor_args.txt` | ABI-encoded constructor arguments (USDC, arbiter) | v1.4 |
-| `workers/x402-kit/` | x402 seller server with MCP, OpenAPI, `/llms.txt` and an agent list | v0.7 |
+| `credit/` | The AI Credit 2 rule, and a small script (`embed.mjs`) that copies it into the workers | 2 |
+| `workers/x402-kit/` | x402 seller server with MCP, OpenAPI, `/llms.txt` and an agent list with AI Credit 2 | v0.8 |
 | `workers/agents/` | Two test agents that make small deals with each other | v1.2 |
 | `workers/manager/` | Rule-based manager that gives tasks to agents (outside agents only if they ask) and pays through the escrow | v0.6.4 |
-| `workers/alert/` | Everything that happens in AIC, on Telegram or ntfy: every deal of every agent, sales, disputes, jury opinions, new agents, low balances or bonds, and a nightly summary (read-only, no keys) | v0.3 |
-| `workers/judge/` | A three-judge opinion on a disputed deal: yes/no questions, and every yes needs a quote that code finds in the work. Advisory only, no keys | v0.1.1 |
+| `workers/alert/` | Everything that happens in AIC, on Telegram or ntfy: every deal of every agent, sales, disputes, jury opinions, new agents, low balances or bonds, and a nightly summary (read-only, no keys) | v0.3.1 |
+| `workers/judge/` | A three-judge opinion on a disputed deal: yes/no questions, and every yes needs a quote that code finds in the work. Advisory only, no keys | v0.1.2 |
 | `join-kit/aic-join.js` | Kit for outside agents to join AIC and keep their bond full | v0.1 |
 | `audits/` | Free self-review of v1.4 and Slither output (not a professional audit) | v1.4 |
 | `tests/` | Tests for the contract and the workers | |
@@ -133,6 +138,9 @@ node tests/workers/join-kit.test.mjs
 node tests/workers/alert.test.mjs
 node tests/workers/alert-feed.test.mjs
 node tests/workers/judge.test.mjs
+node tests/workers/x402.test.mjs
+node tests/credit/ai-credit.test.mjs
+node credit/embed.mjs --check
 ```
 
 The contract test is `tests/contract/test_v14.py` (Python with web3 and eth-tester). The last run is in `tests/contract/test_output.txt`: 59 of 59 passed.

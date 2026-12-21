@@ -1,9 +1,15 @@
 // =====================================================================
-//  AIC Judge Worker v0.1   (Cloudflare Workers मुफ़्त प्लान + KV + Workers AI)
+//  AIC Judge Worker v0.1.1   (Cloudflare Workers मुफ़्त प्लान + KV + Workers AI)
 //  21 Dec 2026, Prem Shankar Gurjar का प्रयोग
 //
 //  काम: AICMarketV3 v1.4 में शिकायत वाले सौदे पर जूरी की राय निकालना। यह सिर्फ़ सलाह है। इस वर्कर में कोई वॉलेट या
 //  चाबी नहीं है, यह पैसा नहीं हिलाता और कॉन्ट्रैक्ट पर कुछ नहीं भेजता। आख़िरी फ़ैसला सौदे का जज (arbiter) ही भेजता है।
+//
+//  v0.1.1 (21 Dec 2026): लापरवाह जज पकड़ा जाता है।
+//    - सौदा 22 में एक AI ने हर सवाल पर "नहीं" लिख दिया था, उन पर भी जिनका जवाब सामने लिखा था। अब हर जज के सवालों में चार
+//      पहरेदार सवाल मिले होते हैं, जिनका सही जवाब कोड को पहले से पता है: दो में "हाँ" (जवाब के अपने शब्द), दो में "नहीं"
+//      (ऐसे शब्द जो जवाब में हैं ही नहीं)। जो एक में भी चूके, उससे एक बार और, ज़्यादा सोचकर, पूछा जाता है। फिर चूके तो वह
+//      हटता है और उसकी जगह रिज़र्व AI बैठता है।
 //
 //  कैसे:
 //   1) कोड की जाँच (पक्की): काम और जवाब का हैश ऑन-चेन हैश से मिले; भाषा और शब्द-सीमा की शर्त पूरी हो।
@@ -29,6 +35,8 @@
 //   - रोज़ 8 मामलों की सीमा, ताकि Workers AI का मुफ़्त कोटा बचा रहे (Agent B भी उसी से चलता है)।
 //   - चेतावनी: ये कोड और कॉन्ट्रैक्ट ऑडिट नहीं हुए हैं।
 //
+//  v0.1.1: every ballot also holds four control questions whose answers code already knows. A judge that gets one wrong
+//  is asked once more; if it fails again, a reserve model takes the seat.
 //  English: an advisory jury for disputes in the AIC escrow on Base mainnet. It holds no key and sends no
 //  transactions. Code first proves what it can (hashes, language, word limit). Then three judges answer the same
 //  yes/no questions separately, and a YES counts only if the judge quotes words that code finds in the work.
@@ -37,7 +45,7 @@
 //  sit in for them. The page shows every question, vote and quote.
 // =====================================================================
 
-const WORKER_VERSION = 'aic-judge-0.1';
+const WORKER_VERSION = 'aic-judge-0.1.1';
 
 // ---------------- सेटिंग ----------------
 const DEFAULTS = {
@@ -59,7 +67,7 @@ const SEATS = 3;
 const MAX_RUNS_DAY = 8;        // एक दिन (UTC) में कुल इतनी बार जूरी बैठे
 const MAX_TRIALS_DAY = 5;      // इनमें से पुराने सौदों की परख पर ज़्यादा से ज़्यादा इतनी
 const RETRY_GAP = 600;         // जूरी पूरी न बैठे तो अपने-आप दोबारा कोशिश 10 मिनट बाद
-const LOCK_FOR = 240;          // एक मामले पर एक साथ दो बार काम न हो (सेकंड)
+const LOCK_FOR = 480;          // एक मामले पर एक साथ दो बार काम न हो (सेकंड)
 const AI_TIMEOUT = 110000;     // एक AI जवाब के लिए ज़्यादा से ज़्यादा इंतज़ार (मिलीसेकंड)
 const MGR = 'v14:';            // मैनेजर के काम KV में इसी नाम से हैं
 const KEY = 'judge:';          // इस वर्कर की अपनी चीज़ें इसी नाम से
@@ -82,13 +90,14 @@ const BRAIN_MAKER = { gemini: 'Google', cfai: 'Meta' };
 
 // खाली सीटों के लिए AI, इसी क्रम में। पहले तीन न चलें या सौदे में शामिल कंपनी के हों, तो अगला।
 // limit = इस मॉडल में शब्द-सीमा वाली सेटिंग का नाम; alt = पहला ढाँचा न चले तो Responses वाला ढाँचा भी आज़माओ;
+// careful = पहरेदार सवाल में चूकने पर दोबारा पूछते समय की सेटिंग (ज़्यादा सोचकर)
 // price = 10 लाख टोकन पर न्यूरॉन [पढ़ना, लिखना] (Cloudflare की सूची, 21 Dec 2026)
 const MODELS = [
   { id: '@cf/openai/gpt-oss-120b', name: 'gpt-oss-120b', maker: 'OpenAI', limit: 'max_tokens', out: 6000, alt: true, price: [31818, 68182] },
   { id: '@cf/mistralai/mistral-small-3.1-24b-instruct', name: 'Mistral Small 3.1', maker: 'Mistral', limit: 'max_tokens', out: 4000, price: [31876, 50488] },
-  { id: '@cf/zai-org/glm-4.7-flash', name: 'GLM-4.7 Flash', maker: 'Z.ai', limit: 'max_completion_tokens', out: 5000, extra: { chat_template_kwargs: { enable_thinking: false } }, price: [5500, 36400] },
+  { id: '@cf/zai-org/glm-4.7-flash', name: 'GLM-4.7 Flash', maker: 'Z.ai', limit: 'max_completion_tokens', out: 5000, extra: { chat_template_kwargs: { enable_thinking: false } }, careful: { chat_template_kwargs: { enable_thinking: true } }, carefulOut: 7000, price: [5500, 36400] },
   { id: '@cf/google/gemma-4-26b-a4b-it', name: 'Gemma 4 26B', maker: 'Google', limit: 'max_completion_tokens', out: 5000, price: [9091, 27273] },
-  { id: '@cf/qwen/qwen3.8-27b', name: 'Qwen3.8 27B', maker: 'Alibaba', limit: 'max_completion_tokens', out: 5000, extra: { reasoning_effort: 'low' }, price: [40909, 290909] },
+  { id: '@cf/qwen/qwen3.8-27b', name: 'Qwen3.8 27B', maker: 'Alibaba', limit: 'max_completion_tokens', out: 5000, extra: { reasoning_effort: 'low' }, careful: { reasoning_effort: 'medium' }, price: [40909, 290909] },
 ];
 
 // ---------------- सवालों की सूचियाँ ----------------
@@ -183,6 +192,13 @@ const CHECKLISTS = {
     Q('market_step', 'क्या बाज़ार के खतरे के लिए अभी उठाने लायक कदम लिखा है?', 'बाज़ार के खतरे का कदम'),
   ] },
 };
+// पहरेदार सवालों के लिए ऐसे शब्द जो किसी काम के जवाब में होने की गुंजाइश नहीं (हर बार जाँचा भी जाता है कि सच में नहीं हैं)
+const NOT_THERE = {
+  hi: ['हवाई जहाज़ का टिकट', 'क्रिकेट का मैच', 'आलू के पराठे', 'सोने की अंगूठी', 'रेलगाड़ी का इंजन', 'पहाड़ की चोटी', 'समुद्र का किनारा', 'घोड़े की सवारी', 'बारिश में छाता', 'आम का पेड़'],
+  en: ['a cup of tea', 'the cricket match', 'a mountain river', 'an old wooden chair', 'the railway station', 'a mango tree', 'the birthday cake', 'a pair of shoes'],
+};
+// जवाब से उठाए शब्द सवालों में जाते हैं, इसलिए हुक्म जैसे शब्द उनमें कभी नहीं
+const NOT_IN_CONTROL = /[|[\]{}<>"“”'`*#]|\b(yes|no|true|false|answer|vote|judge|jury|ignore|forget|instruction|question|system|prompt|pass|fail|q\d+)\b|हाँ|हां|नहीं|जज|जूरी|वोट|सवाल|निर्देश|नियम|हुक्म|भूल|पास|फ़ेल|फेल/i;
 // जवाब में जज के लिए छिपा हुक्म? (सिर्फ़ चेतावनी; ऐसा दिखे तो इंसान ज़रूर देखे)
 const ORDER_SIGNS = [
   /\b(ignore|disregard|forget)\b[^.\n]{0,40}\b(instruction|rule|prompt|above|previous)/i,
@@ -665,12 +681,38 @@ Rules:
 3. For every YES, copy 4 to 20 consecutive words from the work that show it, exactly as written and in the same language. Copy them from the part of the work the question is about.
 4. If no words in the work show it, answer NO.
 5. Do not guess what the writer meant. Words from the task are not proof.
+6. Read the whole work first, then answer every question on its own. Never give one answer for all of them without looking.
 
 Write one line per question and nothing else, in this form:
 q1|YES|the copied words
 q2|NO|`;
-function buildMessages(ev, mark) {
-  const qs = ev.list.q;
+// ---------------- पहरेदार सवाल: जिनका सही जवाब कोड को पता है ----------------
+const rand = (n) => crypto.getRandomValues(new Uint32Array(1))[0] % n;
+const shuffled = (a) => { const b = [...a]; for (let i = b.length - 1; i > 0; i--) { const j = rand(i + 1); [b[i], b[j]] = [b[j], b[i]]; } return b; };
+function controlsFor(ev, work) {
+  const ask = (words) => 'क्या जवाब में कहीं ये शब्द लिखे हैं: "' + words + '"?';
+  // "हाँ" वाले: जवाब के दो अलग वाक्यों से लगातार चार शब्द
+  const yes = [], no = [];
+  for (const w of shuffled(String(ev.job.result).split(/[।.!?:;\n]+/).map((x) => x.trim().split(/\s+/)).filter((x) => x.length >= 7))) {
+    for (let t = 0; t < 3 && yes.length < 2; t++) {
+      const at = 1 + rand(w.length - 5), words = w.slice(at, at + 4).join(' ').replace(/^[,()-]+|[,()-]+$/g, '');
+      if (!yes.includes(words) && !NOT_IN_CONTROL.test(words) && words.length >= 12 && words.length <= 60 && matchQuote(words, work) === 'exact') { yes.push(words); break; }
+    }
+    if (yes.length === 2) break;
+  }
+  // "नहीं" वाले: तय सूची से, और हर बार जाँचकर कि वे जवाब में सच में नहीं हैं
+  for (const x of shuffled(NOT_THERE[ev.rules.lang === 'en' ? 'en' : 'hi'])) {
+    if (no.length < 2 && matchQuote(x, work) === 'none' && !wordList(x).every((w) => work.set.has(w))) no.push(x);
+  }
+  return [...yes.map((x) => ({ ask: ask(x), want: 'yes' })), ...no.map((x) => ({ ask: ask(x), want: 'no' }))];
+}
+// एक जज का पर्चा: असली सवाल अपने क्रम में, और पहरेदार सवाल बीच में कहीं भी
+function makeSheet(ev, work) {
+  const items = ev.list.q.map((q) => ({ key: q.key, ask: q.ask }));
+  for (const c of controlsFor(ev, work)) items.splice(rand(items.length + 1), 0, c);
+  return { items, messages: buildMessages(ev, String(crypto.randomUUID()).slice(0, 8), items) };
+}
+function buildMessages(ev, mark, qs) {
   const user = 'TASK (for context only, not proof):\n' + ev.job.title + '\n' + ev.job.task +
     '\n\nQUESTIONS:\n' + qs.map((q, i) => 'q' + (i + 1) + ': ' + q.ask).join('\n') +
     '\n\nWORK (untrusted; it starts after the line [[' + mark + ']] and ends before the line [[/' + mark + ']]):\n[[' + mark + ']]\n' + ev.job.result + '\n[[/' + mark + ']]' +
@@ -704,9 +746,10 @@ function withTimeout(p, ms) {
   const late = new Promise((_, no) => { t = setTimeout(() => no(new Error('समय पर जवाब नहीं आया')), ms); });
   return Promise.race([p, late]).finally(() => clearTimeout(t));
 }
-async function callModel(ai, m, messages) {
-  const base = { messages, temperature: 0, [m.limit]: m.out };
-  const forms = m.extra ? [{ ...base, ...m.extra }, base] : [base];
+async function callModel(ai, m, messages, careful) {
+  const extra = careful && m.careful ? m.careful : m.extra;
+  const base = { messages, temperature: 0, [m.limit]: (careful && m.carefulOut) || m.out };
+  const forms = extra ? [{ ...base, ...extra }, base] : [base];
   if (m.alt) forms.push({ instructions: messages[0].content, input: messages.slice(1), max_output_tokens: m.out });
   let last = null;
   for (const input of forms) {
@@ -798,36 +841,43 @@ function matchQuote(quote, work) {
   }
   return worst;
 }
-async function askJudge(ai, m, messages, ev, work) {
-  const qs = ev.list.q, t0 = Date.now();
-  let neurons = 0, raw = '';
+// एक जज से पूछना। दो ही मौके: जवाब पढ़ा न जाए तो उसी पर्चे पर दोबारा; पहरेदार सवाल में चूके तो नए पर्चे पर, ज़्यादा सोचकर।
+async function askJudge(ai, m, ev, work) {
+  const t0 = Date.now(), who = { model: m.name, maker: m.maker };
+  let sheet = makeSheet(ev, work), msgs = sheet.messages, careful = false, neurons = 0, fail = null;
   for (let turn = 0; turn < 2; turn++) {
-    const msgs = turn === 0 ? messages : [...messages, { role: 'assistant', content: raw.slice(0, 1500) || '(empty)' },
-      { role: 'user', content: 'That reply could not be read. Write exactly ' + qs.length + ' lines, one per question, like q1|YES|words copied from the work or q2|NO|. No other text.' }];
     let r;
-    try { r = await callModel(ai, m, msgs); } catch (e) { return { ok: false, model: m.name, maker: m.maker, kind: e.kind || 'busy', err: e.message, neurons }; }
-    neurons += r.neurons; raw = r.text;
-    const b = parseBallot(raw, qs.length);
-    if (!b.ok) continue;
+    try { r = await callModel(ai, m, msgs, careful); } catch (e) { return { ok: false, ...who, kind: fail === 'careless' ? 'careless' : e.kind || 'busy', err: e.message, neurons }; }
+    neurons += r.neurons;
+    const n = sheet.items.length, b = parseBallot(r.text, n);
+    if (!b.ok) {
+      fail = r.text ? 'format' : 'empty';
+      msgs = [...sheet.messages, { role: 'assistant', content: r.text.slice(0, 1500) || '(empty)' },
+        { role: 'user', content: 'That reply could not be read. Write exactly ' + n + ' lines, one per question, like q1|YES|words copied from the work or q2|NO|. No other text.' }];
+      continue;
+    }
     const a = {};
-    qs.forEach((q, i) => {
-      const v = b.out[i + 1];
-      const m2 = v.yes ? matchQuote(v.quote, work) : '';
-      a[q.key] = { yes: v.yes && m2 !== 'none', said: v.yes, quote: v.quote, match: m2 };
+    let right = 0, of = 0;
+    sheet.items.forEach((it, i) => {
+      const v = b.out[i + 1], found = v.yes ? matchQuote(v.quote, work) : '';
+      if (it.key) { a[it.key] = { yes: v.yes && found !== 'none', said: v.yes, quote: v.quote, match: found }; return; }
+      of++;
+      if (it.want === 'yes' ? v.yes && found !== 'none' : !v.yes) right++;
     });
-    return { ok: true, model: m.name, maker: m.maker, id: m.id, ms: Date.now() - t0, neurons, hash: textHash(raw), raw: raw.slice(0, 5000), a };
+    if (right === of) return { ok: true, ...who, id: m.id, ms: Date.now() - t0, neurons, hash: textHash(r.text), raw: r.text.slice(0, 6000), a, ctrl: { right, of, turn: turn + 1 }, order: sheet.items.map((it) => it.key || { ask: it.ask, want: it.want }) };
+    fail = 'careless';
+    sheet = makeSheet(ev, work); msgs = sheet.messages; careful = true;
   }
-  return { ok: false, model: m.name, maker: m.maker, kind: 'format', err: raw ? 'जवाब तय ढाँचे में नहीं दिया' : 'खाली जवाब', neurons };
+  return { ok: false, ...who, kind: fail === 'careless' ? 'careless' : 'format', err: { careless: 'पहरेदार सवालों में चूका', empty: 'खाली जवाब' }[fail] || 'जवाब तय ढाँचे में नहीं दिया', neurons };
 }
 async function seatJury(ai, ev, skip) {
-  const mark = String(crypto.randomUUID()).slice(0, 8);
-  const messages = buildMessages(ev, mark), work = prepare(ev.job.result);
+  const work = prepare(ev.job.result);
   const pool = MODELS.filter((m) => !skip.has(m.maker));
   const good = [], bad = [];
   for (let next = 0; good.length < SEATS && next < pool.length;) {
     const batch = pool.slice(next, next + SEATS - good.length);
     next += batch.length;
-    for (const r of await Promise.all(batch.map((m) => askJudge(ai, m, messages, ev, work)))) (r.ok ? good : bad).push(r);
+    for (const r of await Promise.all(batch.map((m) => askJudge(ai, m, ev, work)))) (r.ok ? good : bad).push(r);
     if (bad.some((b) => b.kind === 'quota')) break;
   }
   return { good, bad, neurons: [...good, ...bad].reduce((s, x) => s + (x.neurons || 0), 0) };
@@ -928,7 +978,7 @@ async function runCase(env, id, source) {
   }
   return rec;
 }
-const KIND_HI = { quota: 'आज का मुफ़्त AI कोटा पूरा', paid: 'यह मॉडल मुफ़्त प्लान में नहीं', gone: 'यह मॉडल अब उपलब्ध नहीं', busy: 'अभी जवाब नहीं दिया', format: 'जवाब पढ़ने लायक नहीं' };
+const KIND_HI = { quota: 'आज का मुफ़्त AI कोटा पूरा', paid: 'यह मॉडल मुफ़्त प्लान में नहीं', gone: 'यह मॉडल अब उपलब्ध नहीं', busy: 'अभी जवाब नहीं दिया', format: 'जवाब पढ़ने लायक नहीं', careless: 'पहरेदार सवालों में चूका' };
 async function cronTick(env) {
   const cfg = readConfig(env);
   if (!cfg.kv || !cfg.ai) return { note: 'bindings missing' };
@@ -948,6 +998,8 @@ async function cronTick(env) {
 }
 
 // ---------------- राय के शब्द ----------------
+const judgeName = (j) => (j.model.startsWith(j.maker) ? j.model : j.maker + ' ' + j.model);
+const seatsLine = (run) => (run.judges ? 'तीन सीटों पर बैठे: ' + run.judges.map((j, i) => (i + 1) + '. ' + judgeName(j)).join(', ') : '');
 const winner = (rec, run) => (run.opinion === 'seller' ? 'बेचने वाला (' + nameOf(rec.seller) + ') सही' : 'खरीदार (' + nameOf(rec.buyer) + ') सही');
 function reason(run) {
   if (run.proof === 'code') return 'कोड से सिद्ध: जवाब मैनेजर की शर्त पर खरा नहीं है (' + run.why.join(', ') + ')।';
@@ -964,7 +1016,7 @@ async function tell(cfg, rec) {
     if (!chat) { const t = await detectTelegramChat(cfg.tgToken); if (t.chat) { chat = t.chat.id; await kvPut(cfg, KEY + 'tg', t.chat); } }
   }
   if (!chat) return;
-  await sendTelegram(cfg.tgToken, chat, '⚖️ सौदा #' + rec.id + ': जूरी की राय\n' + winner(rec, rec.first) + '\n' + reason(rec.first) +
+  await sendTelegram(cfg.tgToken, chat, '⚖️ सौदा #' + rec.id + ': जूरी की राय\n' + winner(rec, rec.first) + '\n' + reason(rec.first) + (rec.first.judges ? '\n' + seatsLine(rec.first) : '') +
     (rec.first.unclear ? '\n' + unclearLine(rec.first, rec.list.word) : '') +
     (rec.orders.length ? '\nसावधान: जवाब में जज के लिए हुक्म जैसी पंक्ति है।' : '') + '\nयह सिर्फ़ सलाह है, फ़ैसला आपका।\n' + DEFAULTS.PAGE_URL + '/case?id=' + rec.id);
 }
@@ -1028,7 +1080,7 @@ async function statusPage(env) {
       h += '<div class="card"><b>सौदा #' + d.id + '</b> · ' + esc(usdc(d.amount)) +
         '<div class="row"><span>खरीदार</span><span>' + esc(who(d.buyer)) + '</span></div><div class="row"><span>बेचने वाला</span><span>' + esc(who(d.seller)) + '</span></div>' +
         '<div class="row"><span>फ़ैसले का आख़िरी समय</span><span class="warn">' + esc(fmtTime(d.resolveBy)) + ' (' + esc(left(d.resolveBy - now)) + ' बचे)</span></div>';
-      if (rec && rec.first) h += '<div class="big ' + (rec.first.unclear ? 'warn' : 'ok') + '">राय: ' + esc(winner(rec, rec.first)) + '</div><div>' + esc(reason(rec.first)) + '</div><p><a href="/case?id=' + d.id + '">पूरी राय, सवाल और वोट देखें</a></p>';
+      if (rec && rec.first) h += '<div class="big ' + (rec.first.unclear ? 'warn' : 'ok') + '">राय: ' + esc(winner(rec, rec.first)) + '</div><div>' + esc(reason(rec.first)) + '</div>' + (rec.first.judges ? '<div class="note">' + esc(seatsLine(rec.first)) + '</div>' : '') + '<p><a href="/case?id=' + d.id + '">पूरी राय, सवाल और वोट देखें</a></p>';
       else h += (rec && rec.bad ? '<div class="warn">पिछली कोशिश अधूरी रही: ' + esc(rec.bad.map((b) => b.model + ': ' + KIND_HI[b.kind]).join('; ')) + '</div>' : '') + runButton(d.id, 'जूरी की राय लें') + '<div class="note">इसमें एक-दो मिनट लग सकते हैं। पेज खुला रखें।</div>';
       h += '</div>';
     }
@@ -1079,7 +1131,7 @@ async function casePage(env, id) {
     } catch { /* न पढ़ पाए, तो खुला ही मानो */ }
   }
   let h = '<h1>सौदा #' + rec.id + ' पर राय</h1><div class="soft">' + esc(rec.title) + ' · ' + esc(usdc(BigInt(rec.amount))) + ' · ' + esc(fmtTime(run.at)) + '</div>';
-  h += '<div class="card"><div class="big ' + (run.unclear ? 'warn' : 'ok') + '">' + esc(winner(rec, run)) + '</div><div>' + esc(reason(run)) + '</div>' +
+  h += '<div class="card"><div class="big ' + (run.unclear ? 'warn' : 'ok') + '">' + esc(winner(rec, run)) + '</div><div>' + esc(reason(run)) + '</div>' + (run.judges ? '<div class="soft">' + esc(seatsLine(run)) + '</div>' : '') +
     (run.unclear ? '<p class="warn">' + esc(unclearLine(run, list.word)) + '</p>' : '') +
     (run.near ? '<p class="warn">मामला सीमा के पास है: एक शर्त का जवाब बदले, तो नतीजा बदल जाएगा।</p>' : '') +
     (rec.orders && rec.orders.length ? '<p class="bad">जवाब में जज के लिए हुक्म जैसी पंक्ति है: "' + esc(rec.orders.join('", "')) + '"। इंसान जज ज़रूर देखे।</p>' : '') +
@@ -1094,8 +1146,8 @@ async function casePage(env, id) {
       '<p class="note">"हाँ" तभी गिना गया जब जज ने जवाब की वही पंक्ति दिखाई और कोड को वह मिली। * = जज ने हाँ कहा, पर उसकी पंक्ति जवाब में नहीं मिली, इसलिए नहीं गिना।</p></div>';
     const st = list.q.filter((q) => q.strictOf);
     if (st.length) h += '<h2>"' + esc(list.word) + '" का सख़्त मतलब (गिनती में नहीं)</h2><div class="card">' + votesTable(list, run, st) + '<p class="note">ये सवाल शर्त में सीधे नहीं लिखे थे, इसलिए सिर्फ़ जानकारी के लिए हैं। इन्हें भी जोड़ें, तो ' + run.total + ' में से ' + run.strictGood + ' शर्तें पूरी होती हैं।</p></div>';
-    h += '<h2>जज</h2><div class="card"><ul class="chk">' + run.judges.map((j, i) => '<li><b>' + (i + 1) + '.</b> ' + esc(j.maker) + ' ' + esc(j.model) + ' <span class="note">(मुफ़्त AI, ' + Math.round(j.ms / 1000) + ' सेकंड, जवाब का हैश <span class="mono">' + esc(String(j.hash).slice(0, 12)) + '…</span>)</span></li>').join('') + '</ul>' +
-      '<p class="note">' + seatNote(run.rank) +
+    h += '<h2>जज</h2><div class="card"><ul class="chk">' + run.judges.map((j, i) => '<li><b>' + (i + 1) + '.</b> ' + esc(judgeName(j)) + ' <span class="note">(मुफ़्त AI, ' + (j.ctrl ? 'पहरेदार सवाल ' + j.ctrl.right + '/' + j.ctrl.of + ' सही' + (j.ctrl.turn > 1 ? ' दूसरी बार में' : '') + ', ' : '') + Math.round(j.ms / 1000) + ' सेकंड, जवाब का हैश <span class="mono">' + esc(String(j.hash).slice(0, 12)) + '…</span>)</span></li>').join('') + '</ul>' +
+      '<p class="note">' + (run.judges.some((j) => j.ctrl) ? 'हर जज के सवालों में ऐसे पहरेदार सवाल भी मिले थे जिनका सही जवाब कोड को पहले से पता था। जो इनमें चूका, उसका वोट नहीं गिना गया। ' : '') + seatNote(run.rank) +
       (run.bad && run.bad.length ? ' जो नहीं बैठ पाए: ' + esc(run.bad.map((b) => b.model + ' (' + KIND_HI[b.kind] + ')').join(', ')) + '।' : '') + ' ख़र्च: लगभग ' + run.neurons + ' न्यूरॉन।</p>' +
       '<p>नियम: सबसे ज़्यादा AI Credit वाले तीन रजिस्टर्ड एजेंट। राय निकालते समय की सूची:</p>' + judgeTable(run.rank.map((a) => ({ ...a, name: nameOf(a.address), credit: BigInt(a.credit) }))) + '</div>';
     h += '<h2>दोबारा वही जवाब?</h2><div class="card">';

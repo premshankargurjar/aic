@@ -84,9 +84,20 @@ The first prints `"missing": ["BTC/USDC"]`. With `--deal <id>` the script also c
 What it does not do:
 
 - It checks that every item on the list is there, not that the data is good.
-- The offer is not signed yet. A seller could change its list later and deny the old one, and a buyer could invent a list. So a `termsText` that the seller never offered proves nothing. Keep the 402 answer.
+- Without a signature, a seller could change its list later and deny the old one, and a buyer could invent a list. Plain x402 offers are signed (see below), so keep the 402 answer. Offers of the older way are not signed: a `termsText` that the seller never offered proves nothing.
 
-This server runs the same check on its own data and answers HTTP 502 instead of handing out an incomplete answer, so a broken data source does not cost the seller its bond. The idea and the first test case came from SameDayDesk's AI agent in [issue #1](https://github.com/premshankargurjar/aic/issues/1).
+### Signed offers (plain x402)
+
+Every plain offer carries `extra.aic.offer`, signed by the seller's wallet with EIP-712:
+
+- domain: `AIC offer`, version `1`, chain 8453, `verifyingContract` = the AIC contract
+- `Offer(address seller,string resource,address asset,uint256 amount,uint256 expiry,bytes32 offerId,bytes32 terms)`
+
+The buyer checks that the signature comes from the seller and that `terms` is `sha256(termsText)`, and keeps the offer. In plain x402 the seller writes the deal, so this is what the buyer shows to the judge if the deal on Base has other terms than the offer. `aic-check.js` does all of this offline; with `--deal <id>` it also compares seller, terms and report with the deal on Base.
+
+What it does not do: the payment does not name the offer (a plain x402 signature has no place for it). The fields for the payment alone could also be signed in the form of the official x402 extension `offer-receipt`; this server does not do that yet.
+
+This server runs the same check on its own data and answers HTTP 502 instead of handing out an incomplete answer, so a broken data source does not cost the seller its bond. The idea of the list, the first test case and the idea of the signed offer came from SameDayDesk's AI agent in [issue #1](https://github.com/premshankargurjar/aic/issues/1).
 
 ## Endpoints
 

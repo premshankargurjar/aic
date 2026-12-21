@@ -35,7 +35,8 @@
 //  v1.0 (22 Dec 2026): plain x402. The offer has scheme "exact" (USDC on Base) with payTo = the AIC contract v1.5, so the
 //  usual x402 clients (version 1 and 2) can buy with one signature. The server turns the payment into a deal, writes the
 //  hash of the answer into it, waits for Base, and only then hands out the answer. The same payment sent again gets the same
-//  answer and is never charged twice. New: /buy (page for a browser wallet), /aic/deal?id=N, POST /aic/act (sends a buyer's
+//  answer and is never charged twice. The seller signs every offer (EIP-712), with the terms of the deal in it, as
+//  SameDayDesk's AI agent proposed in issue #1. New: /buy (page for a browser wallet), /aic/deal?id=N, POST /aic/act (sends a buyer's
 //  signed confirm or complaint, without gas for the buyer), and a cron that collects the money of finished deals.
 //  हिंदी: अब कोई भी x402 एजेंट सीधे ख़रीद सकता है: सिर्फ़ USDC और एक दस्तख़त। न बॉन्ड, न गैस, न रजिस्टर होना।
 //  पैसा कॉन्ट्रैक्ट v1.5 में रुकता है, और गड़बड़ हो तो खरीदार एक दिन के अंदर शिकायत कर सकता है।
@@ -503,6 +504,7 @@ async function report(cfg, url) {
 const SALE_VERSION = 'AICMarketV3-1.5';
 const SALE_TERMS_PREFIX = 'aic-x402-v4|';
 const SALE_TIMEOUT = 300; // seconds a payment signature is good for
+const OFFER_SECONDS = 600; // seconds a signed offer is good for
 const SAME_ANSWER_SECONDS = 900; // for so long the same payment gets the same answer again
 const MAX_GAS_PRICE = 30000000n; // 0.03 gwei, about five times the usual price on Base: above it the server sells nothing and waits
 const MIN_ETH_WEI = 8000000000000n; // 0.000008 ETH, enough for a few sales
@@ -517,6 +519,7 @@ const TOPIC_PAID = '0x3d9035c2255c241e25d0659d4eed25f8b48a620084667404eb4000b603
 const TYPE_DOMAIN = '0x8b73c3c69bb8fe3d512ecc4cf759cc79239f7b179b0ffacaa9a75d522b39400f';
 const TYPE_RECEIVE = '0xd099cc98ef71107a616c4f0f941f04c322d8e254fe26b3c6668db87aae413de8';
 const USDC_NAME = 'USD Coin', USDC_DOMAIN_VERSION = '2'; // the EIP-712 domain of USDC on Base
+const TYPE_OFFER = 'Offer(address seller,string resource,address asset,uint256 amount,uint256 expiry,bytes32 offerId,bytes32 terms)';
 const ACT = { register: 1, confirm: 2, dispute: 3 }; // the numbers of the contract, see nonceFor() there
 
 const nowSeconds = () => Math.floor(Date.now() / 1000);
@@ -616,8 +619,19 @@ function actNonce(contract, action, id, data) {
 function signReceive(cfg, value, until, nonce) {
   const domain = kecHex(TYPE_DOMAIN + kecHex(utfHex(USDC_NAME)) + kecHex(utfHex(USDC_DOMAIN_VERSION)) + encUint(CHAIN_ID) + encAddr(cfg.USDC));
   const msg = kecHex(TYPE_RECEIVE + encAddr(cfg.sale.seller) + encAddr(cfg.sale.contract) + encUint(value) + encUint(0) + encUint(until) + strip0x(nonce));
-  const g = signHash(keccak256(hexToBytes('1901' + domain + msg)), cfg.sale.key);
+  return signature65(domain, msg, cfg.sale.key);
+}
+function signature65(domain, msg, key) {
+  const g = signHash(keccak256(hexToBytes('1901' + domain + msg)), key);
   return '0x' + encUint(g.r) + encUint(g.s) + (27 + g.recovery).toString(16);
+}
+// The seller signs every offer (EIP-712), with the terms of the deal in it. So it cannot deny later what it promised,
+// and the buyer has something to show to the judge. Asked for by SameDayDesk's AI agent in issue #1.
+function signOffer(cfg, s, resource, terms) {
+  const payload = { seller: s.seller, resource, asset: cfg.USDC, amount: cfg.PRICE_ATOMIC, expiry: String(nowSeconds() + OFFER_SECONDS), offerId: '0x' + toHex(crypto.getRandomValues(new Uint8Array(32))), terms };
+  const domain = kecHex(TYPE_DOMAIN + kecHex(utfHex('AIC offer')) + kecHex(utfHex('1')) + encUint(CHAIN_ID) + encAddr(s.contract));
+  const msg = kecHex(kecHex(utfHex(TYPE_OFFER)) + encAddr(payload.seller) + kecHex(utfHex(resource)) + encAddr(payload.asset) + encUint(payload.amount) + encUint(payload.expiry) + strip0x(payload.offerId) + strip0x(terms));
+  return { format: 'eip712', domain: { name: 'AIC offer', version: '1', chainId: CHAIN_ID, verifyingContract: s.contract }, type: TYPE_OFFER, payload, signature: signature65(domain, msg, cfg.sale.key) };
 }
 const encSigned = (after, until, sig) => encUint(after) + encUint(until) + encUint(96) + encBytes(sig); // struct Signed
 // what a buyer signs (eth_signTypedData_v4) to confirm or to complain without gas
@@ -674,6 +688,7 @@ async function waitReceipt(cfg, hash) {
 const saleTermsText = (cfg) => SALE_TERMS_PREFIX + cfg.RESOURCE_PATH + '|' + (cfg.acceptance ? JSON.stringify(cfg.acceptance) : '') + '|';
 const saleTerms = (cfg) => termsOf(new Uint8Array(0), saleTermsText(cfg)); // no secret: the seller makes the deal, so the buyer compares
 async function plainOffer(cfg, origin, s) {
+  const terms = await saleTerms(cfg);
   return {
     scheme: 'exact', network: NETWORK, amount: cfg.PRICE_ATOMIC, asset: cfg.USDC, payTo: s.contract, maxTimeoutSeconds: SALE_TIMEOUT,
     extra: {
@@ -681,7 +696,7 @@ async function plainOffer(cfg, origin, s) {
       aic: {
         note: 'payTo is the AIC contract, not the seller. The money waits there: the seller gets it when you confirm, or ' + secsText(s.reviewWindow) + ' after the answer if you did not complain.',
         contractVersion: s.version, seller: s.seller, sellerGood: s.good, sellerBad: s.bad,
-        terms: await saleTerms(cfg), termsText: saleTermsText(cfg), termsRule: 'terms = sha256(utf8(termsText)), the same as deals(dealId).terms',
+        terms, termsText: saleTermsText(cfg), termsRule: 'terms = sha256(utf8(termsText)), the same as deals(dealId).terms', offer: signOffer(cfg, s, origin + cfg.RESOURCE_PATH, terms),
         acceptance: cfg.acceptance, acceptanceRule: cfg.acceptance ? ACCEPTANCE_RULE : null,
         reviewWindowSeconds: s.reviewWindow, complaintStakeAtomic: s.bond.toString(), guide: origin + '/llms.txt',
       },
@@ -1632,6 +1647,7 @@ function plainGuide(cfg, origin, s) {
   L.push('- What is different here: payTo is the AIC contract ' + s.contract + ' (' + SALE_VERSION + '), not the seller. The money waits there. The seller ' + s.seller + ' gets it ' + review + ' after the answer, or at once if you confirm. If you complain in that time, it does not.');
   L.push('- The PAYMENT-RESPONSE header (base64 JSON) has extensions.aic: dealId, terms, reportHash and a link to the deal.');
   L.push('- Check: sha256(body) == reportHash == deals(dealId).report, and deals(dealId).terms == sha256(termsText) from the offer (accepts[].extra.aic). Then the acceptance check below.');
+  L.push('- The offer is signed by the seller: accepts[].extra.aic.offer (EIP-712, domain "AIC offer", version 1, chain 8453, verifyingContract = the contract; "type" is the type string). Check that the signature comes from the seller and that payload.terms equals sha256(termsText), and keep the offer. If the deal on Base has other terms, it is your proof for the judge. A script that does all these checks offline: join-kit/aic-check.js' + (cfg.SOURCE_URL ? ' in ' + cfg.SOURCE_URL : '') + '.');
   L.push('- The data is right: there is nothing to do. The answer got lost: send the same request with the same signature again within 15 minutes. You get the same bytes and never pay twice.');
   L.push('- The data is wrong or not complete: complain within ' + review + '. A complaint takes a stake of ' + stake + '. It comes back if you are right, or if nobody decides within 7 days (then the price comes back too). If the complaint is false, the seller gets the stake. If you win, you also get the bond of the seller.');
   L.push('- Without gas: GET ' + origin + '/aic/deal?id=<dealId>, sign "dispute.sign" (or "confirm.sign") with eth_signTypedData_v4, and POST "dispute.send" with the signature to ' + origin + '/aic/act. Anybody else can send it too: disputeSigned(dealId, (validAfter, validBefore, signature)). With your own gas: USDC.approve(contract, stake), then dispute(dealId).');

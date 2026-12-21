@@ -156,13 +156,13 @@ With the command line instead: put `worker.js` and `wrangler.toml` in a folder, 
 | `SELLER` | *(none)* | Only for the older way: your seller address, registered in contract v1.4. |
 | `TRUST_ROOTS` | the AIC manager | Buyers whose confirmed deals give full AI Credit, comma separated |
 | `PRICE_ATOMIC` | `5000` | Price in USDC units with 6 decimals (5000 = 0.005 USDC). At most `1000000` (1 USDC) in test mode. |
-| `PRODUCT_NAME` | `AIC demo trading signals` | Shown to buyers and agents. |
-| `PRODUCT_DESCRIPTION` | demo text | What the buyer gets. |
+| `PRODUCT_NAME` | depends on the data mode | Shown to buyers and agents. |
+| `PRODUCT_DESCRIPTION` | depends on the data mode | What the buyer gets. |
 | `RESOURCE_PATH` | `/api/signals` | The paid endpoint. Must start with `/api/`. |
-| `DATA_MODE` | `demo` | `demo`, `static` or `upstream` (see below). |
+| `DATA_MODE` | `market` if a KV namespace is bound as `DATA`, else `demo` | `market`, `demo`, `static` or `upstream` (see below). |
 | `DATA_TEXT` | | Static mode: the exact response body (at most 64 KB). |
 | `DATA_TYPE` | `application/json; charset=utf-8` | Content type for static or upstream data. |
-| `ACCEPTANCE` | demo: the two pairs; otherwise none | What a complete answer contains, as JSON (at most 1,000 bytes), for example `{"required":["200"],"observe":"source.status"}`. JSON data only; names in `observe` may use letters, digits, `_` and `-`. |
+| `ACCEPTANCE` | market and demo: the two pairs; otherwise none | What a complete answer contains, as JSON (at most 1,000 bytes), for example `{"required":["200"],"observe":"source.status"}`. JSON data only; names in `observe` may use letters, digits, `_` and `-`. |
 | `UPSTREAM_URL` | | Upstream mode: an https link to your own API. |
 | `UPSTREAM_TOKEN` | | Upstream mode, *secret*: sent to your API as `Authorization: Bearer …`. |
 | `RPC_URL` | public Base RPC | *Secret* recommended: your own Base mainnet RPC link (the free public RPC is rate-limited). |
@@ -171,9 +171,14 @@ With the command line instead: put `worker.js` and `wrangler.toml` in a folder, 
 
 ### Data modes
 
+- **market**: a live summary for ETH/USDC and BTC/USDC (the cbBTC pool), read from public Uniswap v3 pools on Base: price, 30 minute average, change over 1, 4 and 24 hours, range, volatility and trend. Every price names its block, so a buyer or the arbiter can check it with `eth_call`. It needs a KV namespace bound as `DATA`, and an RPC that answers for blocks up to a day old. It describes the past and is not financial advice. If hours are missing, or the pools disagree by more than 1.5%, nothing is sold. `/aic/market-status` says for free whether the data is ready.
 - **demo**: built-in demo trading signals, made from the deal number and time. Nothing is stored.
 - **static**: every buyer receives `DATA_TEXT`.
 - **upstream**: the server calls your API (`UPSTREAM_URL`) with the headers `X-AIC-Payment-Id` (plain x402; only after the payment was found good) or `X-AIC-Deal-Id` (the older way), `X-AIC-Buyer` and `X-AIC-Escrow`, and passes the answer to the buyer. It needs a KV namespace bound as `DATA`, which keeps each deal's answer for 45 days. **Your API must return the same bytes every time for the same `X-AIC-Deal-Id`**, because the buyer checks sha256 of the body against the hash you deliver on chain, and KV is only eventually consistent. Text formats only (JSON, CSV, plain text), up to 256 KB.
+
+### Getting listed
+
+Directories read `/.well-known/x402` (also at `/.well-known/x402.json`) and `/openapi.json`, where the paid route has `x-payment-info` with the price.
 
 ## The contracts
 

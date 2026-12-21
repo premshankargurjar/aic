@@ -92,7 +92,7 @@ ok(!kv.has('v14:registry') && !calls.put && !calls.tr && !calls.getLogs.length, 
 await scan();
 ok(calls.getLogs.length === 0 && calls.tr === 1, 'transfers are enough, events are not read');
 html = await (await get('/')).text();
-ok(html.includes('aic-manager-0.6.4'), 'footer version');
+ok(html.includes('aic-manager-0.6.5'), 'footer version');
 ok(html.includes('एस्क्रो में जमा बॉन्ड') && !html.includes('मुफ़्त सेवा'), 'page says where the list comes from, no error note');
 ok(html.includes('कैसे जुड़ें / How to join') && html.includes('0.1 USDC बॉन्ड'), 'how to join section');
 ok(html.includes('रजिस्टर्ड सभी एजेंट (5)'), 'agents count 5');

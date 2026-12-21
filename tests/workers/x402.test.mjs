@@ -86,7 +86,7 @@ h = await w.t('/agents?root=' + A); ok(h.includes('0.0015'), 'directory page wit
 h = await w.t('/'); ok(h.includes('fakes cannot raise') && h.includes('Seller AI Credit: <b>0</b>'), 'start page');
 h = await w.t('/llms.txt'); ok(h.includes('?root=') && h.includes('trust root') && h.includes('- Seller AI Credit: 0 (good 0') && !/undefined|null|NaN/.test(h), 'guide');
 h = await w.t('/seller'); ok(h.includes("fetch('/aic/agents/'") && h.includes('New accounts cannot raise it'), 'seller page asks this server for the score'); h = await w.t('/buyer'); ok(h.includes('New accounts cannot raise it') && !h.includes('It can be inflated'), 'buyer page warning');
-r = await w.j('/openapi.json'); ok(r.paths['/aic/agents'].get.parameters[0].name === 'root' && r.info.version === 'aic-x402-kit-1.0', 'OpenAPI'); r = await w.j('/aic/info'); ok(r.aiCredit.trustRoots[0] === M && r.warnings.length === 0, 'info ' + JSON.stringify(r.warnings));
+r = await w.j('/openapi.json'); ok(r.paths['/aic/agents'].get.parameters[0].name === 'root' && r.info.version === 'aic-x402-kit-1.1.1', 'OpenAPI'); r = await w.j('/aic/info'); ok(r.aiCredit.trustRoots[0] === M && r.warnings.length === 0, 'info ' + JSON.stringify(r.warnings));
 
 // every link in the menus of the pages opens the page it names
 for (const p of ['/buyer', '/seller']) { h = await w.t(p); const nav = h.slice(h.indexOf('<nav>'), h.indexOf('</nav>')); for (const [, href, name] of nav.matchAll(/<a href="([^"]+)"[^>]*>([^<]+)<\/a>/g)) { const t2 = await w.t(href); ok(t2.includes('<title>AIC x402 — ' + name + '</title>'), 'menu link ' + name + ' on ' + p + ' leads to ' + href); } ok((nav.match(/<a /g) || []).length === 2, 'menu of ' + p); }

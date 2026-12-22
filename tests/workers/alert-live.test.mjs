@@ -53,7 +53,7 @@ function ethCall(to, data) {
   if (sel === SEL.agents) { const p = people[addr] || { reg: 0, bond: 0, credit: 0, good: 0, bad: 0 }; return '0x' + W(p.reg) + W(p.bond) + W(p.credit) + W(0) + W(p.good) + W(p.bad) + W(0) + W(0) + W(0); }
   throw new Error('unknown call ' + sel);
 }
-let fetches = 0;
+let fetches = 0, out2 = [], shareDown = '';
 globalThis.fetch = async (url, opt) => {
   url = String(url); fetches++;
   const b = opt && opt.body ? JSON.parse(opt.body) : {};
@@ -63,6 +63,11 @@ globalThis.fetch = async (url, opt) => {
     tg.push({ to: b.chat_id, text: b.text, quiet: b.disable_notification === true });
     if (process.env.SHOW) console.log('\n' + (b.disable_notification ? '[बिना आवाज़] ' : '[आवाज़] ') + new Date((NOW + 19800) * 1000).toISOString().slice(5, 16) + '\n' + b.text);
     return new Response(JSON.stringify({ ok: true }), { status: 200 });
+  }
+  if (/discord|bsky\.social|mastodon\.example/.test(url)) {
+    out2.push({ url, b, auth: opt.headers.authorization || '' });
+    if (shareDown && url.includes(shareDown)) return new Response(JSON.stringify({ message: 'Unknown Webhook' }), { status: 404 });
+    return url.includes('createSession') ? new Response(JSON.stringify({ accessJwt: 'jwt', did: 'did:plc:x' })) : url.includes('discord') ? new Response(null, { status: 204 }) : new Response('{}');
   }
   if (b.method === 'eth_call') return new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, result: ethCall(b.params[0].to, b.params[0].data) }));
   throw new Error('unexpected fetch ' + url);
@@ -138,4 +143,19 @@ for (let i = 0; i < 70; i++) await next(); ok((await posts()).length === 60, 'th
 // the button cannot flood the public
 let before = (await posts()).length, top = (await posts())[0].at; NOW += 700; tg = []; await worker.fetch(new Request('https://a.example/run', { method: 'POST' }), env, {}); ok(tg.length === 0 && (await posts())[0].at === top, 'the button makes no empty post');
 const none = { ...env, TELEGRAM_TOKEN: '' }; m = await next(900, none); ok(m.length === 0 && (await posts())[0].at === NOW, 'without Telegram the page still works');
+// ---------- v0.6: Discord, Bluesky, Mastodon, RSS, X ----------
+const all = { ...env, DISCORD_WEBHOOK: 'https://discord.com/api/webhooks/123/abc-DEF_x', BLUESKY_HANDLE: '@aic-live.bsky.social', BLUESKY_APP_PASSWORD: 'abcd-efgh-ijkl-mnop', MASTODON_URL: 'https://mastodon.example/', MASTODON_TOKEN: 'T'.repeat(43) };
+const add = (o = {}) => { const id = deals.length; full(id, { result: ANS + ' @everyone', verdict: { pass: true, score: 9, reason: 'ठीक। और भी', by: 'Agent B' }, ...o }); deals.push(mk(AGA, MGR, 4)); return id; }, hits = (k) => out2.filter((x) => x.url.includes(k));
+out2 = []; await next(900, all); ok(out2.length === 0, 'nothing new: nothing is sent to the other places');
+const n1 = add(); out2 = []; m = await next(900, all); const D1 = hits('discord')[0].b, B1 = hits('createRecord')[0], M1 = hits('mastodon')[0];
+ok(m.length === 1 && D1.content.includes('काम ' + n1) && D1.content.length <= 2000 && D1.allowed_mentions.parse.length === 0 && D1.flags === 4, 'Discord, without pings: ' + D1.content.length);
+ok(hits('createSession')[0].b.identifier === 'aic-live.bsky.social' && B1.auth === 'Bearer jwt' && B1.b.repo === 'did:plc:x', 'Bluesky login');
+{ const rec = B1.b.record, by = Buffer.from(rec.text), f = rec.facets[0]; ok(Array.from(rec.text).length <= 300 && rec.text.includes('❓') && rec.text.includes('💬') && rec.text.includes('9/10') && by.subarray(f.index.byteStart, f.index.byteEnd).toString() === f.features[0].uri, 'Bluesky: at most 300 characters, the link is marked: ' + rec.text); }
+ok(M1.url === 'https://mastodon.example/api/v1/statuses' && Array.from(M1.b.status).length <= 500 && M1.b.visibility === 'public', 'Mastodon: ' + M1.b.status);
+add(); out2 = []; await next(900, all); ok(hits('discord').length === 1 && hits('bsky').length === 0 && hits('mastodon').length === 0, 'within the hour only Discord'); add(); out2 = []; await next(2700, all); ok(hits('createRecord').length === 1 && hits('mastodon').length === 1, 'an hour later again');
+shareDown = 'discord'; add(); out2 = []; m = await next(3600, all); h = await page('/', all); ok(m.length === 1 && hits('createRecord').length === 1 && h.includes('Discord पर पोस्ट नहीं गई: HTTP 404: Unknown Webhook') && h.includes('Bluesky जुड़ा है, पिछली पोस्ट') && !h.includes('abc-DEF_x') && !h.includes('mnop') && !h.includes('TTTT'), 'one place down: the others go on, the page says which, no secret is shown');
+ok(!LOGS.join().includes('abc-DEF_x') && !LOGS.join().includes('mnop'), 'no secret in the log'); shareDown = ''; add(); await next(3600, all); ok((await page('/', all)).includes('Discord जुड़ा है'), 'and is fine again');
+h = await page('/', { ...env, DISCORD_WEBHOOK: 'https://evil.example/x', BLUESKY_HANDLE: 'a.bsky.social' }); ok(h.includes('Discord की सेटिंग पूरी या सही नहीं') && h.includes('Bluesky की सेटिंग पूरी या सही नहीं'), 'wrong or half settings');
+h = await page('/feed.xml'); ok(h.startsWith('<?xml') && h.includes('<item>') && !/<script|undefined/.test(h) && (h.match(/<item>/g) || []).length === (h.match(/<\/item>/g) || []).length, 'RSS');
+NOW = at('2026-12-28T20:50:00'); await cron(all); add(); NOW = at('2026-12-28T21:05:00'); m = await cron(all); { const day = m.find((x) => /हिसाब/.test(x.text)), link = day && day.text.match(/https:\/\/x\.com\/intent\/post\?text=(\S+)/), tx = link ? decodeURIComponent(link[1]) : ''; ok(/1 job done/.test(tx) && tx.includes('0.005 USDC') && tx.includes('test agents') && tx.length <= 280, 'X: a ready link in the nightly summary: ' + tx + (day && day.text)); }
 console.log('pass', pass, 'fail', fail); process.exit(fail ? 1 : 0);

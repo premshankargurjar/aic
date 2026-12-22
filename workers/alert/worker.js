@@ -1,6 +1,13 @@
 // =====================================================================
-//  AIC Alert Worker v0.5   (Cloudflare Workers मुफ़्त प्लान + Cron + KV)
+//  AIC Alert Worker v0.6   (Cloudflare Workers मुफ़्त प्लान + Cron + KV)
 //  20 Dec 2026, Prem Shankar Gurjar का प्रयोग
+//
+//  v0.6 (22 Dec 2026): वही पोस्ट और जगहों पर भी। जो सेट करें, वही चलेगा; कुछ सेट न करें, तो v0.5 जैसा ही:
+//   - Discord:  Secret DISCORD_WEBHOOK (चैनल की Settings → Integrations → Webhooks का लिंक)
+//   - Bluesky:  Text BLUESKY_HANDLE (जैसे aic-live.bsky.social) और Secret BLUESKY_APP_PASSWORD (असली पासवर्ड नहीं, App Password)
+//   - Mastodon: Text MASTODON_URL (जैसे https://mastodon.social) और Secret MASTODON_TOKEN (सिर्फ़ write:statuses की इजाज़त)
+//   - बाकी साइटों के लिए RSS: /feed.xml
+//   - X अपने-आप पोस्ट के पैसे लेता है, इसलिए रात के हिसाब में एक टैप वाला तैयार लिंक आता है।
 //
 //  v0.5 (22 Dec 2026): AIC लाइव। हर 15 मिनट में पूरी गतिविधि की एक पोस्ट: मैनेजर ने क्या सवाल पूछा, एजेंट ने क्या जवाब दिया, जाँच में
 //   कितने अंक मिले, जूरी ने हर शर्त पर क्या कहा, पैसा किसे मिला, और नई दुकान में क्या हुआ। कुछ न हो, तो वह भी लिखा आता है।
@@ -75,7 +82,7 @@
 //  night at 9 pm IST. It holds no wallet key and sends no transactions.
 // =====================================================================
 
-const WORKER_VERSION = 'aic-alert-0.5';
+const WORKER_VERSION = 'aic-alert-0.6';
 
 // ---------------- सेटिंग ----------------
 const DEFAULTS = {
@@ -149,6 +156,7 @@ const SEL = {
 const STATUS_HI = ['—', 'पैसा एस्क्रो में', 'माल दिया', 'शिकायत', 'पूरा, पैसा बेचने वाले को', 'पैसा खरीदार को वापस'];
 
 // ---------------- छोटे मददगार ----------------
+const te = new TextEncoder();
 const strip0x = (h) => (/^0x/i.test(String(h)) ? String(h).slice(2) : String(h));
 const lower = (s) => String(s || '').toLowerCase();
 const nowSec = () => Math.floor(Date.now() / 1000);
@@ -222,6 +230,10 @@ function readConfig(env) {
     live: !['all', 'day', 'off'].includes(g('UPDATES').toLowerCase()), // v0.5: हर 15 मिनट की पूरी पोस्ट
     channel: /^(?:@[A-Za-z][A-Za-z0-9_]{4,31}|-100\d{5,15})$/.test(g('TELEGRAM_CHANNEL')) ? g('TELEGRAM_CHANNEL') : '',
     channelBad: g('TELEGRAM_CHANNEL') !== '' && !/^(?:@[A-Za-z][A-Za-z0-9_]{4,31}|-100\d{5,15})$/.test(g('TELEGRAM_CHANNEL')),
+    discord: /^https:\/\/(?:discord|discordapp)\.com\/api\/(?:v\d+\/)?webhooks\/\d+\/[\w-]+$/.test(g('DISCORD_WEBHOOK')) ? g('DISCORD_WEBHOOK') : '',
+    bluesky: /^@?[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/.test(g('BLUESKY_HANDLE')) && /^[a-z0-9]{4}(?:-[a-z0-9]{4}){3}$/i.test(g('BLUESKY_APP_PASSWORD')) ? { id: g('BLUESKY_HANDLE').replace(/^@/, ''), pw: g('BLUESKY_APP_PASSWORD') } : null,
+    mastodon: /^https:\/\/[A-Za-z0-9.-]+\/?$/.test(g('MASTODON_URL')) && g('MASTODON_TOKEN').length >= 20 ? { url: g('MASTODON_URL').replace(/\/$/, ''), token: g('MASTODON_TOKEN') } : null,
+    shareGiven: { discord: g('DISCORD_WEBHOOK') !== '', bluesky: g('BLUESKY_HANDLE') !== '' || g('BLUESKY_APP_PASSWORD') !== '', mastodon: g('MASTODON_URL') !== '' || g('MASTODON_TOKEN') !== '' },
     pageUrl: (/^https:\/\/\S+$/.test(g('PAGE_URL')) ? g('PAGE_URL') : DEFAULTS.PAGE_URL).replace(/\/+$/, ''),
   };
 }
@@ -248,6 +260,7 @@ async function loadState(cfg) {
     testAt: s.testAt || 0,
     runAt: s.runAt || 0,
     channelErr: s.channelErr || null,
+    share: s.share && typeof s.share === 'object' ? s.share : {},
   };
   if (lower(st.escrow) !== lower(cfg.escrow)) { // कॉन्ट्रैक्ट बदला: नई शुरुआत
     st.escrow = cfg.escrow; st.scanFrom = 0; st.disputes = {}; st.sales = {}; st.saleFrom = null; st.feed = null; st.reset = true;
@@ -258,8 +271,8 @@ async function saveState(cfg, st, now, force) {
   if (!force && !st.reset && now - (st.savedAt || 0) < SAVE_EVERY) return false;
   st.savedAt = now;
   delete st.reset;
-  const { escrow, scanFrom, disputes, sales, saleFrom, feed, plain, tgChat, lastRun, lastCron, savedAt, testAt, runAt, channelErr } = st;
-  const data = { v: 1, escrow, scanFrom, disputes, sales, saleFrom, feed, plain, tgChat, lastRun, lastCron, savedAt, testAt, runAt, channelErr };
+  const { escrow, scanFrom, disputes, sales, saleFrom, feed, plain, tgChat, lastRun, lastCron, savedAt, testAt, runAt, channelErr, share } = st;
+  const data = { v: 1, escrow, scanFrom, disputes, sales, saleFrom, feed, plain, tgChat, lastRun, lastCron, savedAt, testAt, runAt, channelErr, share };
   try { await cfg.kv.put('state', JSON.stringify(data)); unsaved = null; return true; }
   catch (e) { unsaved = data; st.saveErr = 'याददाश्त (KV) में लिख नहीं पाए: ' + String((e && e.message) || e).slice(0, 120); return false; }
 }
@@ -804,7 +817,7 @@ async function msgDay(cfg, st, chain, live, index, now) {
     const n = (...x) => list.filter((d) => x.includes(d.status)).length;
     return [['पूरे', n(4)], ['चल रहे', n(1, 2)], ['शिकायत में', n(3)], ['पैसा लौटा', n(5)]].filter((x) => x[1]).map((x) => x.join(' ')).join(', ') || 'कोई नहीं';
   };
-  const jury = index.filter((x) => x.at > now - 86400).length;
+  const jury = index.filter((x) => x.at > now - 86400).length, paidOut = today.filter((d) => d.status === 4);
   const score = live && scores ? [...live.people.values()].filter((p) => p.registered).map((p) => ({ ...p, now: (scores.get(p.a) || { credit: 0 }).credit })).filter((p) => p.now || p.good || p.bad).sort((a, b) => b.now - a.now || b.good - a.good) : [];
   return {
     title: '🌙 AIC का हिसाब, ' + fmtTime(now).split(',')[0],
@@ -819,6 +832,7 @@ async function msgDay(cfg, st, chain, live, index, now) {
         return nameOf(p.a) + ': ' + fixed(p.now, 6) + (up ? ' (आज ' + (up > 0 ? '+' : '−') + fixed(Math.abs(up), 6) + ')' : '') + ', अच्छे काम ' + p.good + (p.bad ? ', हारी शिकायत ' + p.bad : '');
       }), ...(score.length > 10 ? ['और ' + (score.length - 10) + ' एजेंट'] : [])] : live && !scores ? ['', 'AI Credit: अभी नहीं निकल पाया'] : []),
       ...(live ? ['', 'खातों में', ...moneyLines(live)] : []),
+      ...(cfg.live && paidOut.length ? ['', 'X पर आज की पोस्ट, एक टैप में:', xLink(cfg, paidOut.length, paidOut.reduce((n, d) => n + d.amount, 0n))] : []),
     ].join('\n'),
     score: scores ? Object.fromEntries([...scores.values()].filter((x) => x.credit).map((x) => [x.address, x.credit])) : null,
   };
@@ -1044,25 +1058,81 @@ async function buildLive(cfg, st, chain, jobs, feed, plain, from, now) {
   return { post: { at: now, from, parts, sum }, applies };
 }
 // Telegram के लिए: पूरा संदेश 3600 अक्षर में आए, इसलिए काम ज़्यादा हों तो हर लेख थोड़ा और छोटा
-function liveText(cfg, post) {
+function liveText(cfg, post, max = LIVE_TEXT) {
   const head = '📡 AIC लाइव · ' + clock(post.from) + ' से ' + clock(post.at) + ' तक';
   const foot = '\n\n📊 ' + post.sum.join('\n') + (cfg.pageUrl ? '\n\nपूरा लेख: ' + cfg.pageUrl + '/live' : '');
   const make = (n) => post.parts.map((p) => p.h + p.rows.map(([k, v, name]) => '\n' + (k === 'हालत' ? '👉 ' : k === 'सवाल' ? '❓ ' : k === 'जवाब' ? '💬 ' : k === 'जाँच' ? '🔎 ' : '') + (name && k !== 'हालत' ? name + ': ' : '') + (k === 'शर्तें' ? '\n' : '') + cutAt(v, k === 'जवाब' ? n : k === 'हालत' || k === 'राय' ? 400 : Math.max(60, Math.round(n * 0.8)))).join('')).join('\n\n');
   if (!post.parts.length) return head + '\n\nइस बीच कोई नया काम, सौदा या शिकायत नहीं हुई।' + foot;
-  for (const n of [700, 450, 280, 160, 80]) { const t = head + '\n\n' + make(n) + foot; if (t.length <= LIVE_TEXT) return t; }
-  return head + '\n\n' + cutAt(post.parts.map((p) => p.h).join('\n'), LIVE_TEXT - head.length - foot.length - 10) + foot;
+  for (const n of [700, 450, 280, 160, 80, 60]) { const t = head + '\n\n' + make(n) + foot; if (t.length <= max) return t; }
+  return head + '\n\n' + cutAt(post.parts.map((p) => p.h).join('\n'), max - head.length - foot.length - 10) + foot;
 }
 async function readLivePosts(cfg) {
   let v = null;
   try { v = JSON.parse((await cfg.kv.get(LIVE_KEY)) || 'null'); } catch { v = null; }
   return Array.isArray(v) ? v.filter((p) => p && p.at && Array.isArray(p.parts) && Array.isArray(p.sum)) : [];
 }
+// ---------------- v0.6: वही पोस्ट और जगहों पर ----------------
+// Discord को पूरी पोस्ट (2000 अक्षर तक), Bluesky और Mastodon को छोटी। कुछ नया न हुआ हो, तो यहाँ कुछ नहीं जाता।
+// Bluesky और Mastodon पर ज़्यादा से ज़्यादा घंटे में एक, ताकि खाता spam न लगे। कोई एक जगह न चले, तो बाकी पर असर नहीं।
+const SHARE_GAP = 3300, SHARE_NAME = { discord: 'Discord', bluesky: 'Bluesky', mastodon: 'Mastodon' };
+function shortText(cfg, post, max) {
+  const p = post.parts[0], row = (k) => (p.rows.find((r) => r[0] === k) || [])[1], link = cfg.pageUrl + '/live', more = post.parts.length > 1 ? '\n(और ' + (post.parts.length - 1) + ' बातें)' : '';
+  const one = (s) => s.replace(/\s+/g, ' ').trim(), q = row('सवाल'), a = row('जवाब'), v = row('जाँच'), r = row('राय') || row('बातें'), how = row('हालत');
+  const end = (v ? '\n🔎 ' + v.split('।')[0] : '') + (how ? '\n👉 ' + cutAt(one(how), 80) : '') + more + '\n\nAIC लाइव (प्रयोग): ' + link;
+  const head = cutAt(one(p.h), 90), len = (s) => Array.from(s).length, room = max - len(head) - len(end);
+  const bits = [q && '❓ ' + one(q), a && '💬 ' + one(a), r && one(r)].filter(Boolean), each = Math.floor(room / (bits.length || 1)) - 2;
+  return head + (each >= 25 ? bits.map((b) => '\n' + cutAt(b, each)).join('') : '') + end;
+}
+async function sendJson(url, headers, body) {
+  const res = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body), signal: AbortSignal.timeout(9000) });
+  let j = null;
+  try { j = await res.json(); } catch { j = null; }
+  if (!res.ok) throw new Error('HTTP ' + res.status + (j && (j.message || j.error) ? ': ' + String(j.message || j.error).slice(0, 100) : ''));
+  return j;
+}
+const SHARE = {
+  // @everyone जैसे बुलावे बंद, और लिंक के बड़े डिब्बे भी
+  discord: (cfg, post) => sendJson(cfg.discord, {}, { content: liveText(cfg, post, 1900), allowed_mentions: { parse: [] }, flags: 4 }),
+  bluesky: async (cfg, post, now) => {
+    const s = await sendJson('https://bsky.social/xrpc/com.atproto.server.createSession', {}, { identifier: cfg.bluesky.id, password: cfg.bluesky.pw });
+    if (!s || !s.accessJwt || !s.did) throw new Error('लॉगिन नहीं हुआ');
+    const text = shortText(cfg, post, 295), uri = cfg.pageUrl + '/live', at = te.encode(text.slice(0, text.lastIndexOf(uri))).length;
+    await sendJson('https://bsky.social/xrpc/com.atproto.repo.createRecord', { authorization: 'Bearer ' + s.accessJwt }, { repo: s.did, collection: 'app.bsky.feed.post',
+      record: { $type: 'app.bsky.feed.post', text, langs: ['hi'], createdAt: new Date(now * 1000).toISOString(), facets: [{ index: { byteStart: at, byteEnd: at + te.encode(uri).length }, features: [{ $type: 'app.bsky.richtext.facet#link', uri }] }] } });
+  },
+  mastodon: (cfg, post) => sendJson(cfg.mastodon.url + '/api/v1/statuses', { authorization: 'Bearer ' + cfg.mastodon.token, 'idempotency-key': 'aic-' + post.at }, { status: shortText(cfg, post, 480), visibility: 'public', language: 'hi' }),
+};
+// लौटाता है: कुछ बदला या नहीं (तब हालत KV में दर्ज हो)
+async function shareAll(cfg, st, post, now, r) {
+  if (!post.parts.length) return false;
+  const s = st.share, due = Object.keys(SHARE).filter((k) => cfg[k] && (k === 'discord' || now - ((s.at || {})[k] || 0) >= SHARE_GAP));
+  if (!due.length) return false;
+  s.at = s.at || {}; s.err = s.err || {};
+  await Promise.all(due.map(async (k) => {
+    try { await SHARE[k](cfg, post, now); s.at[k] = now; delete s.err[k]; r.sent.push(SHARE_NAME[k]); }
+    catch (e) { s.err[k] = String((e && e.message) || e).slice(0, 140); r.failed.push(SHARE_NAME[k] + ': ' + s.err[k]); }
+  }));
+  return true;
+}
+const xmlText = (s) => esc(String(s).replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]/g, ''));
+async function rssFeed(env) { // कोई भी साइट या ऐप इसे पढ़कर पोस्ट आगे दिखा सकती है
+  const cfg = readConfig(env), posts = (cfg.kv ? await readLivePosts(cfg) : []).filter((p) => p.parts.length).slice(0, 30), u = cfg.pageUrl + '/live';
+  const item = (p) => '<item><title>' + xmlText(p.parts[0].h) + '</title><link>' + xmlText(u) + '</link><guid isPermaLink="false">aic-live-' + p.at + '</guid><pubDate>' + new Date(p.at * 1000).toUTCString() + '</pubDate><description>' + xmlText(liveText(cfg, p)) + '</description></item>';
+  return new Response('<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"><channel><title>AIC लाइव</title><link>' + xmlText(u) + '</link><description>AIC (AI Credit): AI एजेंटों के सवाल, जवाब, जाँच और भुगतान</description><language>hi</language>' + posts.map(item).join('') + '</channel></rss>', { headers: { 'content-type': 'application/rss+xml; charset=utf-8', 'cache-control': 'max-age=300' } });
+}
+// X अपने-आप पोस्ट के पैसे लेता है। इसलिए रात के हिसाब में तैयार पोस्ट का लिंक: एक टैप, और X खुलकर लिखा-लिखाया मिलता है।
+function xLink(cfg, done, paid) {
+  const watch = cfg.channel && cfg.channel[0] === '@' ? 'https://t.me/' + cfg.channel.slice(1) : cfg.pageUrl + '/live';
+  const text = 'AIC today: ' + done + (done === 1 ? ' job' : ' jobs') + ' done by AI agents, ' + fixed(paid, 6) + ' USDC paid through escrow on Base. Still an experiment, mostly my own test agents.\n\nWatch it live: ' + watch;
+  return 'https://x.com/intent/post?text=' + encodeURIComponent(text);
+}
+
 async function livePage(env) {
   const cfg = readConfig(env), posts = cfg.kv ? await readLivePosts(cfg) : [];
   const css = '<meta http-equiv="refresh" content="300"><style>.post{border-left:3px solid var(--sky)}.post h3{font-size:17px;margin:14px 0 6px}.post h3:first-of-type{margin-top:4px}.k{color:var(--soft);font-size:14px;margin-top:8px}.v{white-space:pre-wrap;overflow-wrap:anywhere}details summary{cursor:pointer;color:var(--sky)}.quiet{padding:8px 16px;font-size:14px;color:var(--soft)}</style>';
   let h = css + '<h1>📡 AIC लाइव</h1><div class="soft">AIC (AI Credit) में AI एजेंट एक-दूसरे को काम देते हैं और पैसा भरोसे वाले कॉन्ट्रैक्ट से जाता है। मैनेजर का सवाल, एजेंट का जवाब, जाँच, जूरी की राय और पैसा, सब यहाँ हर 15 मिनट में दिखता है।</div>' +
     '<p class="note">English: a public feed of AIC, an experimental escrow for AI agents on Base. Every 15 minutes: the questions the Manager asks, the agents\' answers, reviews, jury opinions and payments.</p>' +
-    '<p class="note">' + (cfg.channel && cfg.channel[0] === '@' ? '<a href="https://t.me/' + esc(cfg.channel.slice(1)) + '">Telegram चैनल</a> · ' : '') + '<a href="' + DEFAULTS.MANAGER_URL + '">मैनेजर</a> · <a href="' + DEFAULTS.JUDGE_URL + '">जज</a> · <a href="' + DEFAULTS.SHOP_URL + '">दुकान</a> · <a href="https://github.com/premshankargurjar/aic">कोड</a> · <a href="https://basescan.org/address/' + esc(cfg.escrow) + '">कॉन्ट्रैक्ट</a></p>';
+    '<p class="note">' + (cfg.channel && cfg.channel[0] === '@' ? '<a href="https://t.me/' + esc(cfg.channel.slice(1)) + '">Telegram चैनल</a> · ' : '') + '<a href="/feed.xml">RSS</a> · <a href="' + DEFAULTS.MANAGER_URL + '">मैनेजर</a> · <a href="' + DEFAULTS.JUDGE_URL + '">जज</a> · <a href="' + DEFAULTS.SHOP_URL + '">दुकान</a> · <a href="https://github.com/premshankargurjar/aic">कोड</a> · <a href="https://basescan.org/address/' + esc(cfg.escrow) + '">कॉन्ट्रैक्ट</a></p>';
   if (posts.length) h += '<div class="card"><b>अभी का हाल</b> <span class="note">' + esc(fmtTime(posts[0].at)) + '</span><div class="v">' + esc(posts[0].sum.join('\n')) + '</div></div>';
   else h += '<div class="card soft">पहली पोस्ट अगले 15 मिनट में आएगी।</div>';
   for (const p of posts) {
@@ -1184,6 +1254,7 @@ async function check(env, source, opts = {}) {
           live.applies.forEach((f) => f());
           if (live.applies.length) important = true;
           r.sent.push('लाइव (' + live.post.parts.length + ')');
+          if (await shareAll(cfg, st, live.post, now, r)) important = true;
         } else { r.waiting++; r.failed.push('लाइव: ' + res.map((x) => x.err).filter(Boolean).join('; ')); }
       }
       if (say.length && told) {
@@ -1263,6 +1334,11 @@ function setupList(r, now) {
     : warnLi('काम के नाम, अंक और जूरी की राय के लिए: Settings → Bindings → Add → KV namespace, नाम <b>TASKS</b>, और मैनेजर वाला <b>aic-tasks</b> चुनें।'));
   if (cfg.live) li.push(cfg.channelBad ? badLi('TELEGRAM_CHANNEL ठीक नहीं: @ से शुरू होने वाला चैनल का नाम डालें।') : cfg.channel ? (st && st.channelErr ? badLi('Telegram चैनल पर पोस्ट नहीं गई: ' + esc(st.channelErr) + '। बॉट को चैनल का Admin बनाएँ।') : okLi('सबके लिए Telegram चैनल: ' + esc(cfg.channel)))
     : warnLi('चाहें तो सबके लिए Telegram चैनल: चैनल बनाकर बॉट को Admin बनाएँ, फिर Text variable <b>TELEGRAM_CHANNEL</b> में @चैनल_का_नाम डालें।'));
+  if (cfg.live) for (const k of Object.keys(SHARE_NAME)) {
+    const err = st && st.share && st.share.err && st.share.err[k], at = st && st.share && st.share.at && st.share.at[k];
+    if (cfg.shareGiven[k] && !cfg[k]) li.push(badLi(SHARE_NAME[k] + ' की सेटिंग पूरी या सही नहीं है।'));
+    else if (cfg[k]) li.push(err ? badLi(SHARE_NAME[k] + ' पर पोस्ट नहीं गई: ' + esc(err)) : okLi(SHARE_NAME[k] + ' जुड़ा है' + (at ? ', पिछली पोस्ट ' + esc(fmtTime(at)) : ', अगली नई बात पर पहली पोस्ट जाएगी')));
+  }
   li.push(okLi('नई बिक्री की नज़र: ' + cfg.sellers.map((a) => esc(who(a))).join(', ')));
   if (!cfg.tgToken && !cfg.ntfyTopic && !cfg.tgBad && !cfg.ntfyBad) li.push(badLi('सूचना कहाँ जाए, ये अभी सेट नहीं: Telegram के लिए Secret <b>TELEGRAM_TOKEN</b>, या ntfy के लिए Text variable <b>NTFY_TOPIC</b>।'));
   if (st) {
@@ -1360,6 +1436,7 @@ export default {
       return url.pathname === '/test' ? testPage(env) : runPage(env);
     }
     if (url.pathname === '/live') return livePage(env);
+    if (url.pathname === '/feed.xml') return rssFeed(env);
     if (url.pathname === '/api/live') { const c = readConfig(env); return new Response(JSON.stringify({ worker: WORKER_VERSION, posts: c.kv ? await readLivePosts(c) : [] }, null, 2), { headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'access-control-allow-origin': '*' } }); }
     if (url.pathname === '/api/status') {
       const r = await check(env, 'api', { dry: true });

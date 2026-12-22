@@ -5,7 +5,7 @@ let pass = 0, fail = 0;
 const ok = (c, m) => { if (c) pass++; else { fail++; console.log('FAIL:', m); } };
 const SHOP = '0xee21ce7b6b7f123a2241eb17216afec89e8c9f48', AGB = '0x121c1135724a0259a4c560ccbd2a0af3a1e8f89f', MGR = '0xd701cba5cef6670605cc78bf31571d0bc7fa7153';
 const JUDGE = '0xd5c753c29c19486afb1ee5c9b5b6fef9682416e0', BUYER = '0x' + 'be'.repeat(20), OTHER = '0x' + '77'.repeat(20);
-const ESC = '0x0eb23b8c8248d578b3cee7acafb5d0b0d5f4c391', MC = '0xca11bde05977b3631167028862be2a173976ca11';
+const ESC = '0x6611f74ccc619555c7e5f1249919d30b3d3889db', MC = '0xca11bde05977b3631167028862be2a173976ca11';
 const TOKEN = '123456789:' + 'A'.repeat(35); // made up, so secret scanners do not mistake it for a real token
 const W = (x) => BigInt(x).toString(16).padStart(64, '0');
 const A = (a) => a.slice(2).padStart(64, '0');
@@ -31,7 +31,7 @@ function ethCall(to, data) {
     return '0x' + W(32) + W(n) + head + body;
   }
   if (to.toLowerCase() !== ESC) throw new Error('unknown target ' + to);
-  if (sel === SEL.VERSION) return strEnc('AICMarketV3-1.4');
+  if (sel === SEL.VERSION) return strEnc('AICMarketV3-1.5');
   if (sel === SEL.dealsCount) return '0x' + W(deals.length);
   if (sel === SEL.deals) return dealHex(deals[Number(BigInt('0x' + arg))]);
   if (sel === SEL.dealArbiter) return '0x' + A(JUDGE);
@@ -61,7 +61,7 @@ console.log = ((orig) => (...a) => { if (typeof a[0] === 'string' && a[0].starts
 for (let i = 0; i < 22; i++) deals.push(mk(i === 5 ? SHOP : AGB, MGR, 4, { createdAt: NOW - 3 * D, deliverBy: NOW - 2 * D }));
 deals.push(mk(AGB, MGR, 3, { createdAt: NOW - 10 * H, deliverBy: NOW + 14 * H, reviewBy: NOW + 14 * H, resolveBy: NOW + 6 * D }));
 deals.push(mk(AGB, OTHER, 4, { createdAt: NOW - 9 * H }));
-kv.set('state', JSON.stringify({ v: 1, escrow: '0x0eb23b8c8248d578B3cEE7aCafb5D0b0d5F4c391', scanFrom: 0, disputes: { 22: { first: NOW - 9 * H, last: NOW - 9 * H, resolveBy: NOW + 6 * D, lastDay: false, expired: false } }, tgChat: null, lastRun: null, lastCron: NOW - 900, savedAt: 0, testAt: 0, runAt: 0 }));
+kv.set('state', JSON.stringify({ v: 1, escrow: '0x6611f74ccc619555C7E5F1249919d30B3D3889db', scanFrom: 0, disputes: { 22: { first: NOW - 9 * H, last: NOW - 9 * H, resolveBy: NOW + 6 * D, lastDay: false, expired: false } }, tgChat: null, lastRun: null, lastCron: NOW - 900, savedAt: 0, testAt: 0, runAt: 0 }));
 let m = await cron();
 ok(m.length === 0, 'upgrade: no repeat of the known dispute, nothing for old finished deals: ' + JSON.stringify(m));
 ok(state().saleFrom === 24 && state().scanFrom === 22 && state().disputes['22'], 'upgrade: saleFrom set, dispute remembered');
@@ -126,7 +126,7 @@ const env2 = { ...env, SELLER: OTHER.toUpperCase().replace('0X', '0x'), STATE: {
 deals = [mk(OTHER, BUYER, 1), mk(SHOP, BUYER, 1)];
 m = await cron(env2); ok(m.length === 1 && /#0/.test(m[0]) && !m[0].includes('prem-s-gurjar'), 'SELLER picks the shop; no foreign link');
 html = await page('/', { ...env2, SELLER: '0x123' }); ok(html.includes('SELLER में कोई पता ठीक नहीं') && html.includes('Account 1'), 'bad SELLER is reported, default used');
-const js = JSON.parse(await page('/api/status', env2)); ok(js.worker === 'aic-alert-0.7' && js.sales.length === 1 && js.sales[0].status === 'Funded', 'api/status lists sales');
+const js = JSON.parse(await page('/api/status', env2)); ok(js.worker === 'aic-alert-0.8' && js.sales.length === 1 && js.sales[0].status === 'Funded', 'api/status lists sales');
 ok(![await page(), await page('/api/status')].some((x) => x.includes(TOKEN)), 'token never shown');
 console.log('pass', pass, 'fail', fail);
 if (fail) process.exitCode = 1;

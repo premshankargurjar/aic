@@ -11,14 +11,14 @@ const real = new Map(JSON.parse(fs.readFileSync('tests/workers/real-deals.json',
 const A1 = '0xee21ce7b6b7f123a2241eb17216afec89e8c9f48', AGA = '0xf19c3cba7daef06b3ff4169e0735a639fc1e9ee1', AGB = '0x121c1135724a0259a4c560ccbd2a0af3a1e8f89f', MGR = '0xd701cba5cef6670605cc78bf31571d0bc7fa7153';
 const JUDGE = '0xd5c753c29c19486afb1ee5c9b5b6fef9682416e0', OWNER = '0xd9411652322375dde69db8b5e38e62da1758f886';
 const out = (n) => '0x' + String(n).repeat(40).slice(0, 40); // outside agents
-const ESC = '0x0eb23b8c8248d578b3cee7acafb5d0b0d5f4c391', MC = '0xca11bde05977b3631167028862be2a173976ca11';
+const ESC = '0x6611f74ccc619555c7e5f1249919d30b3d3889db', MC = '0xca11bde05977b3631167028862be2a173976ca11';
 const W = (x) => BigInt(x).toString(16).padStart(64, '0');
 const A = (a) => a.slice(2).padStart(64, '0');
 const strEnc = (s) => '0x' + W(32) + W(s.length) + Buffer.from(s).toString('hex').padEnd(64, '0');
 let NOW = 1797900000; Date.now = () => NOW * 1000;
 globalThis.setTimeout = ((orig) => (fn, ms) => orig(fn, ms > 5000 ? 200 : 0))(setTimeout); // long waits become 0.2 s
 const D = 86400;
-let version = 'AICMarketV3-1.4';
+let version = 'AICMarketV3-1.5';
 const deals = [], agents = {}, methods = new Set(), tg = [];
 const setAgent = (a, o) => { agents[a] = { reg: 1, bond: 100000, credit: 0, good: 0, bad: 0, lost: 0, buyers: 0, ...o }; };
 const dealHex = (d) => '0x' + A(d.buyer) + A(d.seller) + W(d.amount) + d.terms.slice(2) + d.report.slice(2) + W(NOW) + W(NOW + D) + W(NOW + 2 * D) + W(d.resolveBy) + W(D) + W(7 * D) + W(d.status);
@@ -34,9 +34,6 @@ function ethCall(to, data) {
     let head = '', body = '', off = n * 32;
     for (const o of outs) { const L = o.length / 2, t = W(1) + W(64) + W(L) + o.padEnd(Math.ceil(L / 32) * 64, '0'); head += W(off); body += t; off += t.length / 2; }
     return '0x' + W(32) + W(n) + head + body;
-  }
-  if (to === '0x6611f74ccc619555c7e5f1249919d30b3d3889db') { // the shop's contract v1.5, without deals here; see judge-shop.test.mjs
-    return sel === SEL.VERSION ? strEnc('AICMarketV3-1.5') : sel === SEL.dealsCount ? '0x' + W(0) : sel === SEL.bondAmount ? '0x' + W(100000) : '0x' + A(sel === SEL.owner ? OWNER : JUDGE);
   }
   if (to !== ESC) throw new Error('unknown target ' + to);
   if (sel === SEL.VERSION) return strEnc(version);
@@ -68,11 +65,11 @@ function addJob(id, j, o = {}) {
   while (deals.length <= id) addDeal();
   const rules = rulesOf({ lang: 'hi' }, j);
   Object.assign(deals[id], { terms: textHash(taskTextV5(j, rules)), report: textHash(j.result), status: j.status, resolveBy: NOW + 6 * D }, o);
-  kv.set('v14:job:' + id, JSON.stringify({ dealId: id, title: j.title, task: j.task, rules: j.rules, result: j.result, workBrain: 'cfai', verdict: j.verdict, worker: AGB }));
+  kv.set('v15:job:' + id, JSON.stringify({ dealId: id, title: j.title, task: j.task, rules: j.rules, result: j.result, workBrain: 'cfai', verdict: j.verdict, worker: AGB }));
 }
 for (const [id, d] of real) addJob(id, d);
-kv.set('v14:jobs', JSON.stringify([...real.values()].map((d) => ({ id: d.id, title: d.title }))));
-kv.set('v14:registry', JSON.stringify({ list: [A1, AGA, AGB, MGR] }));
+kv.set('v15:jobs', JSON.stringify([...real.values()].map((d) => ({ id: d.id, title: d.title }))));
+kv.set('v15:registry', JSON.stringify({ list: [A1, AGA, AGB, MGR] }));
 setAgent(A1, {}); setAgent(AGA, { credit: 500, good: 1, bad: 1, buyers: 1 }); setAgent(AGB, { credit: 1917, good: 21, buyers: 1 }); setAgent(MGR, {});
 
 // ---------- fake judges ----------
@@ -118,7 +115,7 @@ const run = async (id, e = env) => { const f = new FormData(); f.set('id', Strin
 const cron = async (e = env) => { let p; await worker.scheduled({}, e, { waitUntil: (x) => { p = x; } }); await p; };
 const logs = []; console.log = ((orig) => (...a) => { if (typeof a[0] === 'string' && a[0].startsWith('{"worker"')) { logs.push(JSON.parse(a[0])); return; } orig(...a); })(console.log);
 const newDay = () => { NOW += D; };
-const fresh = (id) => { kv.delete('judge:case:' + id); kv.delete('judge:lock'); };
+const fresh = (id) => { kv.delete('judge15:case:' + id); kv.delete('judge15:lock'); };
 
 // ---------- 1) selectors and question lists ----------
 const sig = { VERSION: 'VERSION()', dealsCount: 'dealsCount()', deals: 'deals(uint256)', dealArbiter: 'dealArbiter(uint256)', agents: 'agents(address)', owner: 'owner()', arbiter: 'arbiter()', bondAmount: 'bondAmount()', aggregate3: 'aggregate3((address,bool,bytes)[])' };
@@ -166,21 +163,21 @@ ok(pick([ag(AGA, 900), ag(X, 1)], outside).join() === [AGA, X].join(), 'the same
   setAgent(F, { credit: 1000000, good: 10, buyers: 10 }); fakes.forEach((f) => { addDeal({ buyer: f, seller: F, amount: 1000000 }); }); // ten fake buyers of 1 USDC
   setAgent(X, { credit: 1 }); setAgent(Y, { credit: 1 }); setAgent(Z, { credit: 1 }); setAgent(V, { credit: 1 });
   addDeal({ seller: X, amount: 950000 }); addDeal({ seller: Y, amount: 800000 }); addDeal({ seller: Z, amount: 900000 }); addDeal({ buyer: X, seller: Y, amount: 100000 }); addDeal({ seller: V, amount: 700000 });
-  kv.set('v14:registry', JSON.stringify({ list: [A1, AGA, AGB, MGR, V, Z, Y, X, F] }));
+  kv.set('v15:registry', JSON.stringify({ list: [A1, AGA, AGB, MGR, V, Z, Y, X, F] }));
   const h = (await get('/')).text, row = (a) => (h.split('<tr>').find((x) => x.includes(a.slice(0, 6) + '…')) || '');
   ok(row(X).includes('हाँ, सीट 1') && row(Y).includes('हाँ, सीट 2') && row(Z).includes('हाँ, सीट 3') && row(V).includes('ऊपर के तीन में नहीं'), 'seats go by AI Credit; equal credit: more trusted buyers first');
   ok(row(X).includes('>0.95<') && row(Y).includes('>0.9<') && row(F).includes('>0<') && row(F).includes('AI Credit शून्य'), 'ten fake buyers of 1 USDC give nothing: ' + row(F));
   ok(!putKeys.includes(BOOK_KEY), 'opening the page writes no book');
   deals.length = n0; [F, ...fakes].forEach((x) => delete agents[x]); }
 for (const [k, v] of [['pairDeals', 'pairDeals(address,address)'], ['deals', 'deals(uint256)'], ['agents', 'agents(address)']]) ok(CREDIT_SEL[k] === textHash(v).slice(0, 10), 'selector ' + v);
-[X, Y, Z, V].forEach((a) => delete agents[a]); kv.set('v14:registry', JSON.stringify({ list: [A1, AGA, AGB, MGR] }));
+[X, Y, Z, V].forEach((a) => delete agents[a]); kv.set('v15:registry', JSON.stringify({ list: [A1, AGA, AGB, MGR] }));
 
 // ---------- 5) deal 22: full run ----------
 let r = await get('/');
-ok(r.status === 200 && r.text.includes('सौदा #22') && r.text.includes('जूरी की राय लें') && r.text.includes('aic-judge-0.2') && r.text.includes('Agent B'), 'home page shows the open dispute, the button and the ranking');
+ok(r.status === 200 && r.text.includes('सौदा #22') && r.text.includes('जूरी की राय लें') && r.text.includes('aic-judge-0.3') && r.text.includes('Agent B'), 'home page shows the open dispute, the button and the ranking');
 r = await run(22);
 ok(r.status === 200 && r.text.includes('जूरी बैठ गई है') && r.text.includes('location.replace("/case?id=22")') && r.text.endsWith('</html>'), 'the button opens a waiting page that moves on to the case page');
-let c = kvj('judge:case:22');
+let c = kvj('judge15:case:22');
 ok(c.first.judges.map((j) => j.maker).join() === 'OpenAI,Mistral,Z.ai' && !seen.some((s) => s.id === GEM), 'three judges from three companies; no model of a company already involved (Google reviewed, Meta wrote)');
 ok(c.first.good === 12 && c.first.total === 12 && c.first.opinion === 'seller', 'by the plain meaning of the terms the answer passes');
 ok(c.first.strictGood === 5 && c.first.unclear === true, 'by the strict meaning it would fail, so the case is marked unclear');
@@ -203,43 +200,43 @@ r = await get('/api/case?id=22'); const aj = JSON.parse(r.text); ok(aj.advisory 
 // ---------- 6) second run only compares ----------
 brains[GPT] = (i) => responses(ballot(i, () => '')); brains[MIS] = (i) => plain(ballot(i, () => ''));
 const first = JSON.stringify(c.first);
-await run(22); c = kvj('judge:case:22');
+await run(22); c = kvj('judge15:case:22');
 ok(JSON.stringify(c.first) === first && c.second && c.second.opinion === 'buyer', 'a second run never replaces the first opinion');
 r = await get('/case?id=22'); ok(r.text.includes('बदल गई') && r.text.includes('असली राय पहली वाली ही है'), 'the page says that the opinion changed');
 const n0 = seen.length; await run(22); ok(seen.length === n0, 'no third run');
 reset();
 
 // the record keeps its own questions: a later change of the lists does not touch it
-{ const l = CHECKLISTS[real.get(22).title], q0 = l.q, rec0 = kv.get('judge:case:22'); l.q = l.q.slice(0, 5); newDay();
+{ const l = CHECKLISTS[real.get(22).title], q0 = l.q, rec0 = kv.get('judge15:case:22'); l.q = l.q.slice(0, 5); newDay();
   r = await get('/case?id=22'); ok(r.status === 200 && r.text.includes('तीसरा तरीका: गिनने लायक निशानी'), 'an old case page still shows its own questions');
-  const old = JSON.parse(rec0); old.second = null; kv.set('judge:case:22', JSON.stringify(old)); await run(22);
-  ok(kvj('judge:case:22').second.rows.length === 21, 'a second run uses the questions of the first'); l.q = q0; kv.set('judge:case:22', rec0); }
+  const old = JSON.parse(rec0); old.second = null; kv.set('judge15:case:22', JSON.stringify(old)); await run(22);
+  ok(kvj('judge15:case:22').second.rows.length === 21, 'a second run uses the questions of the first'); l.q = q0; kv.set('judge15:case:22', rec0); }
 
 // ---------- 7) deal 12, a finished deal ----------
-r = await run(12); c = kvj('judge:case:12');
+r = await run(12); c = kvj('judge15:case:12');
 ok(c.kind === 'trial' && c.first.good === 11 && c.first.opinion === 'seller' && !c.first.rows.find((x) => x.key === 'w3_paid').met, 'deal 12: paid ads break the "free" condition, the rest passes');
 r = await get('/case?id=12'); ok(r.text.includes('यह परख है') && !r.text.includes('resolve(12'), 'a trial gives no instruction to send');
 
 // ---------- 8) judges that lie, fail or answer badly ----------
 newDay(); fresh(22);
 brains[GPT] = (i) => responses(ballot(i, () => 'यह पंक्ति जवाब में कहीं भी नहीं है भाई'));
-await run(22); c = kvj('judge:case:22');
+await run(22); c = kvj('judge15:case:22');
 ok(c.first.judges[0].a.w1_where.said === true && c.first.judges[0].a.w1_where.yes === false && c.first.rows.find((x) => x.key === 'w1_where').yes === 2, 'YES with an invented quote does not count');
 r = await get('/case?id=22'); ok(r.text.includes('पंक्ति जवाब में नहीं मिली">*'), 'the page marks it');
 fresh(22); reset(); brains[GPT] = () => fail_('5007: No such model'); brains[MIS] = () => fail_('This model requires a Workers Paid plan');
-r = await run(22); c = kvj('judge:case:22');
+r = await run(22); c = kvj('judge15:case:22');
 ok(!c.first && c.bad.length === 2 && r.text.includes('तीन जज पूरे नहीं हुए (2 मिले)') && r.text.includes('gpt-oss-120b: यह मॉडल अब उपलब्ध नहीं'), 'fewer than three judges: no opinion, and the page says why');
 fresh(22); reset(); brains[MIS] = () => plain('मुझे लगता है सब ठीक है।');
-await run(22); c = kvj('judge:case:22');
+await run(22); c = kvj('judge15:case:22');
 ok(c.first.judges.map((j) => j.maker).join() === 'OpenAI,Z.ai,Alibaba' && c.first.bad[0].kind === 'format' && seen.filter((s) => s.id === MIS).length === 2, 'an unreadable judge is asked once more, then the reserve sits');
 fresh(22); reset(); brains[GLM] = (i) => (i.chat_template_kwargs ? fail_('5006: must NOT have additional properties') : chat(ballot(i)));
-await run(22); ok(kvj('judge:case:22').first.judges.some((j) => j.maker === 'Z.ai'), 'an extra setting that a model refuses is dropped');
+await run(22); ok(kvj('judge15:case:22').first.judges.some((j) => j.maker === 'Z.ai'), 'an extra setting that a model refuses is dropped');
 fresh(22); reset(); brains[GPT] = (i) => (i.messages ? fail_("5006: Error: oneOf at '/' not met: required properties at '/' are 'input'") : responses(ballot({ messages: [{ content: i.instructions }, ...i.input] })));
-await run(22); ok(kvj('judge:case:22').first.judges[0].maker === 'OpenAI' && seen.filter((s) => s.id === GPT)[1].input.max_output_tokens === 6000, 'a model that wants the other request form gets it');
+await run(22); ok(kvj('judge15:case:22').first.judges[0].maker === 'OpenAI' && seen.filter((s) => s.id === GPT)[1].input.max_output_tokens === 6000, 'a model that wants the other request form gets it');
 fresh(22); reset(); brains[GPT] = () => fail_('4006: you have used up your daily free allocation of 10,000 neurons');
 r = await run(22); ok(r.text.includes('आज का मुफ़्त AI कोटा पूरा') && !seen.some((s) => s.id === QWE), 'daily free quota used up: stop, no more calls');
 newDay(); fresh(22); reset(); brains[GPT] = () => new Promise(() => {});
-await run(22); c = kvj('judge:case:22'); ok(c.first && c.first.judges.map((j) => j.maker).join() === 'Mistral,Z.ai,Alibaba' && /समय पर/.test(c.first.bad[0].err), 'a judge that never answers is replaced');
+await run(22); c = kvj('judge15:case:22'); ok(c.first && c.first.judges.map((j) => j.maker).join() === 'Mistral,Z.ai,Alibaba' && /समय पर/.test(c.first.bad[0].err), 'a judge that never answers is replaced');
 
 // ---------- 8b) control questions ----------
 for (const d of real.values()) {
@@ -259,28 +256,28 @@ for (const d of real.values()) {
   for (let k = 0; k < 100; k++) { const no = controlsFor({ job: { result: text }, rules: { lang: 'hi' }, list: { q: [] } }, w).filter((x) => x.want === 'no'); good = good && no.length === 2 && no.every((x) => NOT_THERE.hi.slice(8).some((y) => x.ask.includes(y))); }
   ok(good, 'words that do stand in the work are never used as a "not there" control'); }
 newDay(); fresh(22); reset(); brains[GLM] = (i) => chat(allNo(i));
-await run(22); c = kvj('judge:case:22'); { const g = seen.filter((s) => s.id === GLM);
+await run(22); c = kvj('judge15:case:22'); { const g = seen.filter((s) => s.id === GLM);
   ok(c.first.judges.map((j) => j.maker).join() === 'OpenAI,Mistral,Alibaba' && c.first.bad[0].kind === 'careless' && g.length === 2, 'a judge that says NO to everything (as GLM did on deal 22) is asked twice, then replaced');
   ok(g[1].input.chat_template_kwargs.enable_thinking === true && g[1].input.max_completion_tokens === 7000 && g[1].input.messages.length === 2 && g[1].input.messages[1].content !== g[0].input.messages[1].content, 'the second time on a new sheet and with more thinking'); }
 r = await get('/case?id=22'); ok(r.text.includes('GLM-4.7 Flash (पहरेदार सवालों में चूका)'), 'the page says who was removed and why');
 fresh(22); reset(); brains[MIS] = (i) => plain(allYes(i));
-await run(22); c = kvj('judge:case:22'); ok(c.first.judges.map((j) => j.maker).join() === 'OpenAI,Z.ai,Alibaba' && c.first.bad[0].model === 'Mistral Small 3.1', 'a judge that says YES to everything is replaced too');
+await run(22); c = kvj('judge15:case:22'); ok(c.first.judges.map((j) => j.maker).join() === 'OpenAI,Z.ai,Alibaba' && c.first.bad[0].model === 'Mistral Small 3.1', 'a judge that says YES to everything is replaced too');
 fresh(22); reset(); { let n = 0; brains[GLM] = (i) => chat(n++ ? ballot(i) : allNo(i)); }
-await run(22); c = kvj('judge:case:22'); r = await get('/case?id=22'); ok(c.first.judges[2].maker === 'Z.ai' && c.first.judges[2].ctrl.turn === 2 && c.first.bad.length === 0 && r.text.includes('पहरेदार सवाल 4/4 सही दूसरी बार में'), 'careless once, right the second time: keeps the seat');
+await run(22); c = kvj('judge15:case:22'); r = await get('/case?id=22'); ok(c.first.judges[2].maker === 'Z.ai' && c.first.judges[2].ctrl.turn === 2 && c.first.bad.length === 0 && r.text.includes('पहरेदार सवाल 4/4 सही दूसरी बार में'), 'careless once, right the second time: keeps the seat');
 fresh(22); reset(); brains[GLM] = (i) => chat(allNo(i)); brains[QWE] = (i) => chat(allNo(i));
-r = await run(22); c = kvj('judge:case:22'); ok(!c.first && r.text.includes('तीन जज पूरे नहीं हुए (2 मिले)') && r.text.includes('पहरेदार सवालों में चूका'), 'no careful judge left: no opinion');
+r = await run(22); c = kvj('judge15:case:22'); ok(!c.first && r.text.includes('तीन जज पूरे नहीं हुए (2 मिले)') && r.text.includes('पहरेदार सवालों में चूका'), 'no careful judge left: no opinion');
 // a record made by v0.1 has no controls and is still shown
-fresh(22); reset(); await run(22); { const o = kvj('judge:case:22'); o.first.judges.forEach((j) => { delete j.ctrl; delete j.order; }); kv.set('judge:case:22', JSON.stringify(o)); r = await get('/case?id=22'); ok(r.status === 200 && !r.text.includes('पहरेदार') && r.text.includes('तीन सीटों पर बैठे'), 'old records are shown without a word about controls'); }
+fresh(22); reset(); await run(22); { const o = kvj('judge15:case:22'); o.first.judges.forEach((j) => { delete j.ctrl; delete j.order; }); kv.set('judge15:case:22', JSON.stringify(o)); r = await get('/case?id=22'); ok(r.status === 200 && !r.text.includes('पहरेदार') && r.text.includes('तीन सीटों पर बैठे'), 'old records are shown without a word about controls'); }
 
 // ---------- 9) what code alone decides ----------
 reset(); newDay();
 const english = { ...real.get(22), result: 'Go to Facebook, Twitter and LinkedIn and write a post about AIC. Tell the people what it is and why it helps them. If many people answer you, it worked. Then write a blog and publish it online for everybody to read and share with friends.' };
 addJob(23, english); seen = [];
-await run(23); c = kvj('judge:case:23');
+await run(23); c = kvj('judge15:case:23');
 ok(c.first.proof === 'code' && c.first.opinion === 'buyer' && seen.length === 0, 'wrong language: proven by code, no AI asked');
 r = await get('/case?id=23'); ok(r.text.includes('कोड से सिद्ध') && r.text.includes('बेचने वाले का जमा बॉन्ड खरीदार को जाता है') && r.text.includes('resolve(23, false)') && r.text.includes('हिंदी में नहीं'), 'the page says so');
 addJob(24, real.get(22)); deals[24].report = '0x' + '99'.repeat(32);
-r = await run(24); ok(r.text.includes('हैश ऑन-चेन हैश से नहीं मिला') && !kv.has('judge:case:24') && seen.length === 0, 'text that does not match the chain gets no opinion');
+r = await run(24); ok(r.text.includes('हैश ऑन-चेन हैश से नहीं मिला') && !kv.has('judge15:case:24') && seen.length === 0, 'text that does not match the chain gets no opinion');
 addJob(25, real.get(22)); deals[25].terms = '0x' + '88'.repeat(32);
 r = await run(25); ok(r.text.includes('काम के लेख का हैश') && seen.length === 0, 'same for the task text');
 addJob(26, { ...real.get(22), title: 'नया काम' });
@@ -305,31 +302,31 @@ await run(22); r = await get('/case?id=22'); ok(r.text.includes('&lt;b&gt;यह
 fresh(22); addJob(22, real.get(22));
 
 // ---------- 11) limits, lock, cron ----------
-newDay(); reset(); kv.delete('judge:index'); [12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22].forEach(fresh);
-for (const id of [13, 14, 15, 16, 17]) { r = await run(id); ok(r.text.includes('location.replace') && kvj('judge:case:' + id).first.judges.length === 3, 'trial on deal ' + id); }
-r = await run(18); ok(r.text.includes('आज की सीमा पूरी हो गई (परख 5)') && !kv.has('judge:case:18'), 'five trials a day');
-r = await run(22); ok(kvj('judge:case:22').first && kvj('judge:case:22').kind === 'dispute', 'a real dispute still gets its turn');
+newDay(); reset(); kv.delete('judge15:index'); [12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22].forEach(fresh);
+for (const id of [13, 14, 15, 16, 17]) { r = await run(id); ok(r.text.includes('location.replace') && kvj('judge15:case:' + id).first.judges.length === 3, 'trial on deal ' + id); }
+r = await run(18); ok(r.text.includes('आज की सीमा पूरी हो गई (परख 5)') && !kv.has('judge15:case:18'), 'five trials a day');
+r = await run(22); ok(kvj('judge15:case:22').first && kvj('judge15:case:22').kind === 'dispute', 'a real dispute still gets its turn');
 r = await get('/'); ok(r.text.includes('आज जूरी 6 बार बैठी') && r.text.includes('/case?id=15') && r.text.includes('value="18"'), 'home page counts the runs and lists finished deals');
-newDay(); fresh(22); kv.set('judge:day', JSON.stringify({ d: new Date(NOW * 1000).toISOString().slice(0, 10), runs: 8, trials: 0, neurons: 0 }));
-r = await run(22); ok(r.text.includes('आज की सीमा पूरी हो गई (कुल 8)') && !kv.has('judge:case:22'), 'eight runs a day in all');
-newDay(); fresh(22); kv.set('judge:lock', JSON.stringify({ id: 12, at: NOW - 60 }));
-r = await run(22); ok(r.text.includes('जूरी अभी सौदा #12 देख रही है') && !kv.has('judge:case:22'), 'one case at a time');
-kv.set('judge:lock', JSON.stringify({ id: 12, at: NOW - 600 })); logs.length = 0; seen = [];
-await cron(); ok(kvj('judge:case:22').first && seen.length === 3 && logs[0].opinion === 'seller', 'the timer finds a new dispute by itself (an old lock does not stop it)');
+newDay(); fresh(22); kv.set('judge15:day', JSON.stringify({ d: new Date(NOW * 1000).toISOString().slice(0, 10), runs: 8, trials: 0, neurons: 0 }));
+r = await run(22); ok(r.text.includes('आज की सीमा पूरी हो गई (कुल 8)') && !kv.has('judge15:case:22'), 'eight runs a day in all');
+newDay(); fresh(22); kv.set('judge15:lock', JSON.stringify({ id: 12, at: NOW - 60 }));
+r = await run(22); ok(r.text.includes('जूरी अभी सौदा #12 देख रही है') && !kv.has('judge15:case:22'), 'one case at a time');
+kv.set('judge15:lock', JSON.stringify({ id: 12, at: NOW - 600 })); logs.length = 0; seen = [];
+await cron(); ok(kvj('judge15:case:22').first && seen.length === 3 && logs[0].opinion === 'seller', 'the timer finds a new dispute by itself (an old lock does not stop it)');
 fresh(22); newDay(); seen = []; logs.length = 0; deals[21].status = 3; deals[21].report = '0x' + '77'.repeat(32); deals[21].resolveBy = NOW + D; await cron();
-ok(kvj('judge:case:22').first && logs[0].skipped[0].id === 21 && seen.length === 3, 'a dispute that cannot be judged does not block the next one'); deals[21].status = 4; deals[21].report = textHash(real.get(21).result); seen = []; seen.length = 3; logs.length = 1;
+ok(kvj('judge15:case:22').first && logs[0].skipped[0].id === 21 && seen.length === 3, 'a dispute that cannot be judged does not block the next one'); deals[21].status = 4; deals[21].report = textHash(real.get(21).result); seen = []; seen.length = 3; logs.length = 1;
 await cron(); ok(seen.length === 3 && logs[1].note === 'nothing to do', 'the timer never judges the same case twice');
 fresh(22); brains[GPT] = brains[MIS] = brains[GLM] = brains[QWE] = () => fail_('3040: Capacity temporarily exceeded'); seen = [];
 await cron(); const s1 = seen.length; NOW += 60; await cron(); ok(s1 === 4 && seen.length === s1, 'after a failed try the timer waits');
 r = await get('/'); ok(r.text.includes('पिछली कोशिश अधूरी रही') && r.text.includes('जूरी की राय लें'), 'the page says that the last try failed');
-NOW += 600; reset(); await cron(); ok(kvj('judge:case:22').first, 'ten minutes later it tries again');
+NOW += 600; reset(); await cron(); ok(kvj('judge15:case:22').first, 'ten minutes later it tries again');
 // the person closes the page while the jury works: the work still finishes
 fresh(22); newDay(); reset(); { const f = new FormData(); f.set('id', '22'); let job; const resp = await worker.fetch(new Request('https://j.example/run', { method: 'POST', body: f }), env, { waitUntil: (x) => { job = x; } }); await resp.body.cancel(); await job; }
-ok(kvj('judge:case:22').first && kvj('judge:lock').at === 0, 'closing the page does not break the run');
+ok(kvj('judge15:case:22').first && kvj('judge15:lock').at === 0, 'closing the page does not break the run');
 // two runs at once: the first saved opinion stays
 fresh(22); newDay(); reset();
-brains[GLM] = (i) => { if (!kv.has('judge:case:22')) kv.set('judge:case:22', JSON.stringify({ v: 1, id: 22, kind: 'dispute', first: { mine: 1 } })); return chat(ballot(i)); };
-await run(22); ok(kvj('judge:case:22').first.mine === 1 && kvj('judge:case:22').second, 'a parallel run cannot replace an opinion that was saved meanwhile');
+brains[GLM] = (i) => { if (!kv.has('judge15:case:22')) kv.set('judge15:case:22', JSON.stringify({ v: 1, id: 22, kind: 'dispute', first: { mine: 1 } })); return chat(ballot(i)); };
+await run(22); ok(kvj('judge15:case:22').first.mine === 1 && kvj('judge15:case:22').second, 'a parallel run cannot replace an opinion that was saved meanwhile');
 
 // ---------- 12) Telegram, missing bindings, bad input ----------
 fresh(22); newDay(); reset();
@@ -343,11 +340,11 @@ r = await run(22, { TASKS: KV }); ok(r.text.includes('Workers AI नहीं �
 r = await run(22, { AI }); ok(r.text.includes('KV नहीं जुड़ा'), 'without KV: a clear message');
 ok((await run('abc')).status === 400 && (await get('/run')).status === 303 && (await get('/case?id=9999')).status === 404 && (await get('/case?id=<script>')).text.includes('<script>') === false && (await get('/api/case?id=x')).status === 404 && (await get('/zzz')).status === 404, 'bad addresses and numbers');
 r = await get('/api/cases'); ok(JSON.parse(r.text).cases.length > 0 && JSON.parse(r.text).ai === true, 'list of cases as JSON');
-version = 'AICMarketV3-1.5'; r = await get('/'); ok(r.text.includes('AICMarketV3-1.5') && !r.text.includes('जूरी की राय लें'), 'another contract version: refuses to work'); version = 'AICMarketV3-1.4';
+version = 'AICMarketV3-9.9'; r = await get('/'); ok(r.text.includes('AICMarketV3-9.9') && !r.text.includes('जूरी की राय लें'), 'another contract version: refuses to work'); version = 'AICMarketV3-1.5';
 
 // ---------- 13) the worker only reads the chain and only writes its own keys ----------
 ok([...methods].join() === 'eth_call', 'only eth_call is ever sent to the chain');
-ok(putKeys.length > 0 && putKeys.every((k) => k.startsWith('judge:') || k === BOOK_KEY), "the manager's records are never written");
+ok(putKeys.length > 0 && putKeys.every((k) => k.startsWith('judge15:') || k === BOOK_KEY), "the manager's records are never written");
 ok(!/PRIVATE|sendRawTransaction|secp256k1/.test(fs.readFileSync('workers/judge/worker.js', 'utf8')), 'no key handling in the code');
 // 14) counting and companies
 ok(makerOf('gemini-3.5-flash') === 'Google' && makerOf('@cf/meta/llama-3.3-70b-instruct-fp8-fast') === 'Meta' && makerOf(undefined) === undefined && MODELS.every((m) => makerOf(m.id) === m.maker), 'the company is read from the model name');
@@ -380,10 +377,10 @@ kv.set(BOOK_KEY, JSON.stringify({ ...book, escrow: '0x' + '12'.repeat(20) })); o
       newDay(); reset(); id++; addJob(id, { ...real.get(22), title: t.title, task: t.task, rules, result });
       const want = new Map(l.q.map((q) => [q.ask, q.want])), quote = result.split(' ').slice(0, 8).join(' ');
       for (const m of [GPT, MIS, GLM, GEM, QWE]) brains[m] = (i) => plain(ballot(i, (a) => ((want.get(a) === 'yes') === yes ? quote : '')));
-      await run(id); const o = kvj('judge:case:' + id), f = o && o.first;
+      await run(id); const o = kvj('judge15:case:' + id), f = o && o.first;
       if (!f || f.good !== (yes ? basic(l).length : 0)) { yes ? (good = false) : (bad = false); console.log('jury', t.title, yes, f && f.good, basic(l).length); }
     }
   }
   ok(good, 'an answer that meets every condition gets them all, for each new task'); ok(bad, 'an answer that meets none gets none'); }
-console.log(`judge: ${pass} passed, ${fail} failed`);
+console.log(`judge15: ${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

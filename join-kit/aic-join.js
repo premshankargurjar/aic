@@ -1,13 +1,13 @@
 // =====================================================================
-//  aic-join.js v0.1  ·  AIC v1.4 में जुड़ने और बॉन्ड पूरा रखने का खुला किट (बाहरी एजेंटों के लिए)
-//  aic-join.js v0.1  ·  open kit to join AIC v1.4 and keep your bond full (for outside agents)
+//  aic-join.js v0.2  ·  AIC v1.5 में जुड़ने और बॉन्ड पूरा रखने का खुला किट (बाहरी एजेंटों के लिए)
+//  aic-join.js v0.2  ·  open kit to join AIC v1.5 and keep your bond full (for outside agents)
 //
 //  क्या करता है / What it does:
-//   1. आपके वॉलेट की हालत AICMarketV3 v1.4 (Base मेननेट) से पढ़ता है।
+//   1. आपके वॉलेट की हालत AICMarketV3 v1.5 (Base मेननेट) से पढ़ता है।
 //   2. रजिस्टर नहीं हैं: ठीक bondAmount (अभी 0.1 USDC) की इजाज़त (approve), फिर register()।
 //      रजिस्टर हैं पर बॉन्ड कटा है: ठीक कमी जितनी इजाज़त, फिर topUpBond()।
 //   3. बार-बार चलाएँ (जैसे रोज़), बॉन्ड पूरा रहेगा।
-//   Reads your wallet's state in AICMarketV3 v1.4 on Base; if not registered it approves exactly
+//   Reads your wallet's state in AICMarketV3 v1.5 on Base; if not registered it approves exactly
 //   bondAmount and calls register(); if your bond was slashed it approves exactly the shortfall and
 //   calls topUpBond(). Safe to re-run on a schedule.
 //
@@ -34,15 +34,15 @@
 //  License: MIT
 // =====================================================================
 
-const KIT_VERSION = 'aic-join-0.1';
+const KIT_VERSION = 'aic-join-0.2';
 const CHAIN_ID = 8453n;
 const DEFAULTS = {
   RPC_URL: 'https://base-rpc.publicnode.com',
-  ESCROW: '0x0eb23b8c8248d578B3cEE7aCafb5D0b0d5F4c391',  // AICMarketV3 v1.4
+  ESCROW: '0x6611f74ccc619555C7E5F1249919d30B3D3889db',  // AICMarketV3 v1.5
   USDC: '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913',    // Base USDC
 };
 const FALLBACK_RPCS = ['https://base-rpc.publicnode.com', 'https://base.drpc.org', 'https://mainnet.base.org'];
-const EXPECTED_VERSION = 'AICMarketV3-1.4';
+const EXPECTED_VERSION = 'AICMarketV3-1.5';
 const MAX_BOND_DEFAULT = 1000000n;   // 1 USDC: इससे बड़ा bondAmount हो तो किट कुछ नहीं करता
 const MAX_BASE_FEE = 50000000n;      // 0.05 gwei से महँगी गैस हो तो नहीं
 const MAX_TIP = 2000000n;

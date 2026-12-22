@@ -8,7 +8,7 @@ const ok = (c, m) => { if (c) pass++; else { fail++; console.log('FAIL:', m); } 
 const SHOP = '0xee21ce7b6b7f123a2241eb17216afec89e8c9f48', AGA = '0xf19c3cba7daef06b3ff4169e0735a639fc1e9ee1', AGB = '0x121c1135724a0259a4c560ccbd2a0af3a1e8f89f';
 const MGR = '0xd701cba5cef6670605cc78bf31571d0bc7fa7153', JUDGE = '0xd5c753c29c19486afb1ee5c9b5b6fef9682416e0', OWNER = '0xd9411652322375dde69db8b5e38e62da1758f886';
 const BUYER = '0x' + 'be'.repeat(20), OUT = '0x' + '77'.repeat(20), NEWA = '0x' + 'ab'.repeat(20);
-const ESC = '0x0eb23b8c8248d578b3cee7acafb5d0b0d5f4c391', MC = '0xca11bde05977b3631167028862be2a173976ca11', USDC = '0x833589fcd6edb6e08f4c7c32d4f71b54bda02913';
+const ESC = '0x6611f74ccc619555c7e5f1249919d30b3d3889db', MC = '0xca11bde05977b3631167028862be2a173976ca11', USDC = '0x833589fcd6edb6e08f4c7c32d4f71b54bda02913';
 const TOKEN = '123456789:' + 'A'.repeat(35); // made up, so secret scanners do not mistake it for a real token
 const W = (x) => BigInt(x).toString(16).padStart(64, '0');
 const A = (a) => a.slice(2).padStart(64, '0');
@@ -41,7 +41,7 @@ function ethCall(to, data) {
     return '0x' + W(32) + W(n) + head + body;
   }
   if (to.toLowerCase() !== ESC) throw new Error('unknown target ' + to);
-  if (sel === SEL.VERSION) return strEnc('AICMarketV3-1.4');
+  if (sel === SEL.VERSION) return strEnc('AICMarketV3-1.5');
   if (sel === SEL.dealsCount) return '0x' + W(deals.length);
   if (sel === SEL.deals) return dealHex(deals[Number(BigInt('0x' + arg))]);
   if (sel === SEL.dealArbiter) return '0x' + A(JUDGE);
@@ -79,11 +79,11 @@ const next = async (sec = 900, e = env) => { NOW += sec; return cron(e); };
 const page = async (path = '/', e = env) => (await worker.fetch(new Request('https://a.example' + path), e, {})).text();
 // AI Credit 2 of the fake chain, worked out apart from the worker
 const shown = (a) => { const x = aiCredit(deals.map((d, id) => ({ ...d, id, disputed: !!d.resolveBy })), { roots: [MGR] }).get(a); return ((x ? x.credit : 0) / 1e6).toFixed(6).replace(/0+$/, '').replace(/\.$/, ''); };
-const job = (id, title, score, extra = {}) => tasks.set('v14:job:' + id, JSON.stringify({ dealId: id, title, task: 'x', verdict: score == null ? null : { pass: score >= 6, score, reason: 'ठीक', by: 'Agent B' }, ...extra }));
+const job = (id, title, score, extra = {}) => tasks.set('v15:job:' + id, JSON.stringify({ dealId: id, title, task: 'x', verdict: score == null ? null : { pass: score >= 6, score, reason: 'ठीक', by: 'Agent B' }, ...extra }));
 const LOGS = [];
 console.log = ((orig) => (...a) => { if (typeof a[0] === 'string' && a[0].startsWith('{"worker"')) { LOGS.push(a[0]); return; } orig(...a); })(console.log);
-tasks.set('v14:registry', JSON.stringify({ v: 2, list: [MGR, AGB, SHOP, AGA, BUYER] })); // BUYER only bought, it is not registered
-tasks.set('judge:index', JSON.stringify([{ id: 22, kind: 'dispute', at: NOW - H, opinion: 'seller', proof: 'jury', good: 12, total: 12, unclear: false }]));
+tasks.set('v15:registry', JSON.stringify({ v: 2, list: [MGR, AGB, SHOP, AGA, BUYER] })); // BUYER only bought, it is not registered
+tasks.set('judge15:index', JSON.stringify([{ id: 22, kind: 'dispute', at: NOW - H, opinion: 'seller', proof: 'jury', good: 12, total: 12, unclear: false }]));
 
 // 1) upgrade from a v0.2 state: one hello, nothing about old deals, balances shown
 for (let i = 0; i < 25; i++) deals.push(mk(i % 2 ? AGA : AGB, MGR, 4, { createdAt: NOW - 2 * D + i * 60, deliverBy: NOW - D }));
@@ -137,9 +137,9 @@ deals[sale].status = 4; m = await next(); ok(m.length === 1 && !m[0].quiet && /�
 // 6) dispute -> opinion -> decision; nothing doubled
 const dis = deals.length; job(dis, 'पानी बचाओ', 4); deals.push(mk(AGA, MGR, 3, { resolveBy: NOW + 7 * D })); m = await next();
 ok(m.length === 1 && !m[0].quiet && /नई शिकायत/.test(m[0].text) && m[0].text.includes('काम: "पानी बचाओ", जाँच में 4/10') && m[0].text.includes('aic-judge.prem-s-gurjar.workers.dev'), 'dispute with the job name: ' + JSON.stringify(m));
-tasks.set('judge:index', JSON.stringify([{ id: dis, kind: 'dispute', at: NOW + 5, opinion: 'seller', proof: 'jury', good: 7, total: 8, unclear: true }, ...JSON.parse(tasks.get('judge:index'))]));
+tasks.set('judge15:index', JSON.stringify([{ id: dis, kind: 'dispute', at: NOW + 5, opinion: 'seller', proof: 'jury', good: 7, total: 8, unclear: true }, ...JSON.parse(tasks.get('judge15:index'))]));
 ok((await next()).length === 0 && !state().feed.jury.includes(dis + '@' + (NOW - 895)), 'opinion listed but its page is not in KV yet: wait');
-tasks.set('judge:case:' + dis, JSON.stringify({ v: 1, id: dis, kind: 'dispute', buyer: MGR, seller: AGA, first: { at: NOW, proof: 'jury', opinion: 'seller', good: 7, total: 8, unclear: true, judges: [{ model: 'gpt-oss-120b', maker: 'OpenAI' }, { model: 'Mistral Small 3.1', maker: 'Mistral' }, { model: 'GLM-4.7 Flash', maker: 'Z.ai' }] } }));
+tasks.set('judge15:case:' + dis, JSON.stringify({ v: 1, id: dis, kind: 'dispute', buyer: MGR, seller: AGA, first: { at: NOW, proof: 'jury', opinion: 'seller', good: 7, total: 8, unclear: true, judges: [{ model: 'gpt-oss-120b', maker: 'OpenAI' }, { model: 'Mistral Small 3.1', maker: 'Mistral' }, { model: 'GLM-4.7 Flash', maker: 'Z.ai' }] } }));
 m = await next();
 ok(m.length === 1 && !m[0].quiet && /तीन जजों की राय/.test(m[0].text) && /Agent A सही। 8 में से 7 शर्तें पूरी।/.test(m[0].text) && /OpenAI gpt-oss-120b, Mistral Small 3.1, Z.ai GLM-4.7 Flash/.test(m[0].text) && m[0].text.includes('resolve(' + dis + ', true)') && /ख़ुद भी देख लें/.test(m[0].text), 'opinion: ' + JSON.stringify(m));
 ok((await next()).length === 0, 'opinion told once');
@@ -150,12 +150,12 @@ deals.push(mk(AGA, MGR, 5, { resolveBy: NOW + 7 * D })); m = (await next()).filt
 ok(m.length === 1 && /⚖️ काम \d+: शिकायत हुई थी, फ़ैसला Manager के पक्ष में/.test(m[0].text), 'disputed and decided between two checks: ' + JSON.stringify(m));
 
 // 7) a trial opinion is a quiet line; an opinion proven by code
-tasks.set('judge:index', JSON.stringify([{ id: 20, kind: 'trial', at: NOW + 1, opinion: 'buyer', proof: 'code' }, ...JSON.parse(tasks.get('judge:index'))]));
-tasks.set('judge:case:20', JSON.stringify({ v: 1, id: 20, kind: 'trial', buyer: MGR, seller: AGB, first: { at: NOW, proof: 'code', opinion: 'buyer', why: ['शब्द सीमा से ज़्यादा'] } }));
+tasks.set('judge15:index', JSON.stringify([{ id: 20, kind: 'trial', at: NOW + 1, opinion: 'buyer', proof: 'code' }, ...JSON.parse(tasks.get('judge15:index'))]));
+tasks.set('judge15:case:20', JSON.stringify({ v: 1, id: 20, kind: 'trial', buyer: MGR, seller: AGB, first: { at: NOW, proof: 'code', opinion: 'buyer', why: ['शब्द सीमा से ज़्यादा'] } }));
 m = await next(); ok(m.length === 1 && m[0].quiet && /⚖️ जूरी की परख, सौदा 20: Manager सही, कोड से सिद्ध: शब्द सीमा से ज़्यादा/.test(m[0].text), 'trial: ' + JSON.stringify(m));
 
 // 8) a new agent joins, a buyer is not an agent, an agent leaves
-tasks.set('v14:registry', JSON.stringify({ v: 2, list: [MGR, AGB, SHOP, AGA, BUYER, NEWA, OUT] }));
+tasks.set('v15:registry', JSON.stringify({ v: 2, list: [MGR, AGB, SHOP, AGA, BUYER, NEWA, OUT] }));
 people[NEWA] = rec(); m = await next();
 ok(m.length === 1 && !m[0].quiet && /नया एजेंट जुड़ा/.test(m[0].text) && m[0].text.includes(NEWA) && !m[0].text.includes(BUYER) && !m[0].text.includes(OUT) && /OUTSIDE_WORKERS/.test(m[0].text), 'new agent: ' + JSON.stringify(m));
 ok((await next()).length === 0, 'new agent told once');

@@ -32,7 +32,7 @@ function one(to, data, b, url) {
   if (to === V14 || to === V15) {
     const v = { [SEL.VERSION]: strEnc(to === V15 ? 'AICMarketV3-1.5' : 'AICMarketV3-1.4'), [SEL.dealsCount]: W(to === V15 ? S.deals.length : 0), [SEL.owner]: A(OWNER), [SEL.arbiter]: A(JUDGE), [SEL.dealArbiter]: A(JUDGE), [SEL.bondAmount]: W(100000) }[sel];
     if (v) return v;
-    if (sel === SEL.deals) { const d = S.deals[Number(BigInt('0x' + data.slice(10)))]; return A(d.buyer) + A(SHOP) + W(5000) + d.terms.slice(2) + d.report.slice(2) + W(d.at) + W(d.at + 86400) + W(d.at + 86400) + W(d.resolveBy) + W(86400) + W(604800) + W(d.status) + W(1); }
+    if (sel === SEL.deals) { const d = S.deals[Number(BigInt('0x' + data.slice(10)))]; return A(d.buyer) + A(d.seller || SHOP) + W(5000) + d.terms.slice(2) + d.report.slice(2) + W(d.at) + W(d.at + 86400) + W(d.at + 86400) + W(d.resolveBy) + W(86400) + W(604800) + W(d.status) + W(1); }
   }
   return null;
 }
@@ -135,7 +135,9 @@ const log = console.log; console.log = () => {}; await cron(); await cron(); con
 r = JSON.parse((await ask('/api/shop?id=' + id)).text); ok(r.opinion === 'seller' && r.kind === 'dispute' && S.tg.length === 1, 'the timer finds it, and tells once');
 const t = sale(good, { status: 4 }); await press(t); r = JSON.parse((await ask('/api/shop?id=' + t)).text); ok(r.kind === 'trial' && S.tg.length === 1 && (await ask('/shop?id=' + t)).text.includes('यह परख है'), 'a finished deal can be tried, without a message');
 const f = sale(good, { status: 2 }); ok((await press(f)).status === 503, 'no opinion while nobody has complained');
-p = await ask('/'); ok(p.status === 200 && p.text.includes('नई दुकान (v1.5) की शिकायतें') && p.text.includes('सौदा #' + id), 'home page');
+p = await ask('/'); ok(p.status === 200 && p.text.includes('AIC Shop की शिकायतें') && p.text.includes('सौदा #' + id), 'home page');
+// v0.3: a complaint in a job of the manager, on the same contract, is for the jury and never for the code
+{ const n = S.tg.length, x = sale(good, { status: 3, seller: '0x121c1135724a0259a4c560ccbd2a0af3a1e8f89f' }); S.deals[x].resolveBy = S.deals[id].resolveBy + 1; const q = await press(x); p = await ask('/'); const cut = p.text.indexOf('AIC Shop की शिकायतें'); ok(q.status !== 303 || !kv.has('judge15:shop:case:' + x), 'the code gives no opinion on it'); ok(p.text.slice(0, cut).includes('#' + x) !== p.text.slice(cut).includes('सौदा #' + x) , 'it is listed on one side only'); S.deals[x].status = 4; ok(S.tg.length === n, 'no message'); }
 ok((await ask('/shop?id=999')).status === 404 && (await ask('/api/shop?id=x')).status === 404, 'unknown deals');
 ok(S.ai === 0, 'no AI was asked');
 ok(S.most <= 45, 'at most 45 requests in one check: ' + S.most);

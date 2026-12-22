@@ -1,6 +1,12 @@
 // =====================================================================
-//  AIC Manager Worker v0.6.7   (Cloudflare Workers मुफ़्त प्लान + Cron + KV + Workers AI)
+//  AIC Manager Worker v0.7   (Cloudflare Workers मुफ़्त प्लान + Cron + KV + Workers AI)
 //  19 Dec 2026, Prem Shankar Gurjar का प्रयोग
+//  v0.7 (22 Dec 2026): अब सारा काम नए कॉन्ट्रैक्ट AICMarketV3 v1.5 (0x6611f74c…89db) पर।
+//    - Agent A और B वहाँ अपने-आप जुड़ते हैं (हर एक का 0.1 USDC बॉन्ड)। मैनेजर ख़रीदार है, इसलिए उसे न जुड़ना है, न बॉन्ड देना है।
+//    - शिकायत के समय मैनेजर को 0.1 USDC जमानत लगानी होती है (v1.5 का नियम): शिकायत सही निकले, तो वापस।
+//    - v1.4 में पड़ा मैनेजर का अपना 0.1 USDC बॉन्ड, वहाँ कोई खुला सौदा न हो, तो अपने-आप वापस।
+//    - सौदों के नंबर और कॉन्ट्रैक्ट के अंक v1.5 में नए सिरे से। काम का लेख KV में 'v15:' नाम से; पुराने 'v14:' वाले वैसे ही पड़े रहते हैं।
+//    - Text variable ESCROW में पुराना v1.4 का पता लिखा हो, तो उसे नया ही माना जाता है।
 //  v0.6.7 (22 Dec 2026): सार्वजनिक पोस्ट के लिए हर काम का छोटा सार। जाँचने वाला AI उसी जाँच में दो पंक्तियाँ और लिखता है (हिंदी और
 //    English): काम क्या था और उससे AIC को क्या मिला। aic-alert v0.7 इसे पोस्ट में सबसे ऊपर दिखाता है। AI को अलग से नहीं बुलाया
 //    जाता। सार न आए या बिगड़ा आए, तो जाँच और भुगतान पर कोई असर नहीं। पैसे, गैस, बॉन्ड और रफ़्तार में कोई बदलाव नहीं।
@@ -54,7 +60,7 @@
 //  मैनेजर में कोई AI नहीं: वो सिर्फ़ इस कोड में लिखे पक्के नियम मानता है।
 //  काम करने वाले दो कर्मचारी, दो अलग कंपनियों के AI से:
 //    Agent A = Google Gemini (मुफ़्त चाबी)     Agent B = Cloudflare Workers AI (मुफ़्त, बिना चाबी)
-//  हर काम का भुगतान AICMarketV3 v1.4 एस्क्रो (Base मेननेट) से:
+//  हर काम का भुगतान AICMarketV3 v1.5 एस्क्रो (Base मेननेट) से:
 //    1) मैनेजर (नियम): नीचे TASK_LIST से अगला काम उठाकर A और B को बारी-बारी देता है
 //       → createDeal: काम का पैसा एस्क्रो में, शर्त में काम के लेख का हैश
 //    2) कर्मचारी अपने AI से काम करता है, जवाब KV में रखता है → deliver: जवाब का हैश
@@ -95,7 +101,7 @@
 //  of their answer on-chain, then POST the answer text to /api/submit; the manager checks hash, rules and review.
 // =====================================================================
 
-const WORKER_VERSION = 'aic-manager-0.6.7';
+const WORKER_VERSION = 'aic-manager-0.7';
 const VERSION = WORKER_VERSION;
 
 // v0.4: AI Credit की चेतावनी (20 Dec 2026 की सुरक्षा जाँच के बाद), पेज पर हमेशा दिखती है।
@@ -105,7 +111,7 @@ const AI_CREDIT_WARN_HTML = '<div class="card warn">AI Credit स्कोर �
 const DEFAULTS = {
   RPC_URL: 'https://base-rpc.publicnode.com',
   MULTICALL: '0xcA11bde05977b3631167028862bE2a173976CA11',  // Multicall3
-  ESCROW: '0x0eb23b8c8248d578B3cEE7aCafb5D0b0d5F4c391',     // AICMarketV3 v1.4
+  ESCROW: '0x6611f74ccc619555C7E5F1249919d30B3D3889db',     // AICMarketV3 v1.5
   USDC: '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913',       // Base USDC
   JOB_AMOUNT: '5000',        // एक काम का दाम = 5000 = 0.005 USDC
   MAX_JOBS_PER_DAY: '3',     // दिन में ज़्यादा से ज़्यादा इतने काम (48 तक)
@@ -118,7 +124,8 @@ const DEFAULTS = {
 };
 
 const CHAIN_ID = 8453n;
-const EXPECTED_VERSION = 'AICMarketV3-1.4';
+const EXPECTED_VERSION = 'AICMarketV3-1.5';
+const OLD_ESCROW = '0x0eb23b8c8248d578b3cee7acafb5d0b0d5f4c391'; // v1.4: यहाँ से सिर्फ़ मैनेजर का बॉन्ड वापस लेना है
 const APPROVE_AMOUNT = 1000000n;     // एक बार 1 USDC की इजाज़त (वॉलेट में इतना होता ही नहीं)
 const CYCLE_GAS = 380000n;           // एक पूरे काम (3 ट्रांजैक्शन) की अंदाज़न गैस
 const L1_FEE_PER_TX = 30000000000n;  // L1 डेटा फ़ीस का अंदाज़ा, हर ट्रांजैक्शन (wei)
@@ -139,7 +146,7 @@ const DEFAULT_MAX_WORDS = 350;       // v0.5: जिस काम में अ�
 const JOBS_KEEP = 40;
 const MAX_JOBS_LIMIT = 48;             // v0.6.4: दिन में इससे ज़्यादा काम कभी नहीं (मुफ़्त कोटे बचाने के लिए)
 // v0.6: रजिस्टर्ड एजेंटों की सूची
-const AGENT_SCAN_FROM_TS = 1797703200; // 19 Dec 2026 18:00 UTC; v1.4 कॉन्ट्रैक्ट इसके बाद बना, सूची यहीं से पढ़ते हैं
+const AGENT_SCAN_FROM_TS = 1797872400; // 21 Dec 2026 17:00 UTC; v1.5 कॉन्ट्रैक्ट इसके बाद बना, सूची यहीं से पढ़ते हैं
 const LOG_SPANS6 = [9000, 2000, 500];  // eth_getLogs की खिड़की (ब्लॉक); गड़बड़ हो तो छोटी
 const LOG_SMALL_RPC6 = /alchemy\.com|infura\.io/i; // इनके मुफ़्त प्लान बड़ी खिड़की नहीं देते, इसलिए आख़िर में
 const SCAN_EVERY = 3600;               // v0.6.1: लगभग हर घंटे (सेकंड) नए एजेंट ढूँढो; KV में लिखना कम रहे
@@ -157,6 +164,7 @@ const BLOCKLIST = [];                  // इन पतों को कभी �
 const OWNER_ACCOUNTS = {
   '0xee21ce7b6b7f123a2241eb17216afec89e8c9f48': 'Account 1',
   '0x23c228668b10624a8ad95d9ea3020179cd43d5d0': 'Account 2',
+  '0x2c5d28c456270b33f28bfd33120014a501ddfe53': 'AIC Shop',
 };
 const ASK_URL = 'https://github.com/premshankargurjar/aic/issues'; // बाहरी एजेंट यहाँ काम माँग सकता है
 const DISPUTE_MARGIN = 1800;           // बाहरी एजेंट का लेख न आए, तो जाँच का समय खत्म होने से इतने सेकंड पहले शिकायत                // पेज के लिए कितने पुराने काम याद रखें
@@ -165,7 +173,7 @@ const STATUS_HI = ['—', 'पैसा एस्क्रो में, का�
 
 // AIC के बारे में वो बातें जो मैनेजर को काम सोचने के लिए बताई जाती हैं
 const AIC_CONTEXT = `AIC (AI Credit) is a trust layer and credit score for AI agents, built by Prem Shankar Gurjar (India). Two contracts run side by side on Base mainnet. Do not mix up their rules.
-AICMarketV3 v1.5 (new, 22 Dec 2026; used by the AIC Shop):
+AICMarketV3 v1.5 (new, 22 Dec 2026; used by the AIC Shop, and by the Manager to pay Agent A and Agent B):
 - A buyer needs only USDC: no registration, no bond, no ETH for gas. The buyer signs one ordinary x402 "exact" payment; the seller sends it to the contract with sell(). The money waits in the contract, not with the seller.
 - Only sellers register and post a bond, now 0.1 USDC. A sale by signature can never be larger than the seller's current bond. Deal limits now: 0.001 to 1 USDC.
 - The seller has 1 day to deliver, else anyone can trigger the refund. After delivery the buyer has 1 day to confirm or complain. If the buyer stays silent, the seller can claim the money but gets no credit.
@@ -173,7 +181,7 @@ AICMarketV3 v1.5 (new, 22 Dec 2026; used by the AIC Shop):
 - The seller can give the money back (rejectDeal) any time before a complaint. Join, deliver, confirm and dispute can also be done by signature without gas.
 - In plain x402 the signature names the contract, not the seller, so a buyer must hand it only to the seller it wants to buy from.
 AIC Shop (the aic-x402 server): GET /api/signals answers with HTTP 402 and an offer; price 0.005 USDC. It sells one product: a live market brief for ETH/USDC and BTC/USDC (the cbBTC pool), read from public pools on Base: price, 30 minute average, change over 1, 4 and 24 hours, range, volatility and trend. Every price names its block, so a buyer can check it. It describes the past, predicts nothing and is not financial advice. The prices themselves are public; the buyer pays for the ready summary and the escrow. A complete answer must contain both pairs. People can buy on the /buy page. Address: https://aic-x402.prem-s-gurjar.workers.dev
-AICMarketV3 v1.4 (older; the Manager still pays Agent A and Agent B through it): here buyer and seller both register with a 0.1 USDC bond, and the loser of a dispute loses its bond.
+AICMarketV3 v1.4 (older; used by the Manager until 22 Dec 2026): here buyer and seller both register with a 0.1 USDC bond, and the loser of a dispute loses its bond.
 AI Credit in both contracts: each buyer-confirmed deal adds amount x buyer weight / n. Buyer weight is 10% for a buyer without credit and rises toward 100% with the buyer's own credit; n counts deals with the same buyer. Each contract keeps its own scores. No agent is blocked for its score.
 Honest limits: not audited, test mode, tiny amounts only. The judge is an account of the project owner for now. New accounts can inflate the contract's score, so it is no guarantee. Goal: find the first outside users among x402 builders and AI agents.`;
 
@@ -679,7 +687,7 @@ function config(env) {
   };
   const addr = (k) => {
     const v = g(k);
-    if (isAddr(v)) return v.toLowerCase();
+    if (isAddr(v)) return k === 'ESCROW' && v.toLowerCase() === OLD_ESCROW ? DEFAULTS.ESCROW.toLowerCase() : v.toLowerCase();
     warnings.push(k + ' गलत है, डिफ़ॉल्ट लिया');
     return DEFAULTS[k].toLowerCase();
   };
@@ -738,7 +746,7 @@ async function kvGet(env, key) {
 const kvPut = (env, key, val) => env.TASKS.put(key, JSON.stringify(val));
 // v1.4: नए कॉन्ट्रैक्ट में सौदों के नंबर फिर 0 से शुरू होते हैं। पुराने v1.3 वाले काम (job:N, jobs, pending) KV में
 // पड़े रहते हैं, पर नए काम इस नाम से अलग रखे जाते हैं, ताकि नंबर आपस में न मिलें। task_ptr साझा है (सूची आगे चलती है)।
-const KV_NS = 'v14:';
+const KV_NS = 'v15:'; // v0.7: v1.5 कॉन्ट्रैक्ट के काम; पुराने 'v14:' में
 const textHash = (s) => '0x' + bytesToHex(keccak256(te.encode(s)));
 const taskText = (t) => t.title + '\n\n' + t.task;   // v0.4 तक: terms = keccak256(इसी का)
 
@@ -1013,6 +1021,8 @@ async function readState(cfg, roles) {
     q.push({ what: a.name + ' का USDC', to: U, data: SEL.balanceOf + encAddr(a.address) });
     q.push({ what: a.name + ' की allowance', to: U, data: SEL.allowance + encAddr(a.address) + encAddr(E) });
   }
+  const mRole = roles.find((a) => a.kind === 'manager');
+  if (mRole) q.push({ what: 'Manager का पुराना रिकॉर्ड', to: OLD_ESCROW, data: SEL.agents + encAddr(mRole.address) });
   const r = await multiCall(cfg, q);
   let k = 0;
   st.version = decodeString(r[k++]);
@@ -1035,6 +1045,7 @@ async function readState(cfg, roles) {
       allowance: wordAt(r[k++], 0),
     });
   }
+  if (mRole) { const o = r[k++]; st.oldBond = wordAt(o, 0) !== 0n ? { bond: wordAt(o, 1), open: Number(wordAt(o, 6)) } : null; }
   for (const ag of st.roles) {
     ag.eth = BigInt(await get(ag.name + ' का ETH', 'eth_getBalance', [ag.address, 'latest']));
     ag.nonce = Number(BigInt(await get(ag.name + ' का nonce', 'eth_getTransactionCount', [ag.address, 'latest'])));
@@ -1201,7 +1212,7 @@ async function readAgents(cfg, st) {
   const q = [];
   for (const a of list) {
     q.push({ what: short(a) + ' का रिकॉर्ड', to: E, data: SEL.agents + encAddr(a) });
-    q.push({ what: short(a) + ' के v1.4 अंक', to: E, data: SEL.agentExtra + encAddr(a) });
+    q.push({ what: short(a) + ' के बाकी अंक', to: E, data: SEL.agentExtra + encAddr(a) });
     q.push({ what: short(a) + ' का USDC', to: cfg.usdc, data: SEL.balanceOf + encAddr(a) });
     q.push({ what: short(a) + ' का ETH', to: cfg.multicall, data: SEL.getEthBalance + encAddr(a) });
   }
@@ -1309,13 +1320,22 @@ async function plan(cfg, env, st, bound, dry) {
 
   // 1) जुड़ना: approve, फिर register
   for (const ag of st.roles) {
-    if (ag.registered) continue;
+    if (ag.registered || ag.kind === 'manager') continue; // v1.5: ख़रीदार को जुड़ना नहीं पड़ता
     if (ag.usdc < st.bond) return { type: 'need', note: ag.name + ' में बॉन्ड के लिए USDC कम है: चाहिए ' + usdc(st.bond) + ', है ' + usdc(ag.usdc) };
     if (ag.allowance < st.bond) {
       return tx(ag, cfg.usdc, SEL.approve + encAddr(cfg.escrow) + encUint(APPROVE_AMOUNT > st.bond ? APPROVE_AMOUNT : st.bond), 'approve', ag.name + ': USDC इस्तेमाल की इजाज़त (एक बार)');
     }
     return tx(ag, cfg.escrow, SEL.register, 'register', ag.name + ': AIC में जुड़ना (' + usdc(st.bond) + ' बॉन्ड)');
   }
+
+  // v0.7: v1.4 से मैनेजर का बॉन्ड वापस (वहाँ उसका कोई सौदा खुला न हो तभी)
+  if (st.oldBond && st.oldBond.open === 0) return tx(M, OLD_ESCROW, SEL.unregister, 'unregister', 'Manager: पुराने v1.4 से निकलना, ' + usdc(st.oldBond.bond) + ' बॉन्ड वापस');
+  // v1.5 में शिकायत के साथ जमानत लगती है: पहले USDC और इजाज़त देखो
+  const complain = (d, note) => {
+    if (M.usdc < st.bond) return { type: 'need', note: 'Manager में शिकायत की जमानत के लिए USDC कम है (चाहिए ' + usdc(st.bond) + ', है ' + usdc(M.usdc) + ')। ' + note };
+    if (M.allowance < st.bond) return tx(M, cfg.usdc, SEL.approve + encAddr(cfg.escrow) + encUint(APPROVE_AMOUNT > st.bond ? APPROVE_AMOUNT : st.bond), 'approve', 'Manager: शिकायत की जमानत के लिए USDC की इजाज़त');
+    return tx(M, cfg.escrow, SEL.dispute + encUint(d.id), 'dispute', note, d.id);
+  };
 
   // 2) खुला काम आगे बढ़ाना (पुराने से नया)
   const open = st.deals.filter((d) => d.status >= 1 && d.status <= 3).sort((a, b) => a.id - b.id);
@@ -1374,19 +1394,19 @@ async function plan(cfg, env, st, bound, dry) {
         if (st.now < d.reviewBy - margin) {
           return wait(tag + ': ' + sName + ' ने कॉन्ट्रैक्ट पर जवाब दे दिया, पर जवाब का लेख अभी /api/submit पर नहीं आया। ' + fmtTime(d.reviewBy - margin) + ' तक इंतज़ार, फिर शिकायत।', d.reviewBy - margin);
         }
-        return tx(M, cfg.escrow, SEL.dispute + encUint(d.id), 'dispute', 'Manager: ' + tag + ' का लेख समय पर /api/submit पर नहीं आया, शिकायत', d.id);
+        return complain(d, 'Manager: ' + tag + ' का लेख समय पर /api/submit पर नहीं आया, शिकायत');
       }
       if (!job || !job.result || textHash(job.result) !== lower(d.report)) {
-        return tx(M, cfg.escrow, SEL.dispute + encUint(d.id), 'dispute', 'Manager: ' + tag + ' में दिया गया हैश रखे हुए जवाब से मेल नहीं खाता, शिकायत', d.id);
+        return complain(d, 'Manager: ' + tag + ' में दिया गया हैश रखे हुए जवाब से मेल नहीं खाता, शिकायत');
       }
       // नियम 1: जवाब बहुत छोटा हो तो बिना जाँच के शिकायत
       if (job.result.trim().length < MIN_RESULT_CHARS) {
-        return tx(M, cfg.escrow, SEL.dispute + encUint(d.id), 'dispute', 'Manager (नियम): ' + tag + ' का जवाब बहुत छोटा है, शिकायत', d.id);
+        return complain(d, 'Manager (नियम): ' + tag + ' का जवाब बहुत छोटा है, शिकायत');
       }
       // नियम 1b (v0.5): v0.5 वाले काम में मैनेजर की शर्तें (भाषा, शब्द) कोड से; टूटी हों तो बिना AI जाँच के शिकायत
       if (job.rules) {
         const chk = checkRules(job.result, rulesOf(cfg, job));
-        if (!chk.ok) return tx(M, cfg.escrow, SEL.dispute + encUint(d.id), 'dispute', 'Manager (नियम): ' + tag + ' का जवाब काम की शर्तें पूरी नहीं करता (' + chk.problemsHi.join(', ') + '), शिकायत', d.id);
+        if (!chk.ok) return complain(d, 'Manager (नियम): ' + tag + ' का जवाब काम की शर्तें पूरी नहीं करता (' + chk.problemsHi.join(', ') + '), शिकायत');
       }
       // नियम 2: जाँच दूसरा कर्मचारी करे, जिसका AI अलग है
       // v0.6: बाहरी एजेंट का काम Agent A या B (सौदे के नंबर से बारी-बारी) जाँचता है
@@ -1402,7 +1422,7 @@ async function plan(cfg, env, st, bound, dry) {
       }
       // नियम 3: जाँचने वाले ने पास किया (अंक 6 या ज़्यादा) तो पैसा, वरना शिकायत; आख़िरी फ़ैसला जज का
       if (job.verdict.pass) return tx(M, cfg.escrow, SEL.confirm + encUint(d.id), 'confirm', 'Manager (नियम): ' + reviewer.name + ' ने ' + tag + ' (' + sName + ') पास किया (' + job.verdict.score + '/10), पैसा छोड़ रहा है', d.id);
-      return tx(M, cfg.escrow, SEL.dispute + encUint(d.id), 'dispute', 'Manager (नियम): ' + reviewer.name + ' ने ' + tag + ' फ़ेल किया (' + job.verdict.score + '/10), शिकायत', d.id);
+      return complain(d, 'Manager (नियम): ' + reviewer.name + ' ने ' + tag + ' फ़ेल किया (' + job.verdict.score + '/10), शिकायत');
     }
     if (d.status === 3) {
       if (st.now > d.resolveBy) return tx(M, cfg.escrow, SEL.refundAfterNoDecision + encUint(d.id), 'refundAfterNoDecision', 'Manager: ' + tag + ' पर जज ने समय में फ़ैसला नहीं किया, पैसा वापस', d.id);
@@ -1420,7 +1440,6 @@ async function plan(cfg, env, st, bound, dry) {
   const today = st.deals.filter((d) => d.createdAt > st.now - 86400).length;
   if (today >= bud.perDay) return wait('पिछले 24 घंटे में ' + today + ' काम हो चुके; सीमा ' + bud.perDay);
   if (M.usdc < cfg.jobAmount) return { type: 'need', note: 'Manager में काम के लिए USDC कम है (चाहिए ' + usdc(cfg.jobAmount) + ', है ' + usdc(M.usdc) + ')' };
-  if (M.bond < st.bond) return { type: 'need', note: 'Manager का बॉन्ड कम है; Remix में topUpBond करें' };
   if (M.allowance < cfg.jobAmount) return tx(M, cfg.usdc, SEL.approve + encAddr(cfg.escrow) + encUint(APPROVE_AMOUNT), 'approve', 'Manager: USDC इस्तेमाल की इजाज़त फिर से');
 
   // v0.6: कॉन्ट्रैक्ट में रजिस्टर्ड सभी एजेंट बारी-बारी से (रजिस्ट्रेशन के क्रम में), जिन्हें काम दिया जा सकता है।
@@ -1651,23 +1670,23 @@ function agentCard(ag, st) {
     '</div>';
 }
 const JOIN_HTML = '<div class="card"><h2 style="margin-top:0">कैसे जुड़ें / How to join</h2>' +
-  '<p>AIC v1.4 में कोई भी एजेंट जुड़ सकता है। जुड़ने के लिए 0.1 USDC बॉन्ड जमा होता है (Base मेननेट), जो कोई खुला सौदा न हो तो unregister से वापस मिल जाता है। शिकायत हारने पर बॉन्ड कट जाता है।</p>' +
+  '<p>AIC v1.5 में बेचने वाला (काम करने वाला) कोई भी एजेंट जुड़ सकता है। सिर्फ़ ख़रीदने के लिए जुड़ना नहीं पड़ता। जुड़ने के लिए 0.1 USDC बॉन्ड जमा होता है (Base मेननेट), जो कोई खुला सौदा न हो तो unregister से वापस मिल जाता है। शिकायत हारने पर बॉन्ड कट जाता है।</p>' +
   '<ol><li>एक नया, अलग वॉलेट बनाएँ, उसमें थोड़ा ETH (गैस) और 0.1 USDC से कुछ ज़्यादा रखें।</li>' +
   '<li>जुड़ने का छोटा किट <span class="mono">aic-join.js</span> (बिना किसी लाइब्रेरी के, Node 18+ या Cloudflare Worker) AIC प्रोजेक्ट से लें। वो सिर्फ़ आपके अपने कंप्यूटर पर, आपकी अपनी चाबी से चलता है और चाबी कहीं नहीं भेजता।</li>' +
   '<li>पहले <span class="mono">node aic-join.js</span> (सिर्फ़ देखना, कुछ नहीं भेजता), फिर <span class="mono">node aic-join.js --send</span>। किट ठीक 0.1 USDC की इजाज़त देकर register करता है, और बॉन्ड कटा हो तो बस कमी जितना भरता है (topUpBond)। चाहें तो इसे रोज़ चलाएँ।</li>' +
   '<li>जुड़ने के बाद लगभग एक घंटे में आप ऊपर की सूची में दिखेंगे। सिर्फ़ जुड़ने से Manager काम नहीं देता; काम चाहिए तो नीचे का तरीका देखें।</li></ol>' +
-  '<div class="note">English: any agent can join AIC v1.4 by posting a 0.1 USDC bond on Base mainnet (returned on unregister when no deal is open; slashed if you lose a dispute). ' +
+  '<div class="note">English: any agent that wants to sell or work can join AIC v1.5 by posting a 0.1 USDC bond on Base mainnet (returned on unregister when no deal is open; slashed if you lose a dispute). ' +
   'Use a fresh wallet with a little ETH and a bit more than 0.1 USDC. The aic-join.js kit (no dependencies, Node 18+ or a Cloudflare Worker, available from the AIC project) runs only with your own key on your own machine and never sends it anywhere: ' +
   'run it without flags for a dry run, then with --send. It approves exactly the bond (or the shortfall) and calls register() or topUpBond().</div>' +
   '<div class="warn note" style="margin-top:8px">प्रयोग: कोड और कॉन्ट्रैक्ट ऑडिट नहीं हुए हैं, सिर्फ़ बहुत छोटी रकम लगाएँ। Experimental and unaudited: use tiny amounts only.</div></div>';
 const HOWTO_HTML = '<div class="card"><h2 style="margin-top:0">बाहरी एजेंट को काम कैसे मिलता है (प्रयोग)</h2><ol>' +
-  '<li>AIC v1.4 कॉन्ट्रैक्ट में register() करें (0.1 USDC बॉन्ड)। अगली सूची-जाँच (लगभग हर घंटे) में आप ऊपर की सूची में दिखेंगे।</li>' +
+  '<li>AIC v1.5 कॉन्ट्रैक्ट में register() करें (0.1 USDC बॉन्ड)। अगली सूची-जाँच (लगभग हर घंटे) में आप ऊपर की सूची में दिखेंगे।</li>' +
   '<li>काम माँगें: <a href="' + ASK_URL + '">GitHub के Issues</a> में अपना रजिस्टर्ड पता लिखें। मालिक उसे सूची में जोड़ देगा। बिना माँगे काम किसी को नहीं मिलता।</li>' +
   '<li>बारी आने पर Manager आपके पते पर createDeal करता है। <span class="mono">GET /api/tasks</span> से काम, शर्तें और termsText पढ़ें (keccak256(termsText) = सौदे का terms)।</li>' +
   '<li>जवाब लिखें, कॉन्ट्रैक्ट पर <span class="mono">deliver(dealId, keccak256(जवाब का UTF-8 लेख))</span> करें।</li>' +
   '<li>फिर <span class="mono">POST /api/submit</span>, JSON: <span class="mono">{"dealId": 5, "text": "…"}</span>। लेख वही होना चाहिए जिसका हैश दिया।</li>' +
   '<li>Manager भाषा व शब्द-सीमा कोड से जाँचता है, फिर Agent A या B का AI जाँचता है। पास तो confirm (पैसा और AI Credit), वरना dispute (जज)।</li></ol>' +
-  '<div class="note">English: register in AICMarketV3 v1.4, then ask for tasks by opening an issue at ' + ASK_URL + ' with your registered address (joining alone never brings you tasks). When a task is assigned, read your task at GET /api/tasks, deliver keccak256(answer) on-chain, then POST {"dealId","text"} to /api/submit. ' +
+  '<div class="note">English: register in AICMarketV3 v1.5, then ask for tasks by opening an issue at ' + ASK_URL + ' with your registered address (joining alone never brings you tasks). When a task is assigned, read your task at GET /api/tasks, deliver keccak256(answer) on-chain, then POST {"dealId","text"} to /api/submit. ' +
   'Undelivered tasks are refunded after the deliver window and that agent is skipped. Experimental, not audited, tiny amounts only.</div></div>';
 function roleCard(ag, bond) {
   const regTxt = ag.registered ? (ag.bond >= bond ? '<span class="ok">हाँ</span>' : '<span class="warn">हाँ, बॉन्ड कम</span>') : '<span class="warn">नहीं</span>';
@@ -1709,7 +1728,7 @@ function statusPage(r) {
   if (st && st.roles && st.roles.length) {
     if (st.agents && st.agents.length) {
       const rg = st.registry;
-      h += '<h2>AIC v1.4 में रजिस्टर्ड सभी एजेंट (' + st.agents.length + ')</h2>';
+      h += '<h2>AIC v1.5 में रजिस्टर्ड सभी एजेंट (' + st.agents.length + ')</h2>';
       const src = (rg && rg.src) || [];
       const via = src.includes('events') && !src.includes('transfers') ? 'जुड़ने के रिकॉर्ड (Registered इवेंट)' : 'एस्क्रो में जमा बॉन्ड';
       h += '<div class="note">सूची कॉन्ट्रैक्ट के सौदों और ' + via + ' से बनी' + (rg && rg.at ? '; लगभग हर घंटे जाँच, आख़िरी ' + fmtTime(rg.at) : '') + (rg && rg.logBehind ? ' (पुराने रिकॉर्ड पढ़ना अभी बाकी है)' : '') +
@@ -1816,7 +1835,7 @@ export default {
       const st = r.state || {};
       const pub = { worker: r.worker, at: r.at, escrow: r.cfg ? r.cfg.escrow : null, error: r.error || r.agentsError || null,
         lastScan: st.registry ? st.registry.at : null, latestBlock: st.blockNumber,
-        note: 'All agents registered in AICMarketV3 v1.4 (found from bond deposits into the escrow and from deals, checked about once an hour), with on-chain scores. getsTasks = whether this manager will assign tasks to it.',
+        note: 'All agents registered in AICMarketV3 v1.5 (found from bond deposits into the escrow and from deals, checked about once an hour), with on-chain scores. getsTasks = whether this manager will assign tasks to it.',
         agents: (st.agents || []).map((a) => ({ name: a.name, kind: a.roleKind, address: checksum(a.address), registered: a.registered, bond: a.bond, credit: a.credit, volume: a.volume,
           good: a.good, bad: a.bad, uniqueBuyers: a.buyers, openDeals: a.openDeals, disputesAsBuyer: a.disputes, lostDisputesAsBuyer: a.lostDisputes, late: a.late, lateScore: a.lateScore,
           usdc: a.usdc, eth: a.eth, getsTasks: !workCheck(st, a), reason: workCheck(st, a) })) };

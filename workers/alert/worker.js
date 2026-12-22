@@ -1,6 +1,11 @@
 // =====================================================================
-//  AIC Alert Worker v0.7   (Cloudflare Workers मुफ़्त प्लान + Cron + KV)
+//  AIC Alert Worker v0.8   (Cloudflare Workers मुफ़्त प्लान + Cron + KV)
 //  20 Dec 2026, Prem Shankar Gurjar का प्रयोग
+//
+//  v0.8 (22 Dec 2026): मैनेजर और एजेंटों के सौदे अब नए कॉन्ट्रैक्ट v1.5 से पढ़े जाते हैं (aic-manager v0.7 के साथ लगाएँ)।
+//   - दुकान (SALE_SHOP) की बिक्री पहले की तरह अलग; बाकी सारे सौदे, शिकायतें और एजेंट मुख्य हिस्से में।
+//   - कॉन्ट्रैक्ट बदलने पर गिनती नए सिरे से शुरू होती है: पहली जाँच में सिर्फ़ "अब से यहाँ" वाला संदेश आता है।
+//   - पुराने v1.4 पर अब नज़र नहीं। Text variable ESCROW में उसका पता लिखा हो, तो भी नया ही माना जाता है।
 //
 //  v0.7 (22 Dec 2026): हर काम की अपनी, सजी हुई पोस्ट।
 //   - Telegram चैनल पर हर पूरे काम की एक अलग पोस्ट: दो पंक्ति का सार (हिंदी और English, aic-manager v0.6.7 से), सवाल, जवाब (दबाने पर
@@ -90,11 +95,11 @@
 //  night at 9 pm IST. It holds no wallet key and sends no transactions.
 // =====================================================================
 
-const WORKER_VERSION = 'aic-alert-0.7';
+const WORKER_VERSION = 'aic-alert-0.8';
 
 // ---------------- सेटिंग ----------------
 const DEFAULTS = {
-  ESCROW: '0x0eb23b8c8248d578B3cEE7aCafb5D0b0d5F4c391',    // AICMarketV3 v1.4
+  ESCROW: '0x6611f74ccc619555C7E5F1249919d30B3D3889db',      // AICMarketV3 v1.5
   MULTICALL: '0xcA11bde05977b3631167028862bE2a173976CA11', // Multicall3 (Base पर पहले से मौजूद): कई सवाल एक अनुरोध में
   RPC_URL: 'https://base-rpc.publicnode.com',              // पहला मुफ़्त RPC (न चले तो नीचे वाले अपने-आप)
   SELLER: '0xEE21ce7B6b7f123A2241Eb17216aFeC89e8c9F48',    // Account 1: x402 की दुकान (नई बिक्री इसी की देखी जाती है)
@@ -109,7 +114,8 @@ const DEFAULTS = {
 const PLAIN_VERSION = 'AICMarketV3-1.5';
 const PLAIN_SCAN = 200;                    // एक बारी में नई दुकान के ज़्यादा से ज़्यादा इतने नए सौदे
 const PLAIN_GAS = 20000000000000n;         // 0.00002 ETH: लगभग 12 बिक्री की गैस; इससे कम हो तो बताओ
-const EXPECTED_VERSION = 'AICMarketV3-1.4';
+const EXPECTED_VERSION = 'AICMarketV3-1.5';
+const OLD_ESCROW = '0x0eb23b8c8248d578b3cee7acafb5d0b0d5f4c391'; // v1.4
 const FALLBACK_RPCS = ['https://base-rpc.publicnode.com', 'https://base.drpc.org', 'https://1rpc.io/base', 'https://base.meowrpc.com', 'https://mainnet.base.org', 'https://base.llamarpc.com'];
 const BATCH = 40;              // एक Multicall में कितने सौदे
 const MAX_SCAN = 400;          // एक बारी में ज़्यादा से ज़्यादा कितने सौदे पढ़ें (बाकी अगली बारी में)
@@ -221,7 +227,7 @@ function readConfig(env) {
     sellerBad: sellerIn.length !== sellerOk.length,
     shop: shop.replace(/\/+$/, ''),
     rpc: /^https:\/\/\S+$/.test(g('RPC_URL')) ? g('RPC_URL') : DEFAULTS.RPC_URL,
-    escrow: /^0x[0-9a-fA-F]{40}$/.test(escrow) ? escrow : DEFAULTS.ESCROW,
+    escrow: /^0x[0-9a-fA-F]{40}$/.test(escrow) && lower(escrow) !== OLD_ESCROW ? escrow : DEFAULTS.ESCROW,
     multicall: DEFAULTS.MULTICALL,
     tgToken: tgOk ? tg : '',
     tgBad: tg !== '' && !tgOk,
@@ -418,6 +424,8 @@ async function readChain(cfg, st) {
     const res = await multiCall(cfg, chunk.map((i) => ({ what: 'सौदा #' + i, to: cfg.escrow, data: SEL.deals + encUint(i) })));
     chunk.forEach((i, j) => deals.set(i, decodeDeal(i, res[j])));
   }
+  // दुकान के सौदे buildPlain देखता है, यहाँ बाकी सब
+  if (lower(cfg.escrow) === lower(cfg.sale)) for (const [i, d] of deals) if (lower(d.seller) === lower(cfg.saleShop)) deals.delete(i);
   const disputed = [...deals.values()].filter((d) => d.status === 3);
   if (disputed.length) {
     const res = await multiCall(cfg, disputed.map((d) => ({ what: 'सौदे #' + d.id + ' का जज', to: cfg.escrow, data: SEL.dealArbiter + encUint(d.id) })));
@@ -439,6 +447,7 @@ function saleUnsent(cfg, st, d, now) {
 function nextScanFrom(cfg, st, chain, now) {
   for (let i = chain.from; i < chain.end; i++) {
     const d = chain.deals.get(i);
+    if (!d) continue; // दुकान का सौदा
     if (needsWatch(d, now) || saleUnsent(cfg, st, d, now)) return i;
   }
   return chain.end;
@@ -751,7 +760,7 @@ async function readJobs(cfg, st, chain, now) {
   for (const d of chain.deals.values()) {
     if (jobs.size >= 20) break;
     if (!isMgr(d) || !((st.feed && changed(st.feed, d, now)) || (d.status === 3 && !st.disputes[String(d.id)]))) continue;
-    const j = await tasksGet(cfg, 'v14:job:' + d.id);
+    const j = await tasksGet(cfg, 'v15:job:' + d.id);
     if (j && j.title) jobs.set(d.id, j);
   }
   return jobs;
@@ -825,7 +834,7 @@ async function msgDay(cfg, st, chain, live, index, now) {
     const res = await multiCall(cfg, ids.map((i) => ({ what: 'सौदा #' + i, to: cfg.escrow, data: SEL.deals + encUint(i) })));
     ids.forEach((i, j) => all.push(decodeDeal(i, res[j])));
   }
-  const today = all.filter((d) => d.createdAt > now - 86400), base = st.feed.score || null; // null = पहला हिसाब, तुलना के लिए कल का अंक नहीं
+  const today = all.filter((d) => d.createdAt > now - 86400 && !(lower(cfg.escrow) === lower(cfg.sale) && lower(d.seller) === lower(cfg.saleShop))), base = st.feed.score || null; // null = पहला हिसाब, तुलना के लिए कल का अंक नहीं
   // AI Credit: भरोसे वाले सौदों से। न निकल पाए, तो बाकी हिसाब फिर भी जाए।
   let scores = null;
   try {
@@ -863,8 +872,8 @@ async function msgDay(cfg, st, chain, live, index, now) {
 async function buildFeed(cfg, st, chain, jobs, now) {
   const lines = [], loud = [], jury = [], f = st.feed; // jury: /live के लिए राय का पूरा रिकॉर्ड
   const all = [...chain.deals.values()].sort((a, b) => a.id - b.id);
-  const reg = await tasksGet(cfg, 'v14:registry'), listed = reg && Array.isArray(reg.list) ? reg.list : null; // इसमें सिर्फ़ खरीदार भी हो सकते हैं
-  const idx = await tasksGet(cfg, 'judge:index'), index = Array.isArray(idx) ? idx.filter((x) => x && Number.isInteger(x.id) && x.at) : [];
+  const reg = await tasksGet(cfg, 'v15:registry'), listed = reg && Array.isArray(reg.list) ? reg.list : null; // इसमें सिर्फ़ खरीदार भी हो सकते हैं
+  const idx = await tasksGet(cfg, 'judge15:index'), index = Array.isArray(idx) ? idx.filter((x) => x && Number.isInteger(x.id) && x.at) : [];
   let live = null;
   try { live = await readLive(cfg, [...((f && f.agents) || []), ...(listed || []), ...all.slice(-40).flatMap((d) => [d.seller, d.buyer])]); }
   catch { live = null; } // यह न पढ़ पाए, तो सौदों के अपडेट फिर भी जाएँ
@@ -892,7 +901,7 @@ async function buildFeed(cfg, st, chain, jobs, now) {
   // जूरी की राय: शिकायत वाली आवाज़ के साथ, परख वाली बिना आवाज़
   if (cfg.tasks && !f.jury) quiet(() => { f.jury = index.map(told); });
   else for (const x of index.filter((y) => !f.jury.includes(told(y))).sort((a, b) => a.at - b.at).slice(0, 5)) {
-    const apply = () => { f.jury = [...f.jury, told(x)].slice(-80); }, c = await tasksGet(cfg, 'judge:case:' + x.id);
+    const apply = () => { f.jury = [...f.jury, told(x)].slice(-80); }, c = await tasksGet(cfg, 'judge15:case:' + x.id);
     if (!c || !c.first) { if (now - x.at > 3600) quiet(apply); continue; } // राय का पूरा लेख अभी KV में नहीं दिखा: अगली बारी में
     jury.push({ ...c, kind: x.kind });
     if (x.kind === 'dispute') loud.push({ id: x.id, kind: 'jury', ...msgOpinion(c, chain.deals.get(x.id)), apply });
@@ -973,6 +982,7 @@ async function buildPlain(cfg, st, now) {
   }
   const paid = [], keep = (d) => { if (d.status >= 4) { delete p.open[d.id]; delete p.told[d.id]; } else p.open[d.id] = d.status; if (d.id >= p.next) p.next = d.id + 1; };
   for (const d of deals.sort((a, b) => a.id - b.id)) {
+    if (shop && lower(E) === lower(cfg.escrow) && lower(d.seller) !== lower(shop)) { lines.push({ text: null, apply: () => { if (d.id >= p.next) p.next = d.id + 1; } }); continue; } // बाकी एजेंटों के सौदे मुख्य हिस्से में
     const was = p.open[d.id], fresh = was === undefined, b = lower(d.buyer), out = !NAMES[b] && !p.buyers.includes(b) && !loud.some((x) => x.buyer === b);
     if (fresh) {
       const count1 = () => { p.day = p.day || { n: 0, sum: 0, out: 0 }; p.day.n++; p.day.sum += Number(d.amount); if (out) { p.day.out++; p.buyers = [...p.buyers, b].slice(-300); } if (d.status !== 3) keep(d); };
@@ -1063,7 +1073,7 @@ async function shopJury(cfg, st) {
   const out = [], p = st.plain;
   if (!p) return out;
   for (const id of Object.keys(p.open).filter((k) => p.open[k] === 3 && !(p.jury || []).includes(Number(k))).slice(0, 3)) {
-    const c = await tasksGet(cfg, 'judge:shop:case:' + id);
+    const c = await tasksGet(cfg, 'judge15:shop:case:' + id);
     if (!c || !c.opinion || c.kind !== 'dispute') continue;
     out.push({ part: { h: '⚖️ कोड की जाँच: नई दुकान, सौदा ' + id, rows: [['शर्तें', (c.items || []).map((x) => (x.state === true ? '✓ ' : x.state === false ? '✗ ' : '? ') + x.label + (x.state === false ? ' (' + tidy(x.note) + ')' : '')).join('\n'), 'जाँचें'], ['राय', nameOf(c.opinion === 'seller' ? c.seller : c.buyer) + ' सही', 'राय']], link: DEFAULTS.JUDGE_URL + '/shop?id=' + id },
       apply: () => { p.jury = [...(p.jury || []), Number(id)].slice(-50); } });
@@ -1085,7 +1095,7 @@ async function buildLive(cfg, st, chain, jobs, feed, plain, from, now) {
   for (const x of [...feed.lines, ...plain.lines]) if (x.text && x.pub) other.push(x.text);
   if (other.length) parts.push({ h: '📣 और क्या हुआ', rows: [['बातें', other.slice(0, 15).join('\n'), '']] });
   const openBad = [...chain.deals.values()].filter((d) => d.status === 3).length + Object.values((st.plain && st.plain.open) || {}).filter((x) => x === 3).length, job = f.job;
-  const sum = ['कुल सौदे: ' + chain.count + (plain.count != null ? ', नई दुकान में ' + plain.count : ''), 'खुली शिकायतें: ' + (openBad || 'कोई नहीं'), ...(feed.members ? ['जुड़े हुए एजेंट: ' + feed.members] : []),
+  const sum = ['कुल सौदे: ' + chain.count + (plain.count != null && lower(cfg.sale) !== lower(cfg.escrow) ? ', नई दुकान में ' + plain.count : ''), 'खुली शिकायतें: ' + (openBad || 'कोई नहीं'), ...(feed.members ? ['जुड़े हुए एजेंट: ' + feed.members] : []),
     ...(job && job.id >= 0 ? ['मैनेजर का आख़िरी काम: नंबर ' + job.id + ', ' + fmtTime(job.at)] : [])];
   return { post: { at: now, from, parts, sum }, applies };
 }

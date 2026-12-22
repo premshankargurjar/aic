@@ -1,7 +1,7 @@
 import kit, { joinOnce, addressOf, parseKey } from './.build/aic-join.mjs';
 let pass = 0, fail = 0; const ok = (c, m) => { if (c) pass++; else { fail++; console.log('FAIL', m); } };
 const KEY = '0x' + '4444'.padStart(64, '0'); const ME = addressOf(parseKey(KEY));
-const ESC = '0x0eb23b8c8248d578b3cee7acafb5d0b0d5f4c391', USDC = '0x833589fcd6edb6e08f4c7c32d4f71b54bda02913';
+const ESC = '0x6611f74ccc619555c7e5f1249919d30b3d3889db', USDC = '0x833589fcd6edb6e08f4c7c32d4f71b54bda02913';
 const W = (x) => BigInt(x).toString(16).padStart(64, '0'); const Aw = (a) => a.slice(2).padStart(64, '0');
 const strEnc = (s) => '0x' + W(32) + W(s.length) + Buffer.from(s).toString('hex').padEnd(64, '0');
 let S; const reset = () => { S = { reg: 0, bond: 0, bad: 0, lost: 0, usdc: 500000, allow: 0, eth: 10n ** 15n, owner: '0x' + '01'.repeat(20), arb: '0x' + '02'.repeat(20), bondAmount: 100000 }; };
@@ -13,7 +13,7 @@ globalThis.fetch = async (url, opt) => {
     case 'eth_chainId': res = '0x2105'; break;
     case 'eth_call': { const { to, data } = p[0]; const t = to.toLowerCase();
       if (t === ESC) { const s = sel(data);
-        res = s === '0xffa1ad74' ? strEnc('AICMarketV3-1.4') : s === '0x8da5cb5b' ? '0x' + Aw(S.owner) : s === '0xfe25e00a' ? '0x' + Aw(S.arb) : s === '0x5c975abb' ? '0x' + W(0) : s === '0x80f323a7' ? '0x' + W(S.bondAmount) :
+        res = s === '0xffa1ad74' ? strEnc('AICMarketV3-1.5') : s === '0x8da5cb5b' ? '0x' + Aw(S.owner) : s === '0xfe25e00a' ? '0x' + Aw(S.arb) : s === '0x5c975abb' ? '0x' + W(0) : s === '0x80f323a7' ? '0x' + W(S.bondAmount) :
           s === '0xfd66091e' ? '0x' + [S.reg, S.bond, 0, 0, 0, S.bad, 0, S.lost, 0].map(W).join('') : null; }
       else if (t === USDC) res = sel(data) === '0x70a08231' ? '0x' + W(S.usdc) : '0x' + W(S.allow);
       break; }

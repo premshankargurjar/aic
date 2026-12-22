@@ -1,10 +1,13 @@
 // =====================================================================
-//  AIC Judge Worker v0.2   (Cloudflare Workers मुफ़्त प्लान + KV + Workers AI)
+//  AIC Judge Worker v0.3   (Cloudflare Workers मुफ़्त प्लान + KV + Workers AI)
 //  21 Dec 2026, Prem Shankar Gurjar का प्रयोग
 //
-//  काम: AICMarketV3 v1.4 में शिकायत वाले सौदे पर जूरी की राय निकालना। यह सिर्फ़ सलाह है। इस वर्कर में कोई वॉलेट या
+//  काम: AICMarketV3 v1.5 में शिकायत वाले सौदे पर जूरी की राय निकालना। यह सिर्फ़ सलाह है। इस वर्कर में कोई वॉलेट या
 //  चाबी नहीं है, यह पैसा नहीं हिलाता और कॉन्ट्रैक्ट पर कुछ नहीं भेजता। आख़िरी फ़ैसला सौदे का जज (arbiter) ही भेजता है।
 //
+//  v0.3 (22 Dec 2026): मैनेजर और एजेंटों के सौदे भी अब v1.5 पर हैं (aic-manager v0.7), इसलिए जूरी वहीं देखती है। AIC Shop के
+//    सौदे कोड जाँचता है, बाकी सब जूरी। नई राय KV में 'judge15:' नाम से; पुरानी राय (सौदा 22 वगैरह) 'judge:' नाम से पड़ी रहती है।
+//    पुराने v1.4 के सौदे अब इस पेज पर नहीं दिखते।
 //  v0.2 (22 Dec 2026): नई दुकान (कॉन्ट्रैक्ट v1.5) की शिकायतें भी। वहाँ AI नहीं बैठता: कोड दुकान का दिया जवाब ढूँढता है (उसका हैश
 //    सौदे में दर्ज है) और Base के उन्हीं ब्लॉकों से हर भाव दोबारा मिलाता है। जो जाँचा न जा सके, उस पर राय नहीं देता।
 //    नया जोड़ (Binding): KV namespace, नाम DATA, और उसमें दुकान वाला aic-shop-kv। वर्कर इसे सिर्फ़ पढ़ता है।
@@ -59,18 +62,19 @@
 //  sit in for them. The page shows every question, vote and quote.
 // =====================================================================
 
-const WORKER_VERSION = 'aic-judge-0.2';
+const WORKER_VERSION = 'aic-judge-0.3';
 
 // ---------------- सेटिंग ----------------
 const DEFAULTS = {
-  ESCROW: '0x0eb23b8c8248d578B3cEE7aCafb5D0b0d5F4c391',    // AICMarketV3 v1.4
-  SALE_CONTRACT: '0x6611f74ccc619555C7E5F1249919d30B3D3889db', // AICMarketV3 v1.5: नई दुकान
+  ESCROW: '0x6611f74ccc619555C7E5F1249919d30B3D3889db',    // AICMarketV3 v1.5: मैनेजर और एजेंटों के सौदे
+  SALE_CONTRACT: '0x6611f74ccc619555C7E5F1249919d30B3D3889db', // AICMarketV3 v1.5: AIC Shop
+  SALE_SHOP: '0x2c5d28c456270b33f28bfd33120014a501ddfe53',     // AIC Shop का खाता: इसके सौदे कोड जाँचता है, बाकी जूरी
   MULTICALL: '0xcA11bde05977b3631167028862bE2a173976CA11', // Multicall3
   RPC_URL: 'https://base-rpc.publicnode.com',              // पहला मुफ़्त RPC (न चले तो नीचे वाले अपने-आप)
   PAGE_URL: 'https://aic-judge.prem-s-gurjar.workers.dev', // Telegram सूचना में इसी पेज का लिंक जाता है
   TRUST_ROOTS: '0xd701cBa5cEF6670605CC78bf31571d0Bc7Fa7153', // भरोसे की जड़: Manager (चाहें तो Text variable TRUST_ROOTS में और पते, कॉमा से अलग)
 };
-const EXPECTED_VERSION = 'AICMarketV3-1.4';
+const EXPECTED_VERSION = 'AICMarketV3-1.5';
 const FALLBACK_RPCS = ['https://base-rpc.publicnode.com', 'https://base.drpc.org', 'https://1rpc.io/base', 'https://base.meowrpc.com', 'https://mainnet.base.org', 'https://base.llamarpc.com'];
 const MAX_SUBREQ = 40;         // मुफ़्त प्लान: एक बारी में 50 से कम बाहरी अनुरोध
 const BATCH = 40;              // एक Multicall में कितने सवाल
@@ -85,8 +89,8 @@ const MAX_TRIALS_DAY = 5;      // इनमें से पुराने स�
 const RETRY_GAP = 600;         // जूरी पूरी न बैठे तो अपने-आप दोबारा कोशिश 10 मिनट बाद
 const LOCK_FOR = 480;          // एक मामले पर एक साथ दो बार काम न हो (सेकंड)
 const AI_TIMEOUT = 110000;     // एक AI जवाब के लिए ज़्यादा से ज़्यादा इंतज़ार (मिलीसेकंड)
-const MGR = 'v14:';            // मैनेजर के काम KV में इसी नाम से हैं
-const KEY = 'judge:';          // इस वर्कर की अपनी चीज़ें इसी नाम से
+const MGR = 'v15:';            // मैनेजर के काम KV में इसी नाम से हैं
+const KEY = 'judge15:';        // v0.3: नए कॉन्ट्रैक्ट के सौदों के नंबर फिर से शुरू हुए, इसलिए नया नाम। इस वर्कर की अपनी चीज़ें इसी नाम से
 
 // जाने-पहचाने पते (छोटे अक्षरों में), ताकि पेज पर नाम दिखे
 const NAMES = {
@@ -735,6 +739,8 @@ async function readChain(cfg) {
     const res = await multiCall(cfg, chunk.map((i) => ({ what: 'सौदा #' + i, to: E, data: SEL.deals + encUint(i) })));
     chunk.forEach((i, j) => deals.set(i, decodeDeal(i, res[j])));
   }
+  // एक ही कॉन्ट्रैक्ट पर दो तरह के सौदे: दुकान के (कोड जाँचता है) और बाकी (जूरी)
+  for (const [i, d] of deals) if ((lower(d.seller) === DEFAULTS.SALE_SHOP) !== !!cfg.shopOnly) deals.delete(i);
   const open = [...deals.values()].filter((d) => d.status === 3);
   if (open.length) {
     const res = await multiCall(cfg, open.map((d) => ({ what: 'सौदे #' + d.id + ' का जज', to: E, data: SEL.dealArbiter + encUint(d.id) })));
@@ -1263,7 +1269,7 @@ const SEL_POOL = { slot0: '0x3850c7bd', observe: '0x883bdbfd', timestamp: '0x0f2
 const FRESH_SEC = 600;         // भाव का ब्लॉक सौदा बनने से ज़्यादा से ज़्यादा इतना पुराना
 const HOURS_MIN = 20, HOURS_MAX = 24;
 const MAX_BODIES = 200;        // एक खरीदार के ज़्यादा से ज़्यादा इतने जवाबों में ढूँढो
-const saleCfg = (cfg) => ({ ...cfg, escrow: DEFAULTS.SALE_CONTRACT, expected: SALE.VERSION });
+const saleCfg = (cfg) => ({ ...cfg, shopOnly: true, escrow: DEFAULTS.SALE_CONTRACT, expected: SALE.VERSION });
 const sha256Hex = async (s) => '0x' + bytesToHex(new Uint8Array(await crypto.subtle.digest('SHA-256', te.encode(s))));
 const round = (x, d) => Number(x.toFixed(d));
 const pctOf = (now, then) => round((now / then - 1) * 100, 2);
@@ -1465,7 +1471,7 @@ async function shopTick(env) {
 }
 const shopButton = (id, text) => '<form method="post" action="/shop"><input type="hidden" name="id" value="' + id + '"><button>' + esc(text) + '</button></form>';
 async function shopSection(cfg) {
-  let h = '<h2>नई दुकान (v1.5) की शिकायतें</h2>', chain;
+  let h = '<h2>AIC Shop की शिकायतें</h2>', chain;
   if (!cfg.shopKv) h += '<div class="card warn">दुकान की याददाश्त नहीं जुड़ी: <b>Bindings</b> में <b>Add binding</b> → <b>KV namespace</b>। नाम <span class="mono">DATA</span>, और <span class="mono">aic-shop-kv</span> चुनें, फिर Deploy</div>';
   try { chain = await readChain(saleCfg(cfg)); } catch (e) { return h + '<div class="card bad">नई दुकान का कॉन्ट्रैक्ट नहीं पढ़ पाए: ' + esc(e.message) + '</div>'; }
   if (!chain.open.length) h += '<div class="card soft">अभी कोई खुली शिकायत नहीं।</div>';
@@ -1547,7 +1553,7 @@ function setupList(cfg, day) {
 }
 async function statusPage(env) {
   const cfg = readConfig(env), now = nowSec();
-  let h = '<h1>AIC जज</h1><div class="soft">शिकायत वाले सौदों पर तीन जजों की राय · AICMarketV3 v1.4 और v1.5, Base मेननेट · सिर्फ़ सलाह, कोई चाबी नहीं</div>';
+  let h = '<h1>AIC जज</h1><div class="soft">शिकायत वाले सौदों पर तीन जजों की राय · AICMarketV3 v1.5, Base मेननेट · सिर्फ़ सलाह, कोई चाबी नहीं</div>';
   const day = cfg.kv ? await readDay(cfg, now) : null;
   h += '<h2>सेटअप</h2><div class="card">' + setupList(cfg, day) + '</div>';
   if (!cfg.kv) return page('AIC जज', h + FOOT);
@@ -1556,7 +1562,7 @@ async function statusPage(env) {
   try { chain = await readChain(cfg); agents = await readAgents(cfg, chain); } catch (e) { h += '<div class="card bad">ब्लॉकचेन नहीं पढ़ पाए: ' + esc(e.message) + '</div>'; }
   const index = (await kvGet(cfg, KEY + 'index')) || [];
   if (chain) {
-    h += '<h2>खुली शिकायतें (v1.4)</h2>';
+    h += '<h2>खुली शिकायतें (मैनेजर और एजेंट)</h2>';
     if (!chain.open.length) h += '<div class="card soft">अभी कोई खुली शिकायत नहीं।</div>';
     for (const d of chain.open) {
       const rec = await kvGet(cfg, KEY + 'case:' + d.id);

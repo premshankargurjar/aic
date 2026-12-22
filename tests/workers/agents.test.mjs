@@ -4,7 +4,7 @@ const ok = (c, m) => { if (c) pass++; else { fail++; console.log('FAIL:', m); } 
 const k = (n) => '0x' + n.toString(16).padStart(64, '0');
 const KA = k(0x2222n), KB = k(0x3333n);
 const A = addressOf(parseKey(KA)), B = addressOf(parseKey(KB));
-const ESC = '0x0eb23b8c8248d578b3cee7acafb5d0b0d5f4c391', USDC = '0x833589fcd6edb6e08f4c7c32d4f71b54bda02913', MC = '0xca11bde05977b3631167028862be2a173976ca11', OLD = '0xa6fc6b82b1713be4c1ca57c7b3ed5340541a8cbe';
+const ESC = '0x6611f74ccc619555c7e5f1249919d30b3d3889db', USDC = '0x833589fcd6edb6e08f4c7c32d4f71b54bda02913', MC = '0xca11bde05977b3631167028862be2a173976ca11', OLD = '0x0eb23b8c8248d578b3cee7acafb5d0b0d5f4c391';
 const W = (x) => BigInt(x).toString(16).padStart(64, '0');
 const Aw = (a) => a.slice(2).padStart(64, '0');
 const strEnc = (s) => { const h = Buffer.from(s).toString('hex'); return '0x' + W(32) + W(s.length) + h.padEnd(64, '0'); };
@@ -28,8 +28,9 @@ function ethCall(to, data) {
     return '0x';
   }
   if (to === USDC) { if (sel === SEL.balanceOf) return '0x' + W(S.usdc[addr] || 0); if (sel === SEL.allowance) return '0x' + W(S.allow[addr] || 0); }
+  if (to === OLD && S.old) { if (sel === SEL.agents) { const g = S.old[addr]; return '0x' + [1, 100000, 0, 0, 5, 0, g.open, 0, 1].map(W).join(''); } if (sel === SEL.dealsCount) return '0x' + W(1); if (sel === SEL.deals) return '0x' + Aw(S.oldDeal.buyer) + Aw(S.oldDeal.seller) + W(5000) + W(1) + W(2) + W(NOW - 100) + W(NOW + 86400) + W(NOW + 86400) + W(0) + W(86400) + W(604800) + W(S.oldDeal.status); }
   if (to === ESC || to === OLD) {
-    if (sel === SEL.VERSION) return strEnc(to === ESC ? 'AICMarketV3-1.4' : 'AICMarketV3-1.1');
+    if (sel === SEL.VERSION) return strEnc(to === ESC ? 'AICMarketV3-1.5' : 'AICMarketV3-1.4');
     if (sel === SEL.owner) return '0x' + Aw('0x' + '01'.repeat(20)); if (sel === SEL.paused) return '0x' + W(0);
     if (sel === SEL.dealsCount) return '0x' + W(0); if (sel === SEL.bondAmount) return '0x' + W(100000);
     if (sel === SEL.deliverWindow || sel === SEL.reviewWindow) return '0x' + W(86400);
@@ -62,7 +63,7 @@ const amt = (d) => BigInt('0x' + d.slice(-64));
 
 reset();
 let h = await page();
-ok(h.includes('aic-agents-1.2'), 'footer 1.2');
+ok(h.includes('aic-agents-1.3'), 'footer 1.2');
 ok(h.includes('बॉन्ड (अभी)') && h.includes('0 USDC (चाहिए 0.1 USDC)'), 'A bond 0 shown (was hidden in v1.1)');
 let r = await run();
 ok(r.tx && r.tx.from === A && r.tx.to === USDC && r.tx.data.startsWith(SEL.approve) && amt(r.tx.data) === 100000n, 'A approve exactly shortfall 0.1');
@@ -97,6 +98,13 @@ r = await run(); ok(r.tx && r.tx.from === B && amt(r.tx.data) === 100000n, 'B ap
 S.allow[B] = 100000; r = await run(); ok(r.tx && r.tx.from === B && r.tx.data === SEL.register, 'B register');
 // never more than one tx per cycle: count est per run
 reset(); const b0 = calls.est.length; await run(); ok(calls.est.length - b0 === 1, 'one tx per cycle');
+// v1.3: leaving v1.4 first
+const joined = () => { reset(); S.ag[A].bond = 100000; S.allow[A] = 10n ** 6n; };
+joined(); S.ag[A].registered = 0; S.old = { [A]: { open: 0 }, [B]: { open: 0 } }; S.oldDeal = { buyer: A, seller: B, status: 4 };
+r = await run(); ok(r.tx && r.tx.from === A && r.tx.to === OLD && r.tx.data === SEL.unregister, 'first out of v1.4, the bond comes back');
+S.old[A].open = 1; S.old[B].open = 0; S.oldDeal = { buyer: '0x' + '99'.repeat(20), seller: A, status: 1 }; r = await run(); ok(r.tx && r.tx.from === B && r.tx.to === OLD, 'A still works there for the manager: only B leaves');
+S.old[B].open = 1; r = await run(); ok(r.tx && r.tx.to !== OLD, 'nobody can leave: the new contract goes on');
+joined(); r = await run({ ...baseEnv, ESCROW: OLD, OLD_ESCROW: '0xa6fC6B82B1713be4C1ca57C7b3Ed5340541A8cBE' }); ok(r.tx && r.tx.to === ESC && r.tx.data.startsWith(SEL.createDeal), 'old addresses in the settings are not used');
 const j = await (await worker.fetch(new Request('https://a.example/api/status'), baseEnv, { waitUntil() {} })).text();
 ok(!j.includes(KA.slice(2)) && !h.includes(KA.slice(2)), 'no key leak');
 console.log('pass', pass, 'fail', fail);

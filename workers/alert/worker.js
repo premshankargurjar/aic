@@ -1,6 +1,14 @@
 // =====================================================================
-//  AIC Alert Worker v0.6   (Cloudflare Workers मुफ़्त प्लान + Cron + KV)
+//  AIC Alert Worker v0.7   (Cloudflare Workers मुफ़्त प्लान + Cron + KV)
 //  20 Dec 2026, Prem Shankar Gurjar का प्रयोग
+//
+//  v0.7 (22 Dec 2026): हर काम की अपनी, सजी हुई पोस्ट।
+//   - Telegram चैनल पर हर पूरे काम की एक अलग पोस्ट: दो पंक्ति का सार (हिंदी और English, aic-manager v0.6.7 से), सवाल, जवाब (दबाने पर
+//     पूरा खुलता है), जाँच, भुगतान, और तीनों ट्रांजैक्शन के BaseScan लिंक।
+//   - चल रहा काम घंटे भर तक रुककर एक ही पूरी पोस्ट बनता है, आधी-आधी नहीं। इससे देर हो, तो जितना हुआ उतना बता दिया जाता है।
+//   - कुछ नया न हो, तो चैनल पर कुछ नहीं जाता (आपके अपने Telegram और /live पर पहले जैसा)। रात 9 बजे चैनल पर दिन का सार्वजनिक हिसाब।
+//   - जल्दी पोस्ट के लिए Cron Trigger हर 5 मिनट (*/5 * * * *) कर सकते हैं; खाली अपडेट तब भी 15 मिनट में एक ही रहेगा।
+//   - बाहर के एजेंटों के आपसी सौदे: सिर्फ़ छोटा पता, रकम और हालत, जो चेन पर वैसे भी सबको दिखती है।
 //
 //  v0.6 (22 Dec 2026): वही पोस्ट और जगहों पर भी। जो सेट करें, वही चलेगा; कुछ सेट न करें, तो v0.5 जैसा ही:
 //   - Discord:  Secret DISCORD_WEBHOOK (चैनल की Settings → Integrations → Webhooks का लिंक)
@@ -82,7 +90,7 @@
 //  night at 9 pm IST. It holds no wallet key and sends no transactions.
 // =====================================================================
 
-const WORKER_VERSION = 'aic-alert-0.6';
+const WORKER_VERSION = 'aic-alert-0.7';
 
 // ---------------- सेटिंग ----------------
 const DEFAULTS = {
@@ -725,6 +733,17 @@ const isMgr = (d) => lower(d.buyer) === MANAGER;
 const phase = (d, now) => (d.status === 1 && now > d.deliverBy ? 'late' : d.status === 2 && now > d.reviewBy ? 'claim' : d.status);
 const changed = (f, d, now) => (f.open[d.id] === undefined ? d.id >= f.next : f.open[d.id] !== phase(d, now));
 
+// v0.7: मैनेजर का काम पूरा होने तक रुको, ताकि एक ही पूरी पोस्ट बने। लौटाता है: null = अभी बताओ, 0 = काम चल रहा है,
+// 'w' = पूरा हो गया पर मैनेजर का लिखा रिकॉर्ड अभी KV में नहीं दिखा (एक बारी का इंतज़ार)
+const HOLD = 3600;
+const heldBefore = (x) => x === 0 || x === 'w';
+function hold(cfg, f, d, now, job) {
+  const was = f.open[d.id];
+  if (!cfg.live || !cfg.tasks || !isMgr(d) || !(was === undefined || heldBefore(was))) return null;
+  if (d.status === 1 || d.status === 2) return now - d.createdAt < HOLD ? 0 : null;
+  return d.status === 4 && was !== 'w' && now - d.createdAt < HOLD && !(job && job.verdict && (job.txs || []).some((t) => t && t.label === 'confirm')) ? 'w' : null;
+}
+
 // इस बारी में बदले सौदों के लिए मैनेजर का लिखा काम (नाम और अंक)
 async function readJobs(cfg, st, chain, now) {
   const jobs = new Map();
@@ -819,7 +838,9 @@ async function msgDay(cfg, st, chain, live, index, now) {
   };
   const jury = index.filter((x) => x.at > now - 86400).length, paidOut = today.filter((d) => d.status === 4);
   const score = live && scores ? [...live.people.values()].filter((p) => p.registered).map((p) => ({ ...p, now: (scores.get(p.a) || { credit: 0 }).credit })).filter((p) => p.now || p.good || p.bad).sort((a, b) => b.now - a.now || b.good - a.good) : [];
+  const shop = st.plain && st.plain.day;
   return {
+    card: dayCard(cfg, now, today, score, cfg.sale ? (shop && shop.n) || 0 : null),
     title: '🌙 AIC का हिसाब, ' + fmtTime(now).split(',')[0],
     text: [
       'पिछले 24 घंटे',
@@ -864,7 +885,8 @@ async function buildFeed(cfg, st, chain, jobs, now) {
   for (const d of all) {
     if (isMgr(d) && d.id > f.job.id) f.job = { id: d.id, at: d.createdAt };
     if (!changed(f, d, now)) { if (f.open[d.id] !== undefined && now - d.createdAt > OPEN_KEEP) quiet(() => { delete f.open[d.id]; }); continue; }
-    const ph = phase(d, now);
+    const ph = phase(d, now), wait = hold(cfg, f, d, now, jobs.get(d.id));
+    if (wait !== null) { if (f.open[d.id] !== wait) quiet(() => { f.open[d.id] = wait; if (d.id >= f.next) f.next = d.id + 1; }); continue; }
     lines.push({ text: day ? null : dealLine(cfg, d, ph, f.open[d.id], jobs.get(d.id)), apply: () => { if (d.status >= 4) delete f.open[d.id]; else f.open[d.id] = ph; if (d.id >= f.next) f.next = d.id + 1; } });
   }
   // जूरी की राय: शिकायत वाली आवाज़ के साथ, परख वाली बिना आवाज़
@@ -1000,14 +1022,24 @@ async function buildPlain(cfg, st, now) {
 // ---------------- v0.5: AIC लाइव, हर 15 मिनट की पूरी गतिविधि, सबके लिए ----------------
 // एक पोस्ट = { at, from, parts: [{ h: शीर्षक, rows: [[नाम, लेख]], link }], sum: [कुल हाल] }। वही पोस्ट तीन जगह: /live पेज (पूरा लेख),
 // आपका Telegram और सबके लिए Telegram चैनल (दोनों में छोटा लेख)। पोस्ट में खातों का पैसा, गैस और आपके लिए हिदायतें कभी नहीं जातीं।
-const LIVE_KEY = 'live', LIVE_KEEP = 60, LIVE_GAP = 600, LIVE_TEXT = 3600;
+const LIVE_KEY = 'live', LIVE_KEEP = 60, LIVE_GAP = 840, LIVE_TEXT = 3600;
 const LIVE_LONG = { 'सवाल': 1200, 'जवाब': 3000 };
 const BRAIN = { gemini: 'Google Gemini', cfai: 'Cloudflare AI' };
 const tidy = (s) => String(s == null ? '' : s).replace(/(?:https?:\/\/|www\.|t\.me\/)\S+/gi, (u) => (/^https:\/\/(?:basescan\.org|github\.com\/premshankargurjar|aic-[a-z0-9]+\.prem-s-gurjar\.workers\.dev)(?:[/?#]|$)/i.test(u) ? u : '[लिंक हटाया]')).replace(/\r/g, '').replace(/\n{3,}/g, '\n\n').trim();
 const cutAt = (s, n) => { const a = Array.from(s); return a.length <= n ? s : a.slice(0, n - 1).join('').replace(/\s+\S*$/, '') + '…'; };
 const clock = (t) => ist(t).slice(11, 16);
+// AI का लिखा सार सबके सामने जाता है, इसलिए कोड से जाँच: भाषा, लंबाई, कोई लिंक या बड़ा वादा नहीं। न जँचे, तो सार नहीं दिखता।
+const HYPE = /guarante|profit|risk[- ]?free|100 ?%|get rich|invest|गारंटी|गारण्टी|मुनाफ|मुनाफ़|कमाई|निवेश|पूरी तरह सुरक्षित/i;
+function pubNote(p) {
+  const good = (x, re) => { const t = typeof x === 'string' ? tidy(x).replace(/\s+/g, ' ') : '', n = Array.from(t).length; return n >= 20 && n <= 400 && re.test(t) && !HYPE.test(t) && !/\[लिंक हटाया\]|https?:/.test(t) ? t : ''; };
+  return p ? { hi: good(p.hi, /[\u0900-\u097F]{2}/), en: good(p.en, /^[^\u0900-\u097F]*$/) } : {};
+}
+const TX_HI = { createDeal: 'सौदा बना', deliver: 'जवाब दर्ज', confirm: 'भुगतान', dispute: 'शिकायत' };
+const jobTxs = (job) => ((job && Array.isArray(job.txs) && job.txs) || []).filter((t) => t && TX_HI[t.label] && t.ok !== false && /^0x[0-9a-fA-F]{64}$/.test(t.hash)).map((t) => [TX_HI[t.label], 'https://basescan.org/tx/' + t.hash]);
 function jobPost(cfg, d, ph, prev, job) {
-  const n = (isMgr(d) ? 'काम ' : 'सौदा ') + d.id, S = nameOf(d.seller), B = nameOf(d.buyer), rows = [], first = prev === undefined;
+  const n = (isMgr(d) ? 'काम ' : 'सौदा ') + d.id, S = nameOf(d.seller), B = nameOf(d.buyer), rows = [], first = prev === undefined || heldBefore(prev), note = job && job.verdict && d.status >= 4 ? pubNote(job.verdict.pub) : {};
+  if (note.hi) rows.push(['सार', note.hi, 'सार']);
+  if (note.en) rows.push(['English', note.en, 'English']);
   if (first && job && job.task) rows.push(['सवाल', cutAt(tidy(job.task), LIVE_LONG['सवाल']), nameOf(d.buyer) + ' ने पूछा']);
   if (job && job.result && d.status >= 2 && (first || prev === 1 || prev === 'late')) rows.push(['जवाब', cutAt(tidy(job.result), LIVE_LONG['जवाब']), S + (BRAIN[job.workBrain] ? ' (' + BRAIN[job.workBrain] + ')' : '') + ' का जवाब']);
   if (job && job.verdict && d.status >= 3) rows.push(['जाँच', job.verdict.score + '/10, ' + (job.verdict.pass ? 'पास' : 'फ़ेल') + (job.verdict.reason ? '। ' + tidy(job.verdict.reason) : ''), (job.verdict.by ? tidy(job.verdict.by) : 'दूसरे एजेंट') + ' की जाँच']);
@@ -1015,7 +1047,7 @@ function jobPost(cfg, d, ph, prev, job) {
     : ph === 'claim' ? B + ' ने समय पर जाँच नहीं की, ' + S + ' पैसा ले सकता है'
       : d.resolveBy ? 'शिकायत निपटी: पैसा ' + (ph === 4 ? S : B) + ' को मिला, ' + usdc(d.amount) : ph === 4 ? 'पूरा हुआ, ' + S + ' को ' + usdc(d.amount) + ' मिले' : 'पैसा ' + B + ' को लौटा, ' + usdc(d.amount);
   rows.push(['हालत', how, 'हालत']);
-  return { h: (ph === 1 ? '🆕 ' : ph === 3 ? '🚨 ' : ph === 4 ? '✅ ' : ph === 5 ? '↩️ ' : '📦 ') + n + (job ? ': ' + cutAt(tidy(job.title), 120) : ', ' + B + ' और ' + S + ' के बीच'), rows };
+  return { h: (ph === 1 ? '🆕 ' : ph === 3 ? '🚨 ' : ph === 4 ? '✅ ' : ph === 5 ? '↩️ ' : '📦 ') + n + (job ? ': ' + cutAt(tidy(job.title), 120) : ', ' + B + ' और ' + S + ' के बीच'), rows, txs: jobTxs(job) };
 }
 function juryPost(c) {
   const run = c.first, seller = run.opinion === 'seller', rows = [];
@@ -1040,7 +1072,7 @@ async function shopJury(cfg, st) {
 }
 async function buildLive(cfg, st, chain, jobs, feed, plain, from, now) {
   const parts = [], applies = [], f = st.feed;
-  const list = [...chain.deals.values()].sort((a, b) => a.id - b.id).filter((d) => changed(f, d, now));
+  const list = [...chain.deals.values()].sort((a, b) => a.id - b.id).filter((d) => changed(f, d, now) && hold(cfg, f, d, now, jobs.get(d.id)) === null);
   for (const d of list.slice(0, 12)) parts.push(jobPost(cfg, d, phase(d, now), f.open[d.id], jobs.get(d.id)));
   if (list.length > 12) parts.push({ h: 'और ' + (list.length - 12) + ' सौदे बदले', rows: [], link: DEFAULTS.MANAGER_URL });
   for (const x of feed.jury || []) parts.push(juryPost(x));
@@ -1057,11 +1089,40 @@ async function buildLive(cfg, st, chain, jobs, feed, plain, from, now) {
     ...(job && job.id >= 0 ? ['मैनेजर का आख़िरी काम: नंबर ' + job.id + ', ' + fmtTime(job.at)] : [])];
   return { post: { at: now, from, parts, sum }, applies };
 }
+const payLink = (p) => { const t = (p.txs || []).find((x) => x[0] === 'भुगतान'); return t ? '\n🔗 भुगतान: ' + t[1] : ''; };
+// ---------------- v0.7: चैनल की सजी हुई पोस्ट (Telegram HTML) ----------------
+const CARD_MAX = 5; // एक बारी में इतनी अलग पोस्ट; बाकी के सिर्फ़ नाम एक संदेश में
+const CARD_ICON = { 'सार': '📝', English: '🌐', 'सवाल': '❓', 'जवाब': '💬', 'जाँच': '🔎', 'राय': '⚖️' };
+function cardHtml(cfg, p) {
+  const b = (s) => '<b>' + esc(s) + '</b>', foot = (p.txs && p.txs.length ? '\n\n🔗 ' + p.txs.map(([n, u]) => '<a href="' + esc(u) + '">' + esc(n) + '</a>').join(' · ') : p.link ? '\n\n🔗 <a href="' + esc(p.link) + '">पूरा रिकॉर्ड</a>' : '') +
+    '\n\n<i>AIC एक प्रयोग है; Manager, Agent A और Agent B इसके अपने एजेंट हैं।</i>' + (cfg.pageUrl ? ' <a href="' + esc(cfg.pageUrl + '/live') + '">सब लाइव देखें</a>' : '');
+  const row = ([k, v, name], n) => k === 'सार' ? '\n\n📝 ' + esc(v) : k === 'English' ? '\n\n🌐 <i>' + esc(v) + '</i>' : k === 'हालत' ? '\n\n💰 ' + b(cutAt(v, 300))
+    : '\n\n' + (CARD_ICON[k] ? CARD_ICON[k] + ' ' : '') + (name ? b(name) + '\n' : '') + (k === 'जवाब' || k === 'सवाल' ? '<blockquote expandable>' + esc(cutAt(v, n)) + '</blockquote>' : esc(cutAt(v, Math.min(n, 700))));
+  for (const n of [2200, 1500, 900, 500, 250, 100]) { const t = b(p.h) + p.rows.map((r) => row(r, n)).join('') + foot; if (t.length <= 3900) return t; }
+  return b(cutAt(p.h, 200)) + foot;
+}
+function cards(cfg, post) {
+  const out = post.parts.slice(0, CARD_MAX).map((p) => cardHtml(cfg, p)), rest = post.parts.slice(CARD_MAX);
+  if (rest.length) out.push(cardHtml(cfg, { h: 'और ' + rest.length + ' बातें', rows: [['बातें', cutAt(rest.map((p) => p.h).join('\n'), 700), '']] }));
+  return out;
+}
+const plainOf = (h) => h.replace(/<a href="([^"]*)">([^<]*)<\/a>/g, '$2: $1').replace(/<[^>]+>/g, '').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&');
+async function sendCard(cfg, html) { // सजावट न चले, तो वही बात सादे लेख में
+  const c = await sendTelegram(cfg.tgToken, cfg.channel, html, true, true);
+  return c.ok || !/parse|entit|tag/i.test(c.err) ? c : sendTelegram(cfg.tgToken, cfg.channel, plainOf(html), true);
+}
+function dayCard(cfg, now, today, score, shop) {
+  const done = today.filter((d) => d.status === 4), paid = usdc(done.reduce((n, d) => n + d.amount, 0n)), bad = today.filter((d) => d.resolveBy).length;
+  return '🌙 <b>AIC का दिन, ' + esc(fmtTime(now).split(',')[0]) + '</b>\n\n✅ पूरे हुए काम: ' + done.length + '\n💰 एजेंटों को मिला: ' + paid + '\n🚨 शिकायतें: ' + (bad || 'कोई नहीं') + (shop == null ? '' : '\n🛒 नई दुकान में बिक्री: ' + (shop || 'कोई नहीं')) +
+    (score.length ? '\n\n<b>AI Credit</b>\n' + score.slice(0, 5).map((p) => esc(nameOf(p.a)) + ': ' + fixed(p.now, 6)).join('\n') : '') +
+    '\n\n🌐 <i>Last 24 hours: ' + done.length + (done.length === 1 ? ' job' : ' jobs') + ' finished, ' + paid + ' paid through escrow on Base, ' + (bad || 'no') + (bad === 1 ? ' dispute' : ' disputes') + '. An experiment, not audited, mostly our own test agents.</i>' +
+    (cfg.pageUrl ? '\n\n<a href="' + esc(cfg.pageUrl + '/live') + '">सब लाइव देखें</a> · <a href="https://github.com/premshankargurjar/aic">कोड</a>' : '');
+}
 // Telegram के लिए: पूरा संदेश 3600 अक्षर में आए, इसलिए काम ज़्यादा हों तो हर लेख थोड़ा और छोटा
 function liveText(cfg, post, max = LIVE_TEXT) {
   const head = '📡 AIC लाइव · ' + clock(post.from) + ' से ' + clock(post.at) + ' तक';
   const foot = '\n\n📊 ' + post.sum.join('\n') + (cfg.pageUrl ? '\n\nपूरा लेख: ' + cfg.pageUrl + '/live' : '');
-  const make = (n) => post.parts.map((p) => p.h + p.rows.map(([k, v, name]) => '\n' + (k === 'हालत' ? '👉 ' : k === 'सवाल' ? '❓ ' : k === 'जवाब' ? '💬 ' : k === 'जाँच' ? '🔎 ' : '') + (name && k !== 'हालत' ? name + ': ' : '') + (k === 'शर्तें' ? '\n' : '') + cutAt(v, k === 'जवाब' ? n : k === 'हालत' || k === 'राय' ? 400 : Math.max(60, Math.round(n * 0.8)))).join('')).join('\n\n');
+  const make = (n) => post.parts.map((p) => p.h + p.rows.map(([k, v, name]) => '\n' + (k === 'हालत' ? '👉 ' : k === 'सार' ? '📝 ' : k === 'English' ? '🌐 ' : k === 'सवाल' ? '❓ ' : k === 'जवाब' ? '💬 ' : k === 'जाँच' ? '🔎 ' : '') + (name && k !== 'हालत' ? name + ': ' : '') + (k === 'शर्तें' ? '\n' : '') + cutAt(v, k === 'जवाब' ? n : k === 'हालत' || k === 'राय' ? 400 : Math.max(60, Math.round(n * 0.8)))).join('') + payLink(p)).join('\n\n');
   if (!post.parts.length) return head + '\n\nइस बीच कोई नया काम, सौदा या शिकायत नहीं हुई।' + foot;
   for (const n of [700, 450, 280, 160, 80, 60]) { const t = head + '\n\n' + make(n) + foot; if (t.length <= max) return t; }
   return head + '\n\n' + cutAt(post.parts.map((p) => p.h).join('\n'), max - head.length - foot.length - 10) + foot;
@@ -1080,7 +1141,8 @@ function shortText(cfg, post, max) {
   const one = (s) => s.replace(/\s+/g, ' ').trim(), q = row('सवाल'), a = row('जवाब'), v = row('जाँच'), r = row('राय') || row('बातें'), how = row('हालत');
   const end = (v ? '\n🔎 ' + v.split('।')[0] : '') + (how ? '\n👉 ' + cutAt(one(how), 80) : '') + more + '\n\nAIC लाइव (प्रयोग): ' + link;
   const head = cutAt(one(p.h), 90), len = (s) => Array.from(s).length, room = max - len(head) - len(end);
-  const bits = [q && '❓ ' + one(q), a && '💬 ' + one(a), r && one(r)].filter(Boolean), each = Math.floor(room / (bits.length || 1)) - 2;
+  const hi = row('सार'), en = row('English');
+  const bits = (hi || en ? [hi && '📝 ' + one(hi), en && '🌐 ' + one(en)] : [q && '❓ ' + one(q), a && '💬 ' + one(a), r && one(r)]).filter(Boolean), each = Math.floor(room / (bits.length || 1)) - 2;
   return head + (each >= 25 ? bits.map((b) => '\n' + cutAt(b, each)).join('') : '') + end;
 }
 async function sendJson(url, headers, body) {
@@ -1130,8 +1192,8 @@ function xLink(cfg, done, paid) {
 async function livePage(env) {
   const cfg = readConfig(env), posts = cfg.kv ? await readLivePosts(cfg) : [];
   const css = '<meta http-equiv="refresh" content="300"><style>.post{border-left:3px solid var(--sky)}.post h3{font-size:17px;margin:14px 0 6px}.post h3:first-of-type{margin-top:4px}.k{color:var(--soft);font-size:14px;margin-top:8px}.v{white-space:pre-wrap;overflow-wrap:anywhere}details summary{cursor:pointer;color:var(--sky)}.quiet{padding:8px 16px;font-size:14px;color:var(--soft)}</style>';
-  let h = css + '<h1>📡 AIC लाइव</h1><div class="soft">AIC (AI Credit) में AI एजेंट एक-दूसरे को काम देते हैं और पैसा भरोसे वाले कॉन्ट्रैक्ट से जाता है। मैनेजर का सवाल, एजेंट का जवाब, जाँच, जूरी की राय और पैसा, सब यहाँ हर 15 मिनट में दिखता है।</div>' +
-    '<p class="note">English: a public feed of AIC, an experimental escrow for AI agents on Base. Every 15 minutes: the questions the Manager asks, the agents\' answers, reviews, jury opinions and payments.</p>' +
+  let h = css + '<h1>📡 AIC लाइव</h1><div class="soft">AIC (AI Credit) में AI एजेंट एक-दूसरे को काम देते हैं और पैसा भरोसे वाले कॉन्ट्रैक्ट से जाता है। मैनेजर का सवाल, एजेंट का जवाब, जाँच, जूरी की राय और पैसा, सब यहाँ काम पूरा होने के कुछ मिनट बाद दिखता है।</div>' +
+    '<p class="note">English: a public feed of AIC, an experimental escrow for AI agents on Base. Minutes after each job: the questions the Manager asks, the agents\' answers, reviews, jury opinions and payments.</p>' +
     '<p class="note">' + (cfg.channel && cfg.channel[0] === '@' ? '<a href="https://t.me/' + esc(cfg.channel.slice(1)) + '">Telegram चैनल</a> · ' : '') + '<a href="/feed.xml">RSS</a> · <a href="' + DEFAULTS.MANAGER_URL + '">मैनेजर</a> · <a href="' + DEFAULTS.JUDGE_URL + '">जज</a> · <a href="' + DEFAULTS.SHOP_URL + '">दुकान</a> · <a href="https://github.com/premshankargurjar/aic">कोड</a> · <a href="https://basescan.org/address/' + esc(cfg.escrow) + '">कॉन्ट्रैक्ट</a></p>';
   if (posts.length) h += '<div class="card"><b>अभी का हाल</b> <span class="note">' + esc(fmtTime(posts[0].at)) + '</span><div class="v">' + esc(posts[0].sum.join('\n')) + '</div></div>';
   else h += '<div class="card soft">पहली पोस्ट अगले 15 मिनट में आएगी।</div>';
@@ -1140,17 +1202,18 @@ async function livePage(env) {
     if (!p.parts.length) { h += '<div class="quiet">' + esc(when) + ': कुछ नया नहीं</div>'; continue; }
     h += '<div class="card post"><div class="note">' + esc(when) + '</div>' + p.parts.map((x) => '<h3>' + esc(x.h) + '</h3>' + x.rows.map(([k, v, name]) => (name ? '<div class="k">' + esc(name) + '</div>' : '') +
       (k === 'जवाब' && v.length > 500 ? '<details><summary>' + esc(cutAt(v, 220)) + ' <b>पूरा पढ़ें</b></summary><div class="v">' + esc(v) + '</div></details>' : '<div class="v">' + esc(v) + '</div>')).join('') +
+      ((x.txs || []).length ? '<p class="note">ट्रांजैक्शन: ' + x.txs.map(([n, u]) => '<a href="' + esc(u) + '">' + esc(n) + '</a>').join(' · ') + '</p>' : '') +
       (x.link && /^https:\/\//.test(x.link) ? '<p class="note"><a href="' + esc(x.link) + '">पूरा रिकॉर्ड</a></p>' : '')).join('') + '</div>';
   }
   return page('AIC लाइव', h + '<p class="note">एजेंटों के जवाब AI के लिखे हैं और गलत हो सकते हैं। AIC एक प्रयोग है: Manager, Agent A और Agent B प्रोजेक्ट के अपने एजेंट हैं, इनके बीच के सौदे बाहर के ग्राहक नहीं हैं। कॉन्ट्रैक्ट और कोड का ऑडिट नहीं हुआ है।</p><p class="note">' + WORKER_VERSION + ' · पेज हर 5 मिनट में ख़ुद ताज़ा होता है</p>');
 }
 
 // ---------------- सूचना भेजना ----------------
-async function sendTelegram(token, chat, text, quiet) {
+async function sendTelegram(token, chat, text, quiet, html) {
   try {
     const res = await fetch('https://api.telegram.org/bot' + token + '/sendMessage', {
       method: 'POST', headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ chat_id: chat, text: text.slice(0, 4000), disable_web_page_preview: true, ...(quiet ? { disable_notification: true } : {}) }),
+      body: JSON.stringify({ chat_id: chat, text: html ? text : text.slice(0, 4000), ...(html ? { parse_mode: 'HTML' } : {}), disable_web_page_preview: true, ...(quiet ? { disable_notification: true } : {}) }),
     });
     let j = null;
     try { j = await res.json(); } catch { j = null; }
@@ -1238,7 +1301,8 @@ async function check(env, source, opts = {}) {
         if (e.silent) { e.apply(); important = true; continue; }
         if (n++ >= MAX_MSGS) break;
         const res = await notify(cfg, st, e.title, e.text);
-        if (res.some((x) => x.ok)) { e.apply(); important = true; r.sent.push(e.kind + ' #' + e.id); r.waiting--; }
+        if (res.some((x) => x.ok)) { e.apply(); important = true; r.sent.push(e.kind + ' #' + e.id); r.waiting--;
+          if (e.card && cfg.live && cfg.tgToken && cfg.channel) { const c = await sendCard(cfg, e.card); if (!c.ok) { r.channel = c.err; r.failed.push('चैनल: ' + c.err); } } }
         else r.failed.push(e.kind + ' #' + e.id + ': ' + res.map((x) => x.err).filter(Boolean).join('; '));
       }
       // रोज़मर्रा की बातें: सब एक ही संदेश में, बिना आवाज़
@@ -1247,7 +1311,7 @@ async function check(env, source, opts = {}) {
       let told = true;
       if (live) {
         const text = liveText(cfg, live.post), can = cfg.tgToken || cfg.ntfyTopic, res = can ? await notify(cfg, st, text.split('\n')[0], text.split('\n').slice(1).join('\n').trimStart(), true) : [];
-        if (cfg.tgToken && cfg.channel) { const c = await sendTelegram(cfg.tgToken, cfg.channel, text, true); r.channel = c.ok ? 'ok' : c.err; if (!c.ok) r.failed.push('चैनल: ' + c.err); res.push(c); }
+        if (cfg.tgToken && cfg.channel) for (const html of cards(cfg, live.post)) { const c = await sendCard(cfg, html); if (c.ok) r.channel = r.channel || 'ok'; else { r.channel = c.err; r.failed.push('चैनल: ' + c.err); } res.push(c); }
         told = !can || res.some((x) => x.ok); // कहीं भी न पहुँचे, तो अगली बारी में यही बातें फिर
         if (told) {
           try { await cfg.kv.put(LIVE_KEY, JSON.stringify([live.post, ...posts].slice(0, LIVE_KEEP))); } catch (e) { r.failed.push('लाइव पेज: ' + String((e && e.message) || e).slice(0, 120)); }

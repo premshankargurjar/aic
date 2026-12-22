@@ -53,14 +53,15 @@ function ethCall(to, data) {
   if (sel === SEL.agents) { const p = people[addr] || { reg: 0, bond: 0, credit: 0, good: 0, bad: 0 }; return '0x' + W(p.reg) + W(p.bond) + W(p.credit) + W(0) + W(p.good) + W(p.bad) + W(0) + W(0) + W(0); }
   throw new Error('unknown call ' + sel);
 }
-let fetches = 0, out2 = [], shareDown = '';
+let badHtml = false, fetches = 0, out2 = [], shareDown = '';
 globalThis.fetch = async (url, opt) => {
   url = String(url); fetches++;
   const b = opt && opt.body ? JSON.parse(opt.body) : {};
   if (url.includes('api.telegram.org')) {
     if (tgDown) return new Response(JSON.stringify({ ok: false, description: 'down' }), { status: 500 });
     if (chDown && b.chat_id === '@aic_live') return new Response(JSON.stringify({ ok: false, description: 'Forbidden: bot is not a member' }), { status: 403 });
-    tg.push({ to: b.chat_id, text: b.text, quiet: b.disable_notification === true });
+    if (badHtml && b.parse_mode) return new Response(JSON.stringify({ ok: false, description: "Bad Request: can't parse entities" }), { status: 400 });
+    tg.push({ html: b.parse_mode, to: b.chat_id, text: b.text, quiet: b.disable_notification === true });
     if (process.env.SHOW) console.log('\n' + (b.disable_notification ? '[बिना आवाज़] ' : '[आवाज़] ') + new Date((NOW + 19800) * 1000).toISOString().slice(5, 16) + '\n' + b.text);
     return new Response(JSON.stringify({ ok: true }), { status: 200 });
   }
@@ -90,9 +91,10 @@ console.log = ((orig) => (...a) => { if (typeof a[0] === 'string' && a[0].starts
 tasks.set('v14:registry', JSON.stringify({ v: 2, list: [MGR, AGB, SHOP, AGA, BUYER] })); // BUYER only bought, it is not registered
 tasks.set('judge:index', JSON.stringify([{ id: 22, kind: 'dispute', at: NOW - H, opinion: 'seller', proof: 'jury', good: 12, total: 12, unclear: false }]));
 
+const H64 = (c) => '0x' + c.repeat(64), TXS = [{ label: 'createDeal', hash: H64('a'), ok: true }, { label: 'deliver', hash: H64('b'), ok: true }, { label: 'confirm', hash: H64('c'), ok: true }];
 const posts = async () => JSON.parse(await page('/api/live')).posts;
 const Q = 'AIC Shop के पेज के लिए 3 लाइन का परिचय लिखो: क्या मिलता है और अभी क्या सीमा है।', ANS = 'AIC Shop पर ETH और BTC का ताज़ा भाव मिलता है। ' + 'पैसा कॉन्ट्रैक्ट में रुका रहता है और जाँच के बाद ही बेचने वाले को जाता है। '.repeat(14) + 'आख़िरी वाक्य।';
-const full = (id, o = {}) => tasks.set('v14:job:' + id, JSON.stringify({ dealId: id, title: 'AIC Shop का छोटा परिचय', task: Q, workBrain: 'gemini', ...o }));
+const full = (id, o = {}) => tasks.set('v14:job:' + id, JSON.stringify({ dealId: id, title: 'AIC Shop का छोटा परिचय', task: Q, workBrain: 'gemini', txs: TXS, ...o }));
 for (let i = 0; i < 3; i++) deals.push(mk(AGA, MGR, 4));
 let m = await cron(); ok(m.length === 1 && /सारे अपडेट अब यहाँ/.test(m[0].text) && (await posts()).length === 0, 'the very first check only says hello');
 
@@ -100,13 +102,16 @@ let m = await cron(); ok(m.length === 1 && /सारे अपडेट अब 
 m = await next(); ok(m.length === 1 && m[0].quiet && m[0].text.startsWith('📡 AIC लाइव · ') && m[0].text.includes('कोई नया काम, सौदा या शिकायत नहीं हुई') && m[0].text.includes('कुल सौदे: 3') && m[0].text.includes('/live'), 'quiet time: ' + JSON.stringify(m));
 m = await next(60); ok(m.length === 0, 'no empty post one minute later');
 
-// question, answer, review in three posts; nothing said twice
-full(3); deals.push(mk(AGA, MGR, 1)); m = await next(); let t = m[0].text;
-ok(m.length === 1 && t.includes('🆕 काम 3: AIC Shop का छोटा परिचय') && t.includes('❓ Manager ने पूछा: ' + Q) && t.includes('Agent A को काम मिला, जवाब बाकी') && !t.includes('💬'), 'the question: ' + t);
-full(3, { result: ANS }); Object.assign(deals[3], { status: 2, reviewBy: NOW + D }); m = await next(); t = m[0].text;
-ok(t.includes('💬 Agent A (Google Gemini) का जवाब: AIC Shop पर') && !t.includes('❓') && t.includes('…') && !t.includes('आख़िरी वाक्य') && t.length < 3700, 'the answer, shortened for Telegram: ' + t);
-full(3, { result: ANS, verdict: { pass: true, score: 8, reason: 'काम स्पष्ट है।', by: 'Agent B' } }); deals[3].status = 4; m = await next(); t = m[0].text;
-ok(t.includes('🔎 Agent B की जाँच: 8/10, पास। काम स्पष्ट है।') && t.includes('पूरा हुआ, Agent A को 0.005 USDC मिले') && !t.includes('💬') && !t.includes('❓'), 'the review: ' + t);
+// v0.7: a running job waits, and becomes one whole post
+full(3, { txs: TXS.slice(0, 1) }); deals.push(mk(AGA, MGR, 1)); m = await next(); let t = m[0].text;
+ok(m.length === 1 && !t.includes('काम 3:') && t.includes('कोई नया काम'), 'a job just given waits: ' + t);
+full(3, { result: ANS, txs: TXS.slice(0, 2) }); Object.assign(deals[3], { status: 2, reviewBy: NOW + D }); m = await next(); ok(!m[0].text.includes('काम 3:'), 'so does an answer without a review');
+const PUB = { hi: 'दुकान का छोटा परिचय माँगा गया था। जवाब ने बताया कि पैसा कॉन्ट्रैक्ट में रुकता है।', en: 'The task was a short shop introduction. It explains where the money waits.' };
+full(3, { result: ANS, verdict: { pass: true, score: 8, reason: 'काम स्पष्ट है।', by: 'Agent B', pub: PUB }, txs: TXS.slice(0, 2) }); deals[3].status = 4; m = await next(300); ok(m.length === 0, 'paid, but the record of the payment is not in KV yet: one more turn');
+full(3, { result: ANS, verdict: { pass: true, score: 8, reason: 'काम स्पष्ट है।', by: 'Agent B', pub: PUB } }); m = await next(300); t = m[0].text;
+ok(m.length === 1 && t.includes('✅ काम 3: AIC Shop का छोटा परिचय') && t.includes('❓ Manager ने पूछा: ' + Q) && t.includes('💬 Agent A (Google Gemini) का जवाब: AIC Shop पर') && t.includes('…') && !t.includes('आख़िरी वाक्य') && t.length < 3700, 'one whole post: ' + t);
+ok(t.includes('🔎 Agent B की जाँच: 8/10, पास। काम स्पष्ट है।') && t.includes('पूरा हुआ, Agent A को 0.005 USDC मिले') && t.includes(PUB.hi) && t.includes(PUB.en) && t.includes('https://basescan.org/tx/' + H64('c')), 'review, summary, payment link');
+ok(!state().feed.open[3], 'and it is done');
 let h = await page('/live'); ok(h.includes('आख़िरी वाक्य।') && h.includes('पूरा पढ़ें') && h.includes('http-equiv="refresh"') && h.includes('8/10') && h.includes(Q) && !/undefined|NaN/.test(h), 'the page has the whole answer');
 // all between two checks
 full(4, { result: ANS, workBrain: 'cfai', verdict: { pass: false, score: 3, reason: 'अधूरा', by: 'Agent A' } }); deals.push(mk(AGB, MGR, 4)); m = await next(); t = m[0].text;
@@ -125,24 +130,50 @@ deals[5].status = 5; m = await next(); ok(m.find((x) => x.quiet).text.includes('
 usdcOf[AGA] = 10n; m = await next(); ok(m.some((x) => /🔋/.test(x.text)) && !/🔋|USDC कम|MetaMask/.test(JSON.stringify(await posts())), 'low money is told only to the owner');
 usdcOf[AGA] = 822000n; m = await next(); ok(m.some((x) => /👍 Agent A/.test(x.text)) && !/👍/.test(JSON.stringify(await posts())), 'and so is "all right again"');
 // an outside agent: links and markup
-people[OUT] = rec(); full(6, { workBrain: null, result: 'देखो https://evil.example/x और t.me/scam <script>alert(1)</script> https://basescan.org/tx/0x1 https://basescan.org.evil.example/y' }); deals.push(mk(OUT, MGR, 4)); m = await next(); t = m.find((x) => x.quiet).text; h = await page('/live');
+people[OUT] = rec(); full(6, { verdict: { pass: true, score: 7, reason: 'ठीक', by: 'Agent B' }, workBrain: null, result: 'देखो https://evil.example/x और t.me/scam <script>alert(1)</script> https://basescan.org/tx/0x1 https://basescan.org.evil.example/y' }); deals.push(mk(OUT, MGR, 4)); m = await next(); t = m.find((x) => x.quiet).text; h = await page('/live');
 ok(!/evil\.example|t\.me\/scam/.test(t + h) && t.includes('[लिंक हटाया]') && t.includes('https://basescan.org/tx/0x1') && !h.includes('<script>'), 'foreign links are removed, markup is escaped');
 ok(t.includes('🤝 AIC में नया एजेंट जुड़ा') && !t.includes('OUTSIDE_WORKERS'), 'a new agent joined');
 
 // the public channel
-const ch = { ...env, TELEGRAM_CHANNEL: '@aic_live' }; m = await next(900, ch); ok(m.length === 2 && m.filter((x) => x.to === '@aic_live').length === 1 && m.every((x) => x.quiet), 'owner and channel');
-usdcOf[AGA] = 10n; m = await next(900, ch); ok(m.filter((x) => x.to === '@aic_live').length === 1 && !m.some((x) => x.to === '@aic_live' && /🔋/.test(x.text)), 'warnings never go to the channel'); usdcOf[AGA] = 822000n; await next(900, ch);
-chDown = true; m = await next(900, ch); h = await page('/', ch); ok(m.length === 1 && h.includes('चैनल पर पोस्ट नहीं गई') && h.includes('Admin बनाएँ'), 'bot not an admin: the page says so'); chDown = false; await next(900, ch); h = await page('/', ch); ok(h.includes('सबके लिए Telegram चैनल: @aic_live'), 'and is quiet when it works');
+const ch = { ...env, TELEGRAM_CHANNEL: '@aic_live' }; const fin = (o = {}) => { const id = deals.length; full(id, { result: ANS, verdict: { pass: true, score: 8, reason: 'ठीक', by: 'Agent B' }, ...o }); deals.push(mk(AGA, MGR, 4)); return id; }; fin(); m = await next(900, ch); ok(m.length === 2 && m.filter((x) => x.to === '@aic_live').length === 1 && m.every((x) => x.quiet), 'owner and channel');
+usdcOf[AGA] = 10n; fin(); m = await next(900, ch); ok(m.filter((x) => x.to === '@aic_live').length === 1 && !m.some((x) => x.to === '@aic_live' && /🔋/.test(x.text)), 'warnings never go to the channel'); usdcOf[AGA] = 822000n; await next(900, ch);
+chDown = true; fin(); m = await next(900, ch); h = await page('/', ch); ok(m.length === 1 && h.includes('चैनल पर पोस्ट नहीं गई') && h.includes('Admin बनाएँ'), 'bot not an admin: the page says so'); chDown = false; fin(); await next(900, ch); h = await page('/', ch); ok(h.includes('सबके लिए Telegram चैनल: @aic_live'), 'and is quiet when it works');
 ok((await page('/', { ...env, TELEGRAM_CHANNEL: 'my channel' })).includes('TELEGRAM_CHANNEL ठीक नहीं'), 'a bad name is not used');
 
 // Telegram down: the same things come later, not twice on the page
-let c0 = (await posts()).length; tgDown = true; full(7, { result: ANS }); deals.push(mk(AGA, MGR, 2)); await next(); ok((await posts()).length === c0, 'not on the page yet'); tgDown = false; m = await next(); ok(m[0].text.includes('काम 7') && (await posts()).filter((p) => JSON.stringify(p).includes('काम 7')).length === 1, 'told once, later');
+let c0 = (await posts()).length; tgDown = true; const late7 = fin(); await next(); ok((await posts()).length === c0, 'not on the page yet'); tgDown = false; m = await next(); ok(m[0].text.includes('काम ' + late7) && (await posts()).filter((p) => JSON.stringify(p).includes('काम ' + late7 + ':')).length === 1, 'told once, later');
 // many at once: one message that fits
-for (let i = 8; i < 28; i++) { full(i, { result: ANS, verdict: { pass: true, score: 8, reason: 'ठीक', by: 'Agent B' } }); deals.push(mk(AGA, MGR, 4)); } m = await next(); ok(m.filter((x) => /📡/.test(x.text)).length === 1 && m[0].text.length <= 3700 && m[0].text.includes('और 8 सौदे बदले'), 'twenty jobs fit: ' + m[0].text.length); m = await next(); ok(m[0].text.includes('कोई नया काम'), 'and are not repeated');
+for (let i = 0; i < 20; i++) fin(); m = await next(); ok(m.filter((x) => /📡/.test(x.text)).length === 1 && m[0].text.length <= 3700 && m[0].text.includes('और 8 सौदे बदले'), 'twenty jobs fit: ' + m[0].text.length); m = await next(); ok(m[0].text.includes('कोई नया काम'), 'and are not repeated');
 for (let i = 0; i < 70; i++) await next(); ok((await posts()).length === 60, 'the newest 60 stay'); ok((await page('/api/status')).includes('"updates": "live"'), 'status');
 // the button cannot flood the public
 let before = (await posts()).length, top = (await posts())[0].at; NOW += 700; tg = []; await worker.fetch(new Request('https://a.example/run', { method: 'POST' }), env, {}); ok(tg.length === 0 && (await posts())[0].at === top, 'the button makes no empty post');
 const none = { ...env, TELEGRAM_TOKEN: '' }; m = await next(900, none); ok(m.length === 0 && (await posts())[0].at === NOW, 'without Telegram the page still works');
+// ---------- v0.7: the channel ----------
+{
+  const pubs = (x) => x.filter((y) => y.to === '@aic_live');
+  m = await next(900, ch); ok(m.length === 1 && pubs(m).length === 0, 'nothing new: the channel stays quiet, the owner still hears');
+  const put = (o) => { const id = deals.length; full(id, { result: ANS + ' <b>x</b> & "y"', verdict: { pass: true, score: 9, reason: 'ठीक <i>', by: 'Agent B', pub: PUB }, ...o }); deals.push(mk(AGA, MGR, 4)); return id; };
+  const a = put({ title: 'क <script>' }), b = put(); m = await next(900, ch); let c = pubs(m);
+  ok(c.length === 2 && c[0].html === 'HTML' && c[0].text.includes('<b>✅ काम ' + a + ': क &lt;script&gt;</b>') && c[1].text.includes('काम ' + b), 'one post for each job');
+  const x = c[0].text; ok(x.includes('<blockquote expandable>') && x.includes('&lt;b&gt;x&lt;/b&gt; &amp; &quot;y&quot;') && x.includes('<a href="https://basescan.org/tx/' + H64('a') + '">सौदा बना</a>') && x.includes('>जवाब दर्ज</a>') && x.includes('>भुगतान</a>') && x.includes('📝 ' + PUB.hi) && x.includes('इसके अपने एजेंट') && x.length <= 3900, 'the card: ' + x);
+  const tags = (s) => ['b', 'i', 'a', 'blockquote'].every((n) => (s.match(new RegExp('<' + n + '[ >]', 'g')) || []).length === (s.match(new RegExp('</' + n + '>', 'g')) || []).length); ok(c.every((y) => tags(y.text)), 'tags are closed');
+  put({ result: '&<'.repeat(3000), task: '"'.repeat(2000) }); m = await next(900, ch); c = pubs(m); ok(c.length === 1 && c[0].text.length <= 3900 && tags(c[0].text), 'a text full of markup still fits: ' + c[0].text.length);
+  badHtml = true; put(); m = await next(900, ch); c = pubs(m); ok(c.length === 1 && !c[0].html && c[0].text.startsWith('✅ काम') && !/blockquote|&lt;/.test(c[0].text) && c[0].text.includes('भुगतान: https://basescan.org/tx/'), 'HTML refused: plain text goes'); badHtml = false;
+  for (let i = 0; i < 9; i++) put(); m = await next(900, ch); c = pubs(m); ok(c.length === 6 && c[5].text.includes('और 4 बातें'), 'many: five posts and one list');
+  for (const bad of [{ hi: 'इसमें पक्का मुनाफ़ा होगा, सब लोग तुरंत आओ', en: 'Guaranteed profit for everybody here' }, { hi: 'यहाँ देखो https://evil.example/x अभी के अभी', en: 'Visit t.me/scam right now please everybody' }, { hi: 'This is not Hindi at all, sorry', en: 'यह अंग्रेज़ी बिल्कुल नहीं है भाई' }, { hi: 5, en: null }, 'x']) {
+    put({ verdict: { pass: true, score: 9, reason: 'ठीक', by: 'Agent B', pub: bad } }); m = await next(900, ch); c = pubs(m); ok(c.length === 1 && !/📝|🌐/.test(c[0].text) && c[0].text.includes('9/10'), 'a bad summary is left out: ' + JSON.stringify(bad));
+  }
+  // stuck for an hour: tell what is known, then the rest
+  const s1 = deals.length; full(s1, { txs: TXS.slice(0, 1) }); deals.push(mk(AGA, MGR, 1)); for (let i = 0; i < 3; i++) { m = await next(900, ch); ok(pubs(m).length === 0, 'waiting'); }
+  m = await next(1000, ch); ok(pubs(m).length === 1 && pubs(m)[0].text.includes('काम मिला, जवाब बाकी') && pubs(m)[0].text.includes('मैनेजर ने पूछा'.replace('मैनेजर', 'Manager')), 'after an hour the question is told');
+  full(s1, { result: ANS, verdict: { pass: true, score: 7, reason: 'ठीक', by: 'Agent B' } }); deals[s1].status = 4; m = await next(900, ch); ok(pubs(m).length === 1 && pubs(m)[0].text.includes('का जवाब') && !pubs(m)[0].text.includes('ने पूछा'), 'then the rest, without the question');
+  // every 5 minutes: empty updates to the owner stay 15 minutes apart
+  let e = 0; for (let i = 0; i < 12; i++) e += (await next(300, ch)).length; ok(e === 4, 'an hour of 5-minute checks: 4 quiet updates, got ' + e);
+  // night
+  while (new Date((NOW + 19800) * 1000).getUTCHours() !== 20) { NOW += 1800; } await next(60, ch); put(); await next(900, ch); NOW += 3600; m = await next(60, ch); c = pubs(m).filter((y) => /🌙/.test(y.text));
+  ok(c.length === 1 && c[0].html === 'HTML' && c[0].text.includes('Last 24 hours') && !/खातों में|ETH|x\.com/.test(c[0].text) && tags(c[0].text), 'the public day: ' + (c[0] || {}).text);
+  usdcOf[AGA] = 10n; m = await next(900, ch); ok(!pubs(m).some((y) => /🔋|USDC कम/.test(y.text)), 'still nothing private'); usdcOf[AGA] = 822000n; await next(900, ch);
+}
 // ---------- v0.6: Discord, Bluesky, Mastodon, RSS, X ----------
 const all = { ...env, DISCORD_WEBHOOK: 'https://discord.com/api/webhooks/123/abc-DEF_x', BLUESKY_HANDLE: '@aic-live.bsky.social', BLUESKY_APP_PASSWORD: 'abcd-efgh-ijkl-mnop', MASTODON_URL: 'https://mastodon.example/', MASTODON_TOKEN: 'T'.repeat(43) };
 const add = (o = {}) => { const id = deals.length; full(id, { result: ANS + ' @everyone', verdict: { pass: true, score: 9, reason: 'ठीक। और भी', by: 'Agent B' }, ...o }); deals.push(mk(AGA, MGR, 4)); return id; }, hits = (k) => out2.filter((x) => x.url.includes(k));

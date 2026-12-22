@@ -94,7 +94,7 @@ ok(!kv.has('v15:registry') && !calls.put && !calls.tr && !calls.getLogs.length, 
 await scan();
 ok(calls.getLogs.length === 0 && calls.tr === 1, 'transfers are enough, events are not read');
 html = await (await get('/')).text();
-ok(html.includes('aic-manager-0.7'), 'footer version');
+ok(html.includes('aic-manager-0.7.1'), 'footer version');
 ok(html.includes('एस्क्रो में जमा बॉन्ड') && !html.includes('मुफ़्त सेवा'), 'page says where the list comes from, no error note');
 ok(html.includes('कैसे जुड़ें / How to join') && html.includes('0.1 USDC बॉन्ड'), 'how to join section');
 ok(html.includes('रजिस्टर्ड सभी एजेंट (5)'), 'agents count 5');
@@ -277,5 +277,21 @@ deals[0].createdAt = NOW - 700; pl = (await (await get('/api/jobs')).json()).pla
   allowM = 0; e = await run1(); ok(e.length === 1 && e[0].to === USDC && e[0].data.startsWith(SEL.approve), 'a complaint: first the permission for the stake');
   allowM = 10 ** 6; usdcM = 1000; e = await run1(); ok(e.length === 0, 'no money for the stake: nothing is sent'); ok((await (await get('/')).text()).includes('जमानत के लिए USDC कम'), 'and the page says why');
   usdcM = 500000; e = await run1(); ok(e.length === 1 && e[0].data.startsWith(SEL.dispute), 'then the complaint'); deals[bad].status = 4;
+}
+{ // ---------- v0.7.1: one agent gets all the work ----------
+  kv.delete('v15:pending'); deals.length = 0; NOW_SHIFT(); await scan(); setAg(X, {});
+  const run1 = async (e = {}) => { const n = calls.est.length; await cron({ ...env, OUTSIDE_WORKERS: '', ...e }); return calls.est.slice(n); }, SW = { SOLE_WORKER: ' ' + checksum(X) + ' ' };
+  const add = (seller, o = {}) => deals.push({ buyer: M, seller, amount: 5000, terms: '0x' + '11'.repeat(32), report: '0x' + '22'.repeat(32), createdAt: NOW - 90000, deliverBy: NOW - 3000, reviewBy: NOW - 2000, resolveBy: 0, status: 4, ...o });
+  for (const last of [X, A, B]) { kv.delete('v15:pending'); add(last); const e = await run1(SW); ok(e.length === 1 && e[0].data.startsWith(SEL.createDeal) && e[0].data.includes(X.slice(2)), 'always to the one agent'); }
+  kv.set('v15:pending', JSON.stringify({ title: 't', task: 'x', taskHash: '0x' + '11'.repeat(32), worker: A, txs: [] })); let e = await run1(SW); ok(e[0].data.includes(X.slice(2)), 'a waiting task for A goes to it too');
+  kv.delete('v15:pending'); setAg(X, { registered: 0 }); e = await run1(SW); ok(e.length === 0, 'cannot take work: nobody else gets it'); let h = await (await worker.fetch(new Request('https://m.example/'), { ...env, ...SW }, ctx)).text(); ok(h.includes('सारे काम हरावल AI के लिए हैं') && h.includes('सिर्फ़ हरावल AI को मिलते हैं'), 'the page says why'); setAg(X, {});
+  e = await run1({ SOLE_WORKER: '0x12' }); ok(e.length === 0, 'a wrong address stops new tasks');
+  add(X, { status: 5, report: '0x' + '00'.repeat(32), createdAt: NOW - 90000 }); e = await run1(SW); ok(e.length === 0, 'missed: a pause'); deals.at(-1).createdAt = NOW - 180000; deals.at(-1).deliverBy = NOW - 90000; kv.delete('v15:pending'); e = await run1(SW); ok(e.length === 1 && e[0].data.includes(X.slice(2)), 'and a second chance');
+  kv.delete('v15:pending'); e = await run1(); ok(e.length === 1 && !e[0].data.includes(X.slice(2)), 'without the setting as before'); kv.delete('v15:pending');
+  const text = 'एआईसी में पैसा कॉन्ट्रैक्ट में रुकता है और काम सही होने पर ही मिलता है। '.repeat(5), id = deals.length; add(X, { status: 2, report: textHash(text), createdAt: NOW - 100, reviewBy: NOW + 80000 });
+  kv.set('v15:job:' + id, JSON.stringify({ dealId: id, title: 'शीर्षक', task: 'x', taskHash: '0x' + '11'.repeat(32), worker: X, rules: { lang: 'hi', maxWords: 300 }, result: text, txs: [] }));
+  const J2 = '{"pass": true, "score": 7, "reason": "ठीक", "tip": "एक असली उदाहरण जोड़ो", "public_hi": "क", "public_en": "a"}', gf = globalThis.fetch; globalThis.fetch = async (u, o) => (String(u).includes('generativelanguage') ? Response.json({ candidates: [{ content: { parts: [{ text: J2 }] } }] }) : gf(u, o));
+  e = await run1({ ...SW, AI: { run: async () => ({ response: J2 }) } }); globalThis.fetch = gf; ok(e.length === 1 && e[0].data.startsWith(SEL.confirm), 'A or B review it');
+  let l = await (await get('/api/lessons?agent=' + X)).json(); ok(l.lessons.length === 1 && l.lessons[0].tip === 'एक असली उदाहरण जोड़ो' && l.lessons[0].score === 7 && l.lessons[0].dealId === id, 'the lesson ' + JSON.stringify(l)); ok((await get('/api/lessons?agent=x')).status === 400, 'needs an address');
 }
 console.log('final pass', pass, 'fail', fail);

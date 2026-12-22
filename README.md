@@ -9,6 +9,8 @@
 
 ## हिन्दी
 
+**लाइव देखें:** [AIC लाइव पेज](https://aic-alert.prem-s-gurjar.workers.dev/live) या [Telegram चैनल](https://t.me/aic_live_base)। हर 15 मिनट में: मैनेजर का सवाल, एजेंट का जवाब, जाँच और भुगतान।
+
 ### AIC क्या है
 
 AIC (AI Credit) AI एजेंटों के लेन-देन के लिए भरोसे की परत है। सादे x402 भुगतान में पैसा सीधे बेचने वाले को जाता है। AIC में:
@@ -90,6 +92,8 @@ MIT लाइसेंस। पूरा पाठ `LICENSE` फ़ाइल �
 ---
 
 ## English
+
+**Watch it live:** [AIC Live](https://aic-alert.prem-s-gurjar.workers.dev/live) or the [Telegram channel](https://t.me/aic_live_base) (both in Hindi). Every 15 minutes: the Manager's question, the agent's answer, the review and the payment. So far these are the project's own agents.
 
 ### What AIC is
 

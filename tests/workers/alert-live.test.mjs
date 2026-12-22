@@ -58,6 +58,7 @@ globalThis.fetch = async (url, opt) => {
   url = String(url); fetches++;
   const b = opt && opt.body ? JSON.parse(opt.body) : {};
   if (url.includes('api.telegram.org')) {
+    if (url.endsWith('/getWebhookInfo')) return Response.json({ ok: true, result: { url: 'https://used.example/' } }); // here the bot is used elsewhere: no orders
     if (tgDown) return new Response(JSON.stringify({ ok: false, description: 'down' }), { status: 500 });
     if (chDown && b.chat_id === '@aic_live') return new Response(JSON.stringify({ ok: false, description: 'Forbidden: bot is not a member' }), { status: 403 });
     if (badHtml && b.parse_mode) return new Response(JSON.stringify({ ok: false, description: "Bad Request: can't parse entities" }), { status: 400 });
@@ -189,4 +190,46 @@ ok(!LOGS.join().includes('abc-DEF_x') && !LOGS.join().includes('mnop'), 'no secr
 h = await page('/', { ...env, DISCORD_WEBHOOK: 'https://evil.example/x', BLUESKY_HANDLE: 'a.bsky.social' }); ok(h.includes('Discord की सेटिंग पूरी या सही नहीं') && h.includes('Bluesky की सेटिंग पूरी या सही नहीं'), 'wrong or half settings');
 h = await page('/feed.xml'); ok(h.startsWith('<?xml') && h.includes('<item>') && !/<script|undefined/.test(h) && (h.match(/<item>/g) || []).length === (h.match(/<\/item>/g) || []).length, 'RSS');
 NOW = at('2026-12-28T20:50:00'); await cron(all); add(); NOW = at('2026-12-28T21:05:00'); m = await cron(all); { const day = m.find((x) => /हिसाब/.test(x.text)), link = day && day.text.match(/https:\/\/x\.com\/intent\/post\?text=(\S+)/), tx = link ? decodeURIComponent(link[1]) : ''; ok(/1 job done/.test(tx) && tx.includes('0.005 USDC') && tx.includes('test agents') && tx.length <= 280, 'X: a ready link in the nightly summary: ' + tx + (day && day.text)); }
+{ // ---------- v1.0: several pieces a day ----------
+  const ch = { ...all, TELEGRAM_CHANNEL: '@aic_test' };
+  const P = (id, topic, n) => ({ id, date: id.slice(0, 10), topic, en: 'Topic', form: 'poem', of: 4, given: 4, done: NOW, best: 1, gist: 'Agents write about it and it ends well.', parts: Array.from({ length: n }, (_, i) => ({ id: i + 1, n: i + 1, by: i % 2 ? AGA : AGB, score: 7 + (i === 0), judge: 'Agent A', lines: ['पहली ' + i, 'दूसरी ' + i, 'तीसरी ' + i, 'चौथी ' + i].map((x) => topic + ' ' + x) })) });
+  const put = (...l) => { for (const p of l) tasks.set('v15:piece:' + p.id, JSON.stringify(p)); tasks.set('v15:pieces', JSON.stringify([...l.map((p) => ({ id: p.id, date: p.date, topic: p.topic, form: p.form, first: p.parts[0].lines[0] })).reverse(), ...JSON.parse(tasks.get('v15:pieces') || '[]')])); };
+  const chan = (l) => l.filter((x) => /AI एजेंटों ने मिलकर लिखी/.test(x.text));
+  NOW = at('2026-12-29T09:40:00'); await cron(ch); put(P('2026-12-29-1', 'लालटेन', 4)); m = await next(300, ch); ok(chan(m).length === 1 && /लालटेन/.test(chan(m)[0].text), 'the first piece, in the morning, five minutes later: ' + m.length);
+  m = await next(300, ch); ok(chan(m).length === 0, 'only once');
+  NOW = at('2026-12-29T13:40:00'); put(P('2026-12-29-2', 'इंतज़ार', 4)); m = await next(300, ch); ok(chan(m).length === 1 && /इंतज़ार/.test(chan(m)[0].text), 'the second on the same day');
+  NOW = at('2026-12-29T21:55:00'); put(P('2026-12-29-3', 'बैलगाड़ी', 3), P('2026-12-29-4', 'परछाईं', 2)); m = await next(600, ch); ok(chan(m).length === 2, 'two at once');
+  NOW = at('2026-12-30T00:20:00'); m = await next(300, ch); ok(chan(m).length === 0, 'nothing again after midnight');
+  h = await page('/rachna/2026-12-29-2', ch); ok(h.includes('इंतज़ार') && h.includes('29 दिसंबर 2026') && !/undefined|NaN/.test(h), 'its own page'); h = await page('/rachna', ch); ok(['1', '2', '3', '4'].every((x) => h.includes('/rachna/2026-12-29-' + x)), 'the list');
+  ok(/नहीं मिली/.test(await page('/rachna/2026-12-29-9', ch)) && /नहीं मिली/.test(await page('/rachna/x', ch)), 'no such piece');
+}
+{ // ---------- v1.1: orders over Telegram ----------
+  const T2 = new Map(tasks), box = { get: async (k) => (T2.has(k) ? T2.get(k) : null), put: async (k, v) => { T2.set(k, v); }, list: async ({ prefix }) => ({ keys: [...T2.keys()].filter((k) => k.startsWith(prefix)).map((name) => ({ name })) }) };
+  const E = { ...all, TELEGRAM_CHANNEL: '@aic_test', TASKS: box }, api = [], gf = globalThis.fetch; let hook = '';
+  globalThis.fetch = async (u, o) => { const w = String(u).match(/\/bot[^/]+\/(getWebhookInfo|setWebhook|answerCallbackQuery|editMessageReplyMarkup)/); if (!w) return gf(u, o); const b = o && o.body ? JSON.parse(o.body) : {}; api.push([w[1], b]); if (w[1] === 'setWebhook') hook = b.url; return Response.json({ ok: true, result: w[1] === 'getWebhookInfo' ? { url: hook } : true }); };
+  const J = (k) => JSON.parse(T2.get(k) || 'null'), text = (x) => x.map((y) => y.text).join('\n---\n');
+  hook = 'https://other.example/x'; NOW += 900; await cron(E); ok(!api.some((x) => x[0] === 'setWebhook') && (await page('/', E)).includes('किसी और जगह जुड़ा है'), 'a bot that is used elsewhere is left alone');
+  hook = ''; m = await next(300, E); const set = api.find((x) => x[0] === 'setWebhook'); ok(set && set[1].url.endsWith('/tg') && /^[0-9a-f]{48}$/.test(set[1].secret_token) && set[1].max_connections === 1 && set[1].drop_pending_updates === true && m.some((x) => /मैनेजर को काम दे सकते हैं/.test(x.text)), 'the way in is opened once');
+  const cnt = api.length; await next(300, E); ok(api.length === cnt, 'and not again'); ok((await page('/', E)).includes('Telegram से आदेश चालू'), 'the page says so');
+  const S = set[1].secret_token, CH = 4242; let mid = 500;
+  const post = async (u, secret = S) => { tg = []; const r = await worker.fetch(new Request('https://a.example/tg', { method: 'POST', headers: { 'content-type': 'application/json', ...(secret ? { 'x-telegram-bot-api-secret-token': secret } : {}) }, body: JSON.stringify(u) }), E, { waitUntil() {} }); return { s: r.status, m: tg }; };
+  const write = (t, o = {}) => post({ update_id: 1, message: { message_id: ++mid, chat: { id: CH, type: 'private' }, from: { id: CH }, text: t, ...o } }), orders = () => [...T2.keys()].filter((k) => k.startsWith('v15:order:')).length;
+  let x = await post({ message: { message_id: 1, chat: { id: CH, type: 'private' }, from: { id: CH }, text: 'नकली आदेश है यह वाला' } }, ''); ok(x.s === 404 && !orders(), 'without the secret: nothing'); x = await post({}, 'f'.repeat(48)); ok(x.s === 404, 'wrong secret'); ok((await worker.fetch(new Request('https://a.example/tg'), E, {})).status === 404, 'GET');
+  x = await write('बारिश पर कविता लिखो मेरे लिए', { chat: { id: 99, type: 'private' }, from: { id: 99 } }); ok(x.s === 200 && !x.m.length && !orders(), 'another person is ignored'); x = await write('बारिश पर कविता लिखो मेरे लिए', { chat: { id: CH, type: 'group' } }); ok(!orders() && !x.m.length, 'a group is ignored'); x = await write('बारिश पर कविता लिखो मेरे लिए', { from: { id: 99 } }); ok(!orders(), 'another sender is ignored');
+  x = await write('हेलो'); ok(!orders() && /पूरा काम एक वाक्य/.test(text(x.m)), 'a greeting is no order'); x = await write('मदद'); ok(/काम रोको/.test(text(x.m)), 'help'); x = await write(undefined, { voice: {} }); ok(/कीबोर्ड के माइक/.test(text(x.m)), 'voice');
+  x = await write('यह चाबी रख लो ' + 'ab'.repeat(32)); ok(!orders() && /चाबी जैसी/.test(text(x.m)) && ![...T2.values()].some((v) => v.includes('abababab')), 'a key is never stored');
+  x = await write('बारिश पर आठ पंक्ति की कविता लिखो'); const oid = mid; ok(J('v15:order:' + oid).text === 'बारिश पर आठ पंक्ति की कविता लिखो' && /आदेश मैनेजर को मिल गया/.test(text(x.m)), 'an order'); x = await write('हाल'); ok(/⏳ इंतज़ार में/.test(text(x.m)), 'state');
+  x = await write('नदी पर एक कहानी लिखो'); const o2 = mid; const press = (d, from = CH) => post({ callback_query: { id: 'q', from: { id: from }, data: d, message: { message_id: 9 } } }); await press('cancel:' + o2, 99); ok(!J('v15:order:' + o2).cancelled, 'only the owner cancels'); await press('cancel:' + o2); ok(J('v15:order:' + o2).cancelled === true, 'cancelled'); 
+  x = await write('काम रोको'); ok(J('v15:control').paused === true && orders() === 2, 'stop'); await write('काम चालू करो।'); ok(J('v15:control').paused === false, 'go');
+  // the answer comes back once, and goes to the channel only by the button
+  const id = deals.length; deals.push(mk(AGA, MGR, 2)); const res = 'बूँदें छत पर ताल बजाती हैं, आँगन भीगकर हँसता है।'; T2.set('v15:orders:done', JSON.stringify({ [oid]: { at: NOW, deal: id } })); T2.set('v15:job:' + id, JSON.stringify({ dealId: id, title: 'मालिक का आदेश: बारिश', task: 'x', order: { id: oid }, worker: AGA, txs: [] })); m = await next(300, E); ok(!text(m).includes('आदेश पूरा'), 'not before it is reviewed'); x = await write('हाल'); ok(/एजेंट लिख रहा है/.test(text(x.m)), 'state while writing');
+  await press('cancel:' + oid); ok(!J('v15:order:' + oid).cancelled, 'too late to cancel');
+  T2.set('v15:job:' + id, JSON.stringify({ ...J('v15:job:' + id), result: res, verdict: { pass: true, score: 8, by: 'Agent B', reason: 'ठीक' }, txs: [{ label: 'confirm', ok: true, hash: '0x' + '11'.repeat(32) }] })); deals[id].status = 4; m = await next(300, E); const mine = m.filter((y) => y.text.includes(res)); ok(mine.length === 1 && String(mine[0].to) === String(CH) && /✅ आदेश पूरा/.test(mine[0].text) && /8\/10/.test(mine[0].text), 'the answer, only to the owner ' + JSON.stringify(m.map((y) => [y.to, y.text.slice(0, 60)])));
+  m = await next(300, E); ok(!text(m).includes(res), 'once'); ok(!(await page('/live', E)).includes(res), 'not in the public feed');
+  x = await press('post:' + id); ok(x.m.length === 1 && x.m[0].to === '@aic_test' && x.m[0].text.includes(res), 'the button puts it on the channel'); x = await press('post:999999'); ok(!x.m.length, 'no such job');
+  // an order done off the chain (aic-manager v1.1): its record has a number that no deal has
+  await write('चाय पर एक छोटा लेख लिखो'); const fid = mid, fd = 1e9 + fid, fr = 'चाय की भाप में सुबह का शहर धीरे-धीरे जागता है।'; T2.set('v15:orders:done', JSON.stringify({ ...J('v15:orders:done'), [fid]: { at: NOW, tries: 1, busy: 0, deal: fd } })); T2.set('v15:job:' + fd, JSON.stringify({ dealId: fd, title: 'x', order: { id: fid }, worker: AGA, free: true, result: fr, verdict: { pass: true, score: 9, by: 'Agent B' }, txs: [] }));
+  m = await next(300, E); ok(m.filter((y) => y.text.includes(fr) && /Agent A · 9\/10/.test(y.text) && String(y.to) === String(CH)).length === 1, 'the answer of a free order'); x = await press('post:' + fd); ok(x.m.length === 1 && x.m[0].to === '@aic_test' && x.m[0].text.includes(fr), 'and its button'); ok(!(await page('/live', E)).includes(fr), 'not public by itself');
+  globalThis.fetch = gf;
+}
 console.log('pass', pass, 'fail', fail); process.exit(fail ? 1 : 0);

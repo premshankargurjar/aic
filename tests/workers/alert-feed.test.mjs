@@ -59,6 +59,7 @@ globalThis.fetch = async (url, opt) => {
   url = String(url); fetches++;
   const b = opt && opt.body ? JSON.parse(opt.body) : {};
   if (url.includes('api.telegram.org')) {
+    if (url.endsWith('/getWebhookInfo')) return Response.json({ ok: true, result: { url: 'https://used.example/' } });
     if (tgDown) return new Response(JSON.stringify({ ok: false, description: 'down' }), { status: 500 });
     tg.push({ text: b.text, quiet: b.disable_notification === true });
     if (process.env.SHOW) console.log('\n' + (b.disable_notification ? '[बिना आवाज़] ' : '[आवाज़] ') + new Date((NOW + 19800) * 1000).toISOString().slice(5, 16) + '\n' + b.text);

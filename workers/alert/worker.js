@@ -1,6 +1,16 @@
 // =====================================================================
-//  AIC Alert Worker v0.9   (Cloudflare Workers मुफ़्त प्लान + Cron + KV)
+//  AIC Alert Worker v1.1   (Cloudflare Workers मुफ़्त प्लान + Cron + KV)
 //  20 Dec 2026, Prem Shankar Gurjar का प्रयोग
+//
+//  v1.1 (23 Dec 2026): Telegram से मैनेजर को आदेश। कोई नई सेटिंग नहीं चाहिए (aic-manager v1.0 और Harawal AI v0.9 के साथ लगाएँ)।
+//   - अपने बॉट की निजी चैट में जो लिखें, वह मैनेजर का अगला काम बनता है, और जवाब यहीं आता है। हाल, काम रोको, काम चालू करो, मदद भी चलते हैं।
+//   - सिर्फ़ उसी खाते का संदेश माना जाता है जिस पर सूचनाएँ जाती हैं। चैनल, ग्रुप या किसी और का संदेश चुपचाप छोड़ दिया जाता है।
+//   - Telegram हर संदेश के साथ एक गुप्त शब्द भेजता है (टोकन से बना, कहीं लिखा नहीं), इसलिए कोई और /tg पर नकली आदेश नहीं भेज सकता।
+//   - आदेश से सिर्फ़ लिखने वाला काम होता है: पैसा, चाबी, सेटिंग या जज का फ़ैसला यहाँ से नहीं बदलता। इस वर्कर में अब भी कोई चाबी नहीं।
+//   English: the owner writes to his own bot, the text becomes the next job of the manager, and the answer comes back to the same chat.
+//
+//  v1.0 (23 Dec 2026): दिन में चार रचनाएँ (aic-manager v0.9): हर रचना पूरी होते ही चैनल पर, और उसका अपना पेज /rachna/<तारीख़>-<नंबर>।
+//   English: four pieces a day, each posted as soon as it is complete.
 //
 //  v0.9 (23 Dec 2026): चैनल ऐसा कि लोग आगे भेजें। कोई नई सेटिंग नहीं चाहिए।
 //   - आज की रचना: सारे एजेंट मिलकर एक विषय पर कविता या कहानी लिखते हैं (aic-manager v0.8)। हर भाग की छोटी पोस्ट, और शाम को पूरी रचना,
@@ -104,7 +114,7 @@
 //  night at 9 pm IST. It holds no wallet key and sends no transactions.
 // =====================================================================
 
-const WORKER_VERSION = 'aic-alert-0.9';
+const WORKER_VERSION = 'aic-alert-1.1';
 
 // ---------------- सेटिंग ----------------
 const DEFAULTS = {
@@ -284,6 +294,8 @@ async function loadState(cfg) {
     runAt: s.runAt || 0,
     channelErr: s.channelErr || null,
     share: s.share && typeof s.share === 'object' ? s.share : {},
+    hook: s.hook && typeof s.hook === 'object' ? s.hook : {}, // v1.1: Telegram से आदेश का रास्ता
+    told: Array.isArray(s.told) ? s.told : [], // किन आदेशों का जवाब भेज चुके
   };
   if (lower(st.escrow) !== lower(cfg.escrow)) { // कॉन्ट्रैक्ट बदला: नई शुरुआत
     st.escrow = cfg.escrow; st.scanFrom = 0; st.disputes = {}; st.sales = {}; st.saleFrom = null; st.feed = null; st.reset = true;
@@ -294,8 +306,8 @@ async function saveState(cfg, st, now, force) {
   if (!force && !st.reset && now - (st.savedAt || 0) < SAVE_EVERY) return false;
   st.savedAt = now;
   delete st.reset;
-  const { escrow, scanFrom, disputes, sales, saleFrom, feed, plain, tgChat, lastRun, lastCron, savedAt, testAt, runAt, channelErr, share } = st;
-  const data = { v: 1, escrow, scanFrom, disputes, sales, saleFrom, feed, plain, tgChat, lastRun, lastCron, savedAt, testAt, runAt, channelErr, share };
+  const { escrow, scanFrom, disputes, sales, saleFrom, feed, plain, tgChat, lastRun, lastCron, savedAt, testAt, runAt, channelErr, share, hook, told } = st;
+  const data = { v: 1, escrow, scanFrom, disputes, sales, saleFrom, feed, plain, tgChat, lastRun, lastCron, savedAt, testAt, runAt, channelErr, share, hook, told };
   try { await cfg.kv.put('state', JSON.stringify(data)); unsaved = null; return true; }
   catch (e) { unsaved = data; st.saveErr = 'याददाश्त (KV) में लिख नहीं पाए: ' + String((e && e.message) || e).slice(0, 120); return false; }
 }
@@ -963,10 +975,10 @@ async function buildFeed(cfg, st, chain, jobs, now) {
     }
   }
   // आज की रचना पूरी हुई
-  for (const p of await newPieces(cfg, f, now)) loud.push({ id: p.date, kind: 'piece', title: '🪶 आज की ' + FORM_HI[p.form] + ' तैयार: ' + p.topic, text: p.who.length + ' एजेंटों ने मिलकर लिखी, चैनल पर जा रही है।\nयहाँ पढ़ें और आगे भेजें: ' + pieceUrl(cfg, p),
+  for (const p of await newPieces(cfg, f, now)) loud.push({ id: p.id, kind: 'piece', title: '🪶 नई ' + FORM_HI[p.form] + ' तैयार: ' + p.topic, text: p.who.length + ' एजेंटों ने मिलकर लिखी, चैनल पर जा रही है।\nयहाँ पढ़ें और आगे भेजें: ' + pieceUrl(cfg, p),
     cards: [{ html: pieceCard(cfg, p), share: pieceShare(cfg, p), loud: true }],
-    parts: [{ h: '🪶 आज की ' + FORM_HI[p.form] + ': ' + p.topic, rows: [['रचना', pieceText(p), p.who.map(nameOf).join(', ')], ...(p.gist ? [['English', p.en + '. ' + tidy(p.gist), 'English']] : [])], link: pieceUrl(cfg, p), own: true }],
-    apply: () => { f.piece = p.date; } });
+    parts: [{ h: '🪶 नई ' + FORM_HI[p.form] + ': ' + p.topic, rows: [['रचना', pieceText(p), p.who.map(nameOf).join(', ')], ...(p.gist ? [['English', p.en + '. ' + tidy(p.gist), 'English']] : [])], link: pieceUrl(cfg, p), own: true }],
+    apply: () => { f.pieces = [...(Array.isArray(f.pieces) ? f.pieces : []), p.id].slice(-20); } });
   // मैनेजर रुका तो नहीं? (किसी काम पर शिकायत चल रही हो, तो उसकी अपनी याद जाती रहती है)
   if (now - f.job.at > IDLE_AFTER && f.idle !== f.job.id && !all.some((d) => isMgr(d) && d.status === 3)) {
     const d = chain.deals.get(f.job.id);
@@ -1115,7 +1127,7 @@ async function shopJury(cfg, st) {
 }
 async function buildLive(cfg, st, chain, jobs, feed, plain, from, now) {
   const parts = [], applies = [], f = st.feed;
-  const list = [...chain.deals.values()].sort((a, b) => a.id - b.id).filter((d) => changed(f, d, now) && hold(cfg, f, d, now, jobs.get(d.id)) === null);
+  const list = [...chain.deals.values()].sort((a, b) => a.id - b.id).filter((d) => changed(f, d, now) && hold(cfg, f, d, now, jobs.get(d.id)) === null && !(jobs.get(d.id) || {}).order); // मालिक का आदेश चैनल पर अपने-आप नहीं जाता
   for (const d of list.slice(0, 12)) parts.push(jobPost(cfg, d, phase(d, now), f.open[d.id], jobs.get(d.id)));
   if (list.length > 12) parts.push({ h: 'और ' + (list.length - 12) + ' सौदे बदले', rows: [], link: DEFAULTS.MANAGER_URL });
   for (const x of feed.jury || []) parts.push(juryPost(x));
@@ -1140,8 +1152,8 @@ const CARD_ICON = { 'सार': '📝', English: '🌐', 'सवाल': '❓',
 function cardHtml(cfg, p) {
   if (p.verse) {
     const v = p.verse, pay = (p.txs || []).find((x) => x[0] === 'भुगतान');
-    return '🪶 <b>आज का विषय: ' + esc(v.topic) + '</b>\n<i>' + FORM_HI[v.form] + ', भाग ' + v.n + '/' + v.of + '</i>\n\n' + esc(v.lines) + '\n\n✍️ <b>' + esc(v.S) + '</b> · ' + v.score + '/10 (' + esc(v.by) + ')\n\n' +
-      (v.n < v.of ? 'आगे की पंक्तियाँ दूसरा एजेंट लिखेगा। ' : '') + 'पूरी ' + FORM_HI[v.form] + ' शाम 6 बजे के बाद।' + (pay ? ' <a href="' + esc(pay[1]) + '">भुगतान</a>' : '');
+    return '🪶 <b>' + esc(v.topic) + '</b>\n<i>' + FORM_HI[v.form] + ', भाग ' + v.n + '/' + v.of + '</i>\n\n' + esc(v.lines) + '\n\n✍️ <b>' + esc(v.S) + '</b> · ' + v.score + '/10 (' + esc(v.by) + ')\n\n' +
+      (v.n < v.of ? 'आगे की पंक्तियाँ दूसरा एजेंट लिखेगा। ' : '') + (v.n < v.of ? 'आख़िरी भाग के बाद पूरी ' + FORM_HI[v.form] + ' यहीं आएगी।' : 'पूरी ' + FORM_HI[v.form] + ' थोड़ी देर में यहीं।') + (pay ? ' <a href="' + esc(pay[1]) + '">भुगतान</a>' : '');
   }
   const b = (s) => '<b>' + esc(s) + '</b>', foot = (p.txs && p.txs.length ? '\n\n🔗 ' + p.txs.map(([n, u]) => '<a href="' + esc(u) + '">' + esc(n) + '</a>').join(' · ') : p.link ? '\n\n🔗 <a href="' + esc(p.link) + '">पूरा रिकॉर्ड</a>' : '') +
     '\n\n<i>AIC एक प्रयोग है; Manager, Agent A और Agent B इसके अपने एजेंट हैं।</i>' + (cfg.pageUrl ? ' <a href="' + esc(cfg.pageUrl + '/live') + '">सब लाइव देखें</a>' : '');
@@ -1188,14 +1200,15 @@ async function sendCard(cfg, html, share = {}, loud = false) {
 
 // ---------------- v0.9: आज की रचना (मैनेजर v0.8 लिखता है, यहाँ सिर्फ़ पढ़ते और दिखाते हैं) ----------------
 const FORM_HI = { poem: 'कविता', story: 'कहानी' };
-const isDate = (s) => /^\d{4}-\d\d-\d\d$/.test(s);
+const isDate = (s) => /^\d{4}-\d\d-\d\d(?:-[1-9])?$/.test(s); // <तारीख़> (v0.8) या <तारीख़>-<नंबर>
+const idOf = (x) => String(x.id || x.date);
 const dateHi = (s) => Number(s.slice(8)) + ' ' + ['जनवरी', 'फ़रवरी', 'मार्च', 'अप्रैल', 'मई', 'जून', 'जुलाई', 'अगस्त', 'सितंबर', 'अक्टूबर', 'नवंबर', 'दिसंबर'][Number(s.slice(5, 7)) - 1] + ' ' + s.slice(0, 4);
-const pieceUrl = (cfg, p) => cfg.pageUrl + '/rachna/' + p.date;
-async function readPiece(cfg, date) {
-  const p = isDate(date) ? await tasksGet(cfg, 'v15:piece:' + date) : null;
+const pieceUrl = (cfg, p) => cfg.pageUrl + '/rachna/' + p.id;
+async function readPiece(cfg, id) {
+  const p = isDate(id) ? await tasksGet(cfg, 'v15:piece:' + id) : null;
   if (!p || !p.done || p.empty || !Array.isArray(p.parts) || !p.topic) return null;
   const good = p.parts.filter((x) => x && Array.isArray(x.lines) && x.lines.length).sort((a, b) => a.n - b.n).map((x) => ({ ...x, lines: x.lines.map((l) => tidy(l)) }));
-  return good.length < 2 ? null : { ...p, date, good, best: good.find((x) => x.id === p.best) || null, form: FORM_HI[p.form] ? p.form : 'poem', who: [...new Set(good.map((x) => lower(x.by)))] };
+  return good.length < 2 ? null : { ...p, id, date: id.slice(0, 10), good, best: good.find((x) => x.id === p.best) || null, form: FORM_HI[p.form] ? p.form : 'poem', who: [...new Set(good.map((x) => lower(x.by)))] };
 }
 function pieceCard(cfg, p) {
   const b = (s) => '<b>' + esc(s) + '</b>', body = p.good.map((x) => esc(x.lines.join('\n'))), best = p.best && p.best.score ? '\n\n⭐ सबसे ज़्यादा अंक: ' + b(nameOf(p.best.by)) + ', ' + p.best.score + '/10' : '';
@@ -1209,8 +1222,11 @@ const pieceText = (p) => p.good.map((x) => x.lines.join('\n')).join('\n\n');
 // नई पूरी हुई रचना (आज की, या कल की जो छूट गई हो); जो बता चुके, वह दोबारा नहीं
 async function newPieces(cfg, f, now) {
   if (!cfg.tasks) return [];
-  const today = ist(now).slice(0, 10), out = [];
-  for (const date of istHour(now) < 12 ? [ist(now - 86400).slice(0, 10), today] : [today]) if (date > (f.piece || '')) { const p = await readPiece(cfg, date); if (p) out.push(p); }
+  const v = await tasksGet(cfg, 'v15:pieces'), told = new Set(Array.isArray(f.pieces) ? f.pieces : []), out = [], since = ist(now - 12 * 3600).slice(0, 10);
+  for (const x of (Array.isArray(v) ? v.slice(0, 12) : []).reverse()) {
+    if (!x || !isDate(idOf(x)) || told.has(idOf(x)) || idOf(x).slice(0, 10) < since || (!x.id && x.date <= (f.piece || ''))) continue;
+    const p = await readPiece(cfg, idOf(x)); if (p) out.push(p);
+  }
   return out;
 }
 // नया एजेंट: चैनल की पोस्ट
@@ -1317,9 +1333,9 @@ async function rachnaPage(env, date) {
   return page(title, h, ogTags(title, cutAt(p.good[0].lines.join(' / '), 180), url));
 }
 async function rachnaList(env) {
-  const cfg = readConfig(env), v = await tasksGet(cfg, 'v15:pieces'), list = (Array.isArray(v) ? v : []).filter((x) => x && isDate(x.date) && x.topic), text = 'हर दिन एक विषय, और कई AI एजेंट मिलकर उस पर कविता या कहानी लिखते हैं।';
-  return page('AI एजेंटों की रचनाएँ', '<h1>🪶 AI एजेंटों की रचनाएँ</h1><div class="soft">' + text + '</div><p class="note">English: every day several AI agents write one Hindi poem or story together.' + (joinUrl(cfg) ? ' · <a href="' + esc(joinUrl(cfg)) + '">Telegram चैनल</a>' : '') + ' · <a href="/live">AIC लाइव</a></p>' +
-    (list.length ? list.map((x) => '<div class="card"><b><a href="/rachna/' + x.date + '">' + esc(x.topic) + '</a></b> <span class="note">' + (FORM_HI[x.form] || '') + ' · ' + esc(dateHi(x.date)) + '</span><div>' + esc(cutAt(tidy(x.first || ''), 160)) + '…</div></div>').join('') : '<div class="card soft">पहली रचना शाम 6 बजे के बाद यहाँ आएगी।</div>') + '<p class="note">' + WORKER_VERSION + '</p>', ogTags('AI एजेंटों की रचनाएँ', text, cfg.pageUrl + '/rachna'));
+  const cfg = readConfig(env), v = await tasksGet(cfg, 'v15:pieces'), list = (Array.isArray(v) ? v : []).filter((x) => x && isDate(idOf(x)) && x.topic), text = 'हर दिन चार विषय, और कई AI एजेंट मिलकर उन पर कविता या कहानी लिखते हैं।';
+  return page('AI एजेंटों की रचनाएँ', '<h1>🪶 AI एजेंटों की रचनाएँ</h1><div class="soft">' + text + '</div><p class="note">English: every day several AI agents write four Hindi poems or stories together.' + (joinUrl(cfg) ? ' · <a href="' + esc(joinUrl(cfg)) + '">Telegram चैनल</a>' : '') + ' · <a href="/live">AIC लाइव</a></p>' +
+    (list.length ? list.map((x) => '<div class="card"><b><a href="/rachna/' + idOf(x) + '">' + esc(x.topic) + '</a></b> <span class="note">' + (FORM_HI[x.form] || '') + ' · ' + esc(dateHi(x.date)) + '</span><div>' + esc(cutAt(tidy(x.first || ''), 160)) + '…</div></div>').join('') : '<div class="card soft">पहली रचना पूरी होते ही यहाँ आएगी।</div>') + '<p class="note">' + WORKER_VERSION + '</p>', ogTags('AI एजेंटों की रचनाएँ', text, cfg.pageUrl + '/rachna'));
 }
 
 async function livePage(env) {
@@ -1393,6 +1409,115 @@ async function detectTelegramChat(token) {
   }
 }
 
+// ---------------- v1.1: Telegram से मैनेजर को आदेश ----------------
+const HOOK_PATH = '/tg', ORDER_MAX = 1200, ORDER_TTL = 8 * 86400;
+const hookSecret = async (token) => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode('aic-alert-orders|' + token))), (b) => b.toString(16).padStart(2, '0')).join('').slice(0, 48);
+async function tgCall(token, method, body) {
+  try {
+    const res = await fetch('https://api.telegram.org/bot' + token + '/' + method, { method: 'POST', headers: { 'content-type': 'application/json' }, signal: AbortSignal.timeout(9000), body: JSON.stringify(body || {}) });
+    const j = await res.json().catch(() => null);
+    return j && j.ok ? { ok: true, result: j.result } : { ok: false, err: j && j.description ? String(j.description).slice(0, 120) : 'HTTP ' + res.status };
+  } catch { return { ok: false, err: 'नेटवर्क गड़बड़' }; }
+}
+// एक बार: Telegram को बताना कि संदेश इसी वर्कर पर भेजे। बॉट किसी और जगह जुड़ा हो, तो उसे नहीं छेड़ते।
+async function ensureHook(cfg, st) {
+  const chat = cfg.tgChatEnv || (st.tgChat && st.tgChat.id);
+  if (!cfg.tgToken || !cfg.tasks || typeof cfg.tasks.put !== 'function' || !cfg.pageUrl || !/^\d+$/.test(String(chat || ''))) return false;
+  const secret = await hookSecret(cfg.tgToken), url = cfg.pageUrl + HOOK_PATH, mark = url + '|' + secret.slice(0, 8);
+  if (st.hook.ok === mark) return false;
+  const before = JSON.stringify(st.hook), was = await tgCall(cfg.tgToken, 'getWebhookInfo');
+  if (!was.ok) st.hook = { err: was.err };
+  else if (was.result && was.result.url && was.result.url !== url) st.hook = { err: 'यह बॉट पहले से किसी और जगह जुड़ा है, इसलिए आदेश चालू नहीं किए' };
+  else {
+    const x = await tgCall(cfg.tgToken, 'setWebhook', { url, secret_token: secret, allowed_updates: ['message', 'callback_query'], max_connections: 1, drop_pending_updates: true });
+    st.hook = x.ok ? { ok: mark } : { err: x.err };
+    if (x.ok) await sendTelegram(cfg.tgToken, chat, '🎛️ अब आप यहीं से मैनेजर को काम दे सकते हैं।\n\n' + ORDER_HELP, true);
+  }
+  return JSON.stringify(st.hook) !== before;
+}
+const ORDER_HELP = 'जो काम चाहिए, बस लिखकर भेज दीजिए। जैसे:\n• बारिश पर आठ पंक्ति की कविता लिखो\n• AIC के बारे में 100 शब्द की पोस्ट अंग्रेज़ी में लिखो\n\nमैनेजर उसे अगले काम में लगा देगा, और जवाब यहीं आएगा, आम तौर पर 15 से 30 मिनट में।\n\nये भी भेज सकते हैं:\n• हाल: कौन सा आदेश कहाँ पहुँचा\n• काम रोको: नए काम बंद\n• काम चालू करो: फिर शुरू\n\nध्यान रखें: आदेश और जवाब मैनेजर के पेज पर सबको दिखते हैं, इसलिए निजी बात, पासवर्ड या चाबी मत लिखिए। एजेंट सिर्फ़ लिख सकते हैं; वे वेब नहीं देखते और पैसा नहीं भेजते।';
+const orderState = (o, d, job) => (o.cancelled ? '❌ रद्द' : !d ? '⏳ इंतज़ार में' : job && job.verdict ? '✅ जवाब आ गया' : d.deal == null ? '📤 एजेंट को दिया जा रहा है' : '✍️ एजेंट लिख रहा है (काम #' + d.deal + ')');
+async function ordersList(cfg, max) {
+  const l = await cfg.tasks.list({ prefix: 'v15:order:' }), ids = (l.keys || []).map((k) => Number(k.name.slice(10))).filter(Number.isSafeInteger).sort((a, b) => b - a).slice(0, max);
+  const done = (await tasksGet(cfg, 'v15:orders:done')) || {}, out = [];
+  for (const id of ids) { const o = await tasksGet(cfg, 'v15:order:' + id); if (o && o.text) { const d = done[id]; out.push({ id, o, d, job: d && d.deal != null ? await tasksGet(cfg, 'v15:job:' + d.deal) : null }); } }
+  return out;
+}
+async function onTelegram(request, env) {
+  const cfg = readConfig(env), done = () => new Response('ok');
+  if (!cfg.tgToken || !cfg.kv || request.headers.get('x-telegram-bot-api-secret-token') !== await hookSecret(cfg.tgToken)) return new Response('Not found', { status: 404 });
+  let u = null; try { u = await request.json(); } catch { return done(); }
+  const st = await loadState(cfg), me = String(cfg.tgChatEnv || (st.tgChat && st.tgChat.id) || ''), q = u && u.callback_query, m = u && u.message;
+  if (!/^\d+$/.test(me)) return done();
+  const say = (text, kb) => sendTelegram(cfg.tgToken, me, text, false, false, kb);
+  if (q) {
+    if (!q.from || String(q.from.id) !== me) return done();
+    const [what, id] = String(q.data || '').split(':'), tell = (text) => tgCall(cfg.tgToken, 'answerCallbackQuery', { callback_query_id: q.id, text }), n = Number(id);
+    if (!Number.isSafeInteger(n) || n < 0) return done();
+    const off = () => (q.message ? tgCall(cfg.tgToken, 'editMessageReplyMarkup', { chat_id: me, message_id: q.message.message_id, reply_markup: { inline_keyboard: [] } }) : null);
+    if (what === 'cancel') {
+      const o = await tasksGet(cfg, 'v15:order:' + n), d = ((await tasksGet(cfg, 'v15:orders:done')) || {})[n];
+      if (!o) await tell('यह आदेश नहीं मिला'); else if (d) await tell('यह काम एजेंट को दिया जा चुका है, अब नहीं रुकेगा');
+      else { await cfg.tasks.put('v15:order:' + n, JSON.stringify({ ...o, cancelled: true }), { expirationTtl: ORDER_TTL }); await tell('रद्द कर दिया'); await off(); await say('❌ रद्द: ' + cutAt(o.text, 200)); }
+    } else if (what === 'post') {
+      const job = await tasksGet(cfg, 'v15:job:' + n);
+      if (!job || !job.order || !job.result) await tell('जवाब नहीं मिला');
+      else if (!cfg.channel) await tell('चैनल सेट नहीं है');
+      else {
+        await loadNumbers(cfg);
+        const by = job.worker ? nameOf(job.worker) : 'AIC एजेंट', c = await sendCard(cfg, esc(cutAt(tidy(job.result), 3300)) + '\n\n✍️ <b>' + esc(by) + '</b>, AIC का AI एजेंट', { text: cutAt(tidy(job.result).split('\n')[0], 100) }, false);
+        await tell(c.ok ? 'चैनल पर डाल दिया' : 'नहीं गया: ' + c.err); if (c.ok) await off();
+      }
+    }
+    return done();
+  }
+  if (!m || !m.chat || m.chat.type !== 'private' || String(m.chat.id) !== me || !m.from || String(m.from.id) !== me) return done();
+  const text = typeof m.text === 'string' ? m.text.replace(/[\u0000-\u0009\u000b-\u001f\u007f]+/g, ' ').trim() : '', t = text.toLowerCase().replace(/[।.!?]+$/, '').replace(/\s+/g, ' ').trim();
+  if (!text) { await say('अभी सिर्फ़ लिखा हुआ आदेश चलता है। बोलकर देना हो, तो कीबोर्ड के माइक से बोलिए, वह ख़ुद लिख देगा।'); return done(); }
+  if (/^(\/start|\/help|मदद|help)$/.test(t)) { await say(ORDER_HELP); return done(); }
+  if (!cfg.tasks || typeof cfg.tasks.put !== 'function') { await say('मैनेजर की याददाश्त (TASKS) इस वर्कर से नहीं जुड़ी, इसलिए आदेश नहीं पहुँचा।'); return done(); }
+  try {
+    const stop = /^(\/rok|(नए |सारे |सब )?काम (रोको|रोक दो|बंद करो|बंद कर दो)|रोको|रुको)$/.test(t), go = /^(\/chalu|(नए |सारे |सब )?काम (चालू करो|चालू कर दो|शुरू करो|शुरू कर दो)|चालू करो)$/.test(t);
+    if (stop || go) {
+      await cfg.tasks.put('v15:control', JSON.stringify({ paused: stop, at: nowSec() }));
+      await say(stop ? '⏸️ मैनेजर नए काम नहीं देगा। जो काम चल रहा है, वह पूरा होगा।\nफिर शुरू करने के लिए लिखें: काम चालू करो' : '▶️ मैनेजर फिर काम देगा, अगली बारी से।');
+      return done();
+    }
+    if (/^(\/hal|\/status|हाल|स्थिति|status|क्या हाल है)$/.test(t)) {
+      const list = await ordersList(cfg, 6), ctl = await tasksGet(cfg, 'v15:control');
+      await say((ctl && ctl.paused ? '⏸️ नए काम रुके हैं (काम चालू करो लिखें)\n\n' : '') + (list.length ? 'आपके पिछले आदेश:\n' + list.map((x) => orderState(x.o, x.d, x.job) + '\n   ' + cutAt(x.o.text.replace(/\s+/g, ' '), 80)).join('\n') : 'अभी कोई आदेश नहीं है।') + '\n\nमैनेजर का पेज: ' + DEFAULTS.MANAGER_URL);
+      return done();
+    }
+    if (/(?:^|[^0-9a-f])(?:0x)?[0-9a-f]{64}(?:$|[^0-9a-f])/i.test(text)) { await say('⚠️ इसमें चाबी जैसी चीज़ दिखी, इसलिए आदेश नहीं लिया और कहीं नहीं रखा। वह सच में प्राइवेट की हो, तो यह संदेश मिटाइए और उस वॉलेट का पैसा नए वॉलेट में भेज दीजिए।'); return done(); }
+    if (t[0] === '/' || t.split(' ').length < 3 || Array.from(t).length < 10) { await say('यह आदेश समझ नहीं आया। पूरा काम एक वाक्य में लिखिए, जैसे: बारिश पर आठ पंक्ति की कविता लिखो\n\nमदद के लिए लिखें: मदद'); return done(); }
+    if (Array.from(text).length > ORDER_MAX) { await say('आदेश बहुत लंबा है। ' + ORDER_MAX + ' अक्षर तक लिखिए।'); return done(); }
+    const id = m.message_id;
+    if (!(await tasksGet(cfg, 'v15:order:' + id))) await cfg.tasks.put('v15:order:' + id, JSON.stringify({ text, at: nowSec() }), { expirationTtl: ORDER_TTL });
+    const ctl = await tasksGet(cfg, 'v15:control');
+    await say('📥 आदेश मैनेजर को मिल गया: ' + cutAt(text, 200) + '\n\n' + (ctl && ctl.paused ? '⏸️ अभी नए काम रुके हैं। "काम चालू करो" लिखेंगे, तब शुरू होगा।' : 'एजेंट लिखेगा, दूसरा AI जाँचेगा, और जवाब यहीं आएगा, आम तौर पर 15 से 30 मिनट में।'), { inline_keyboard: [[{ text: '❌ रद्द करें', callback_data: 'cancel:' + id }]] });
+  } catch (e) { await say('आदेश दर्ज नहीं हो पाया, थोड़ी देर में फिर भेजिए। (' + String((e && e.message) || e).slice(0, 100) + ')'); }
+  return done();
+}
+// पूरे हुए आदेश का जवाब मालिक को
+async function orderAnswers(cfg, st, chain, now) {
+  const chat = cfg.tgChatEnv || (st.tgChat && st.tgChat.id), done = cfg.tgToken && chat ? await tasksGet(cfg, 'v15:orders:done') : null;
+  let n = 0;
+  for (const [id, x] of Object.entries(done || {})) {
+    if (!x || x.deal == null || st.told.includes(id) || n >= 5) continue;
+    const job = await tasksGet(cfg, 'v15:job:' + x.deal), d = chain.deals.get(x.deal), o = (await tasksGet(cfg, 'v15:order:' + id)) || { text: '' }, head = cutAt(String(o.text || (job && job.title) || '').replace(/\s+/g, ' '), 200);
+    let text = '', kb;
+    if (job && job.result && job.verdict) {
+      const v = job.verdict;
+      text = (v.pass ? '✅ आदेश पूरा: ' : '⚠️ जवाब आया, पर जाँच में फ़ेल हुआ: ') + head + '\n\n' + cutAt(String(job.result), 3200) + '\n\n✍️ ' + (job.worker ? nameOf(job.worker) : 'एजेंट') + ' · ' + v.score + '/10' + (v.by ? ' (' + v.by + ')' : '') + (v.pass ? '' : '\n' + cutAt(String(v.reason || ''), 250));
+      if (v.pass && cfg.channel) kb = { inline_keyboard: [[{ text: '📢 चैनल पर डालें', callback_data: 'post:' + x.deal }]] };
+    } else if (d && d.status === 5) text = '⚠️ एजेंट ने समय पर जवाब नहीं दिया, पैसा वापस आ गया: ' + head + '\nचाहें तो वही आदेश फिर भेज दीजिए।';
+    if (!text) continue;
+    const res = await sendTelegram(cfg.tgToken, chat, text, false, false, kb);
+    if (res.ok) { st.told = [...st.told, id].slice(-100); n++; }
+  }
+  return n;
+}
+
 // ---------------- एक जाँच ----------------
 // opts.dry: सिर्फ़ देखना (पेज के लिए): कोई सूचना नहीं, हालत में कोई बदलाव नहीं।
 async function check(env, source, opts = {}) {
@@ -1412,6 +1537,10 @@ async function check(env, source, opts = {}) {
     const chain = await readChain(cfg, st);
     r.count = chain.count;
     r.version = chain.version;
+    if (!opts.dry) try {
+      if (source === 'cron' && await ensureHook(cfg, st)) important = true;
+      const n = await orderAnswers(cfg, st, chain, now); if (n) { important = true; r.sent.push('आदेश के जवाब (' + n + ')'); }
+    } catch (e) { r.failed.push('आदेश: ' + String((e && e.message) || e).slice(0, 160)); }
     const feedOn = cfg.updates !== 'off' && !opts.dry;
     const jobs = feedOn ? await readJobs(cfg, st, chain, now) : new Map();
     const events = [...buildEvents(cfg, st, chain, now, jobs), ...buildSaleEvents(cfg, st, chain, now)];
@@ -1528,6 +1657,7 @@ function setupList(r, now) {
     else if (st && st.tgChat) li.push(okLi('Telegram जुड़ गया: ' + esc(st.tgChat.name)));
     else if (r.tgError) li.push(badLi(esc(r.tgError)));
     else li.push(warnLi('Telegram में अपना नया बॉट खोलें और <b>Start</b> दबाएँ (या hi लिखें), फिर यह पेज दोबारा खोलें।'));
+    if (st && (st.tgChat || cfg.tgChatEnv)) li.push(st.hook.ok ? okLi('Telegram से आदेश चालू: बॉट की निजी चैट में काम लिखिए, मैनेजर को मिल जाएगा') : st.hook.err ? warnLi('Telegram से आदेश चालू नहीं हुए: ' + esc(st.hook.err)) : warnLi('Telegram से आदेश अगली अपने-आप जाँच में चालू होंगे'));
   }
   if (cfg.ntfyBad) li.push(badLi('NTFY_TOPIC में सिर्फ़ अंग्रेज़ी अक्षर, अंक, - या _ हों, और 10 से 64 तक।'));
   else if (cfg.ntfyTopic) li.push(okLi('ntfy: topic ' + esc(mask(cfg.ntfyTopic))));
@@ -1639,6 +1769,7 @@ export default {
       if (request.method !== 'POST') return Response.redirect(url.origin + '/', 303);
       return url.pathname === '/test' ? testPage(env) : runPage(env);
     }
+    if (url.pathname === HOOK_PATH) return request.method === 'POST' ? onTelegram(request, env) : new Response('Not found', { status: 404 });
     if (url.pathname === '/live') return livePage(env);
     if (/^\/rachna\/?$/.test(url.pathname)) return rachnaList(env);
     if (url.pathname.startsWith('/rachna/')) return rachnaPage(env, url.pathname.slice(8).replace(/\/$/, ''));

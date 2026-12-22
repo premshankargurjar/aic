@@ -94,7 +94,7 @@ ok(!kv.has('v15:registry') && !calls.put && !calls.tr && !calls.getLogs.length, 
 await scan();
 ok(calls.getLogs.length === 0 && calls.tr === 1, 'transfers are enough, events are not read');
 html = await (await get('/')).text();
-ok(html.includes('aic-manager-0.8'), 'footer version');
+ok(html.includes('aic-manager-1.1'), 'footer version');
 ok(html.includes('एस्क्रो में जमा बॉन्ड') && !html.includes('मुफ़्त सेवा'), 'page says where the list comes from, no error note');
 ok(html.includes('कैसे जुड़ें / How to join') && html.includes('0.1 USDC बॉन्ड'), 'how to join section');
 ok(html.includes('रजिस्टर्ड सभी एजेंट (5)'), 'agents count 5');
@@ -293,5 +293,65 @@ deals[0].createdAt = NOW - 700; pl = (await (await get('/api/jobs')).json()).pla
   const J2 = '{"pass": true, "score": 7, "reason": "ठीक", "tip": "एक असली उदाहरण जोड़ो", "public_hi": "क", "public_en": "a"}', gf = globalThis.fetch; globalThis.fetch = async (u, o) => (String(u).includes('generativelanguage') ? Response.json({ candidates: [{ content: { parts: [{ text: J2 }] } }] }) : gf(u, o));
   e = await run1({ ...SW, AI: { run: async () => ({ response: J2 }) } }); globalThis.fetch = gf; ok(e.length === 1 && e[0].data.startsWith(SEL.confirm), 'A or B review it');
   let l = await (await get('/api/lessons?agent=' + X)).json(); ok(l.lessons.length === 1 && l.lessons[0].tip === 'एक असली उदाहरण जोड़ो' && l.lessons[0].score === 7 && l.lessons[0].dealId === id, 'the lesson ' + JSON.stringify(l)); ok((await get('/api/lessons?agent=x')).status === 400, 'needs an address');
+}
+{ // ---------- v0.9: four pieces a day, also while one complaint is open ----------
+  kv.clear(); deals.length = 0; NOW_SHIFT(); await scan(); setAg(X, {}); usdcM = 500000; allowM = 10 ** 6;
+  const SW = { ...env, OUTSIDE_WORKERS: '', SOLE_WORKER: checksum(X), MAX_JOBS_PER_DAY: '36', DAILY_BUDGET_CENTS: '1000' }, J = (k) => JSON.parse(kv.get(k) || 'null');
+  const run = async () => { const n = calls.est.length; await cron(SW); return calls.est.slice(n); };
+  const midnight = Math.floor((NOW + 19800) / 86400) * 86400 - 19800 + 86400, date = new Date((midnight + 19800) * 1000).toISOString().slice(0, 10), at = (h) => { NOW = midnight + Math.round(h * 3600); };
+  const words = ['नीला', 'पीला', 'हरा', 'लाल', 'काला', 'सफ़ेद', 'भूरा', 'सुनहरा']; let c = 0;
+  const settle = (status = 4, score = 8) => { const p = J('v15:pending'), id = deals.length, w = words[c++ % 8] + ' ' + c, result = [1, 2, 3, 4].map((i) => 'यह ' + w + ' पंक्ति क्रम ' + i + ' में आई।').join('\n').replace(/\d+/g, (x) => 'कखगघचछजझटठ'[Number(x) % 10].repeat(1 + Number(x)));
+    deals.push({ buyer: M, seller: X, amount: 5000, terms: p.taskHash, report: textHash(result), createdAt: NOW, deliverBy: NOW + 80000, reviewBy: NOW + 80000, resolveBy: status === 3 ? NOW + 6e5 : 0, status });
+    kv.set('v15:job:' + id, JSON.stringify({ ...p, dealId: id, result, resultHash: textHash(result), verdict: { pass: status === 4, score, by: 'Agent A', reason: 'ठीक' } })); kv.set('v15:jobs', JSON.stringify([{ id, title: p.title }, ...(J('v15:jobs') || [])].slice(0, 30))); kv.delete('v15:pending'); return p; };
+  at(5.5); let e = await run(); ok(e.length === 1 && !J('v15:pending').piece, 'before six: a task of the list'); settle();
+  const got = [];
+  for (let h = 6.2; h < 22; h += 0.75) { at(h); e = await run(); if (e.length) got.push(settle()); }
+  at(22.1); await run();
+  const pc = got.filter((p) => p.piece), list = J('v15:pieces') || [];
+  ok(pc.length === 16 && new Set(pc.map((p) => p.piece.id)).size === 4, 'sixteen parts for four pieces: ' + pc.map((p) => p.piece.id.slice(-1) + p.piece.n).join(' '));
+  ok(got.length > pc.length, 'and tasks of the list in between: ' + (got.length - pc.length));
+  ok(list.length === 4 && new Set(list.map((x) => x.topic)).size === 4 && list.every((x) => x.id.startsWith(date + '-') && x.parts === 4), 'four complete pieces ' + JSON.stringify(list.map((x) => [x.id, x.parts])));
+  ok(list.at(-1).at < midnight + 10 * 3600, 'the first is complete before the next begins');
+  ok((await (await get('/api/pieces?date=' + date + '-2')).json()).piece.parts.length === 4 && (await get('/api/pieces?date=x')).status === 400, 'api');
+  // an open complaint: pieces go on, the list waits; two complaints: everything waits
+  kv.delete('v15:pending'); at(24 + 5); e = await run(); ok(e.length === 1, 'list task'); settle(3);
+  at(24 + 5.9); e = await run(); ok(e.length === 0, 'the list waits for the judge'); ok((await (await worker.fetch(new Request('https://m.example/'), SW, ctx)).text()).includes('तब तक सिर्फ़ रचनाएँ चलेंगी'), 'the page says it');
+  at(24 + 6.1); e = await run(); ok(e.length === 1 && J('v15:pending').piece.n === 1, 'a piece starts all the same'); settle();
+  at(24 + 6.8); e = await run(); ok(e.length === 0, 'and no list task in between');
+  at(24 + 7.1); e = await run(); ok(e.length === 1 && J('v15:pending').piece.n === 2, 'second part'); settle(3, 2);
+  at(24 + 8.1); e = await run(); ok(e.length === 0, 'two complaints stop everything');
+  // the piece ends at its time with what there is; one part only = nothing to show
+  deals.forEach((d) => { if (d.status === 3) d.status = 5; }); at(24 + 10.1); await run(); const d1 = Object.keys(Object.fromEntries(kv)).filter((k) => k.startsWith('v15:piece:')).map((k) => J(k)).find((x) => x.date !== date && x.id.endsWith('-1')); ok(d1.done && d1.empty, 'one part is not a piece');
+}
+{ // ---------- v1.1: orders of the owner, off the chain ----------
+  kv.clear(); deals.length = 0; NOW_SHIFT(); await scan(); setAg(X, {}); usdcM = 500000; allowM = 10 ** 6;
+  const RN = Math.floor(Date.now() / 1000), J = (k) => JSON.parse(kv.get(k) || 'null'), order = (id, text, o = {}) => kv.set('v15:order:' + id, JSON.stringify({ text, at: RN, ...o })), JOB = (id) => J('v15:job:' + (1e9 + id));
+  const good = 'माँ सुबह उठती है और चूल्हे की आँच में पूरा दिन पकाती है। '.repeat(5).trim(), rv = (pass, score, reason = 'ठीक') => JSON.stringify({ pass, score, reason, tip: 'x' });
+  let gem = [], cf = [], seen = []; const gf = globalThis.fetch;
+  globalThis.fetch = async (u, o) => { if (!String(u).includes('generativelanguage')) return gf(u, o); seen.push(o.body); const a = gem.length > 1 ? gem.shift() : gem[0]; if (a === 'down') return Response.json({ error: { message: 'busy' } }, { status: 503 }); return Response.json({ candidates: [{ content: { parts: [{ text: a }] } }] }); };
+  const SW = { ...env, OUTSIDE_WORKERS: '', SOLE_WORKER: checksum(X), MAX_JOBS_PER_DAY: '36', DAILY_BUDGET_CENTS: '1000', AI: { run: async (m, x) => { seen.push(JSON.stringify(x)); const a = cf.length > 1 ? cf.shift() : cf[0]; if (a === 'down') throw new Error('busy'); return { response: a }; } } };
+  SW.TASKS = { get: env.TASKS.get, put: env.TASKS.put, delete: env.TASKS.delete, list: async ({ prefix }) => ({ keys: [...kv.keys()].filter((k) => k.startsWith(prefix)).map((name) => ({ name })) }) };
+  const run = async (e = SW) => { const n = calls.est.length; seen = []; await cron(e); return calls.est.slice(n); };
+  kv.set('v15:jobs', JSON.stringify([{ id: 7, title: 'पुराना काम सात' }]));
+  order(12, 'यह रद्द है, इसे मत करो', { cancelled: true }); order(31, 'माँ पर 80 शब्द का लेख लिखो'); order(4, 'पुराना आदेश है यह वाला', { at: RN - 4 * 86400 });
+  gem = [good]; cf = [rv(true, 8)]; let e = await run();
+  ok(e.length === 0 && JOB(31).result === good && JOB(31).verdict.score === 8 && JOB(31).verdict.by === 'Agent B' && JOB(31).worker === A && J('v15:orders:done')[31].deal === 1e9 + 31, 'done at once, nothing on the chain ' + JSON.stringify(JOB(31)));
+  ok(seen[0].includes('owner himself') && !seen[0].includes('AIC escrow for each task') && seen[0].includes('पुराना काम सात') && !JOB(31).facts, 'the writer knows the job and the latest work');
+  ok(!J('v15:orders:done')[12] && !J('v15:orders:done')[4], 'cancelled and old ones are left alone'); e = await run(); ok(e.length === 1 && !J('v15:pending').order, 'then the ordinary work goes on'); kv.delete('v15:pending');
+  for (const path of ['/', '/api/jobs', '/api/tasks']) ok(!(await (await worker.fetch(new Request('https://m.example' + path), SW, ctx)).text()).includes('माँ सुबह'), 'not public: ' + path);
+  // cut off in the middle: written again
+  order(32, 'अब तक का निष्कर्ष लिखो'); gem = [good + ' अभी यह चलता है AICMarketV3 v1.', good]; e = await run(); ok(JOB(32).result === good && seen.some((x) => x.includes('middle of a sentence')), 'a cut answer is written again');
+  // failed review: one more try, with the reason
+  order(33, 'नदी पर एक लेख लिखो'); const g2 = good.replaceAll('माँ', 'नदी'); gem = [good, g2]; cf = [rv(false, 3, 'नदी नहीं है'), rv(true, 7)]; await run(); ok(JOB(33).result === g2 && JOB(33).verdict.score === 7 && seen.some((x) => x.includes('नदी नहीं है')), 'the second version');
+  // one brain down: next time the other one writes; the review may fail too
+  order(34, 'चाय पर एक लेख लिखो'); gem = ['down']; cf = [good]; await run(); ok(!JOB(34) && J('v15:orders:done')[34].tries === 1 && !J('v15:orders:done')[34].busy, 'not lost'); await run(); ok(JOB(34).worker === B && JOB(34).verdict.pass === true && JOB(34).verdict.by === 'जाँच नहीं हो पाई', 'B writes, without a review');
+  order(35, 'चाँद पर एक लेख लिखो'); cf = ['down']; await run(); await run(); await run(); ok(JOB(35).verdict.pass === false && /पूरा नहीं कर पाए/.test(JOB(35).result), 'after three tries the owner is told');
+  // a complaint does not stop it; the stop word does
+  deals.push({ buyer: M, seller: X, amount: 5000, terms: '0x' + '11'.repeat(32), report: '0x' + '22'.repeat(32), createdAt: NOW, deliverBy: NOW + 80000, reviewBy: NOW + 80000, resolveBy: NOW + 6e5, status: 3 }); order(36, 'आम पर एक लेख लिखो'); gem = [good]; cf = [rv(true, 9)]; await run(); ok(JOB(36).verdict.score === 9, 'also during a complaint'); deals.at(-1).status = 5;
+  order(37, 'नीम पर एक लेख लिखो'); kv.set('v15:control', JSON.stringify({ paused: true })); await run(); ok(!JOB(37), 'stopped'); kv.set('v15:control', JSON.stringify({ paused: false })); await run(); ok(!!JOB(37), 'and on again');
+  // an order that v1.0 has already put on the chain ends there
+  order(38, 'यह सौदे पर है पहले से'); const dn = J('v15:orders:done'); dn[38] = { at: RN, deal: 3 }; dn[39] = { at: RN }; order(39, 'यह भी सौदे वाले रास्ते पर'); kv.set('v15:orders:done', JSON.stringify(dn)); await run(); ok(!JOB(38) && !JOB(39), 'not done twice');
+  for (let i = 100; i < 120; i++) dn[i] = { at: RN }; kv.set('v15:orders:done', JSON.stringify(dn)); order(60, 'एक और लेख लिख दो अभी'); await run(); ok(!JOB(60), 'at most 20 a day');
+  e = await run({ ...SW, TASKS: env.TASKS }); ok(e.length <= 1, 'without list() as before'); globalThis.fetch = gf;
 }
 console.log('final pass', pass, 'fail', fail);

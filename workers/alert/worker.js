@@ -1,6 +1,14 @@
 // =====================================================================
-//  AIC Alert Worker v0.4.1   (Cloudflare Workers मुफ़्त प्लान + Cron + KV)
+//  AIC Alert Worker v0.5   (Cloudflare Workers मुफ़्त प्लान + Cron + KV)
 //  20 Dec 2026, Prem Shankar Gurjar का प्रयोग
+//
+//  v0.5 (22 Dec 2026): AIC लाइव। हर 15 मिनट में पूरी गतिविधि की एक पोस्ट: मैनेजर ने क्या सवाल पूछा, एजेंट ने क्या जवाब दिया, जाँच में
+//   कितने अंक मिले, जूरी ने हर शर्त पर क्या कहा, पैसा किसे मिला, और नई दुकान में क्या हुआ। कुछ न हो, तो वह भी लिखा आता है।
+//   - सबके लिए पेज: /live (कोई भी खोल सकता है, ताज़ा 60 पोस्ट)
+//   - आपका Telegram: बिना आवाज़। शिकायत, कम पैसा जैसी ज़रूरी बातें पहले की तरह अलग, आवाज़ के साथ।
+//   - चाहें तो सबके लिए Telegram चैनल: Text variable TELEGRAM_CHANNEL में @चैनल_का_नाम, और बॉट को चैनल का Admin बनाएँ।
+//   Text variable UPDATES: live (पहले से यही), all (पुराने छोटे अपडेट), day, off। PAGE_URL: इस वर्कर का पता, अगर दूसरा हो।
+//   खातों का पैसा, गैस और मालिक के लिए हिदायतें सार्वजनिक पोस्ट में नहीं जातीं। एजेंटों के लिखे अनजान लिंक हटा दिए जाते हैं।
 //
 //  v0.4.1 (22 Dec 2026): v1.5 कॉन्ट्रैक्ट में बिना सौदे का पैसा दिखे, तो सूचना। सादे x402 का दस्तख़त कोई सीधे USDC को भेज दे, तो पैसा
 //   कॉन्ट्रैक्ट में आ जाता है पर सौदा नहीं बनता। वह पैसा सिर्फ़ owner (Account 3) sweepExcess से लौटा सकता है। बाकी कुछ नहीं बदला।
@@ -67,7 +75,7 @@
 //  night at 9 pm IST. It holds no wallet key and sends no transactions.
 // =====================================================================
 
-const WORKER_VERSION = 'aic-alert-0.4.1';
+const WORKER_VERSION = 'aic-alert-0.5';
 
 // ---------------- सेटिंग ----------------
 const DEFAULTS = {
@@ -78,6 +86,7 @@ const DEFAULTS = {
   SHOP_URL: 'https://aic-x402.prem-s-gurjar.workers.dev',  // इसी दुकान का x402 सर्वर (/seller पेज का लिंक सूचना में जाता है)
   USDC: '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913',      // Base USDC (खातों का पैसा देखने के लिए)
   JUDGE_URL: 'https://aic-judge.prem-s-gurjar.workers.dev', // जूरी का पेज (राय के साथ इसका लिंक जाता है)
+  PAGE_URL: 'https://aic-alert.prem-s-gurjar.workers.dev',  // यह वर्कर ख़ुद: Telegram पोस्ट में /live का लिंक
   MANAGER_URL: 'https://aic-manager.prem-s-gurjar.workers.dev',
   SALE_CONTRACT: '0x6611f74ccc619555C7E5F1249919d30B3D3889db',                                       // AICMarketV3 v1.5: सादे x402 वाली दुकान (खाली हो, तो यह हिस्सा बंद)
   SALE_SHOP: '0x2c5d28C456270B33f28BFD33120014A501DdFe53',                                           // उस दुकान का अपना छोटा खाता: गैस और जमानत पर नज़र
@@ -209,7 +218,11 @@ function readConfig(env) {
     sale: /^0x[0-9a-fA-F]{40}$/.test(g('SALE_CONTRACT')) ? g('SALE_CONTRACT') : g('SALE_CONTRACT') === 'off' ? '' : DEFAULTS.SALE_CONTRACT, // off = यह हिस्सा बंद
     saleShop: /^0x[0-9a-fA-F]{40}$/.test(g('SALE_SHOP')) ? g('SALE_SHOP') : DEFAULTS.SALE_SHOP,
     roots: ((r) => (r.length ? r : [MANAGER]))(g('TRUST_ROOTS').split(/[\s,;]+/).filter((a) => /^0x[0-9a-fA-F]{40}$/.test(a)).map(lower)), // भरोसे की जड़: Manager
-    updates: ['all', 'day', 'off'].includes(g('UPDATES').toLowerCase()) ? g('UPDATES').toLowerCase() : 'all',
+    updates: ['day', 'off'].includes(g('UPDATES').toLowerCase()) ? g('UPDATES').toLowerCase() : 'all',
+    live: !['all', 'day', 'off'].includes(g('UPDATES').toLowerCase()), // v0.5: हर 15 मिनट की पूरी पोस्ट
+    channel: /^(?:@[A-Za-z][A-Za-z0-9_]{4,31}|-100\d{5,15})$/.test(g('TELEGRAM_CHANNEL')) ? g('TELEGRAM_CHANNEL') : '',
+    channelBad: g('TELEGRAM_CHANNEL') !== '' && !/^(?:@[A-Za-z][A-Za-z0-9_]{4,31}|-100\d{5,15})$/.test(g('TELEGRAM_CHANNEL')),
+    pageUrl: (/^https:\/\/\S+$/.test(g('PAGE_URL')) ? g('PAGE_URL') : DEFAULTS.PAGE_URL).replace(/\/+$/, ''),
   };
 }
 
@@ -234,6 +247,7 @@ async function loadState(cfg) {
     savedAt: s.savedAt || 0,
     testAt: s.testAt || 0,
     runAt: s.runAt || 0,
+    channelErr: s.channelErr || null,
   };
   if (lower(st.escrow) !== lower(cfg.escrow)) { // कॉन्ट्रैक्ट बदला: नई शुरुआत
     st.escrow = cfg.escrow; st.scanFrom = 0; st.disputes = {}; st.sales = {}; st.saleFrom = null; st.feed = null; st.reset = true;
@@ -244,8 +258,8 @@ async function saveState(cfg, st, now, force) {
   if (!force && !st.reset && now - (st.savedAt || 0) < SAVE_EVERY) return false;
   st.savedAt = now;
   delete st.reset;
-  const { escrow, scanFrom, disputes, sales, saleFrom, feed, plain, tgChat, lastRun, lastCron, savedAt, testAt, runAt } = st;
-  const data = { v: 1, escrow, scanFrom, disputes, sales, saleFrom, feed, plain, tgChat, lastRun, lastCron, savedAt, testAt, runAt };
+  const { escrow, scanFrom, disputes, sales, saleFrom, feed, plain, tgChat, lastRun, lastCron, savedAt, testAt, runAt, channelErr } = st;
+  const data = { v: 1, escrow, scanFrom, disputes, sales, saleFrom, feed, plain, tgChat, lastRun, lastCron, savedAt, testAt, runAt, channelErr };
   try { await cfg.kv.put('state', JSON.stringify(data)); unsaved = null; return true; }
   catch (e) { unsaved = data; st.saveErr = 'याददाश्त (KV) में लिख नहीं पाए: ' + String((e && e.message) || e).slice(0, 120); return false; }
 }
@@ -812,7 +826,7 @@ async function msgDay(cfg, st, chain, live, index, now) {
 // इस बारी में क्या-क्या बताना है। lines = एक ही बिना आवाज़ वाले संदेश की पंक्तियाँ; loud = अलग-अलग संदेश, आवाज़ के साथ।
 // हर एक का apply() तभी चलता है जब संदेश पहुँच जाए।
 async function buildFeed(cfg, st, chain, jobs, now) {
-  const lines = [], loud = [], f = st.feed;
+  const lines = [], loud = [], jury = [], f = st.feed; // jury: /live के लिए राय का पूरा रिकॉर्ड
   const all = [...chain.deals.values()].sort((a, b) => a.id - b.id);
   const reg = await tasksGet(cfg, 'v14:registry'), listed = reg && Array.isArray(reg.list) ? reg.list : null; // इसमें सिर्फ़ खरीदार भी हो सकते हैं
   const idx = await tasksGet(cfg, 'judge:index'), index = Array.isArray(idx) ? idx.filter((x) => x && Number.isInteger(x.id) && x.at) : [];
@@ -829,7 +843,7 @@ async function buildFeed(cfg, st, chain, jobs, now) {
       job: mine ? { id: mine.id, at: mine.createdAt } : { id: -1, at: now }, idle: null, rule: live ? live.rule : null,
     };
     loud.push({ id: 'शुरुआत', kind: 'hello', ...msgHello(live), apply: () => { st.feed = fresh; } });
-    return { lines, loud };
+    return { lines, loud, jury, first: true };
   }
   const quiet = (apply) => lines.push({ text: null, apply }), day = cfg.updates === 'day';
   // हर एजेंट का हर सौदा
@@ -844,6 +858,7 @@ async function buildFeed(cfg, st, chain, jobs, now) {
   else for (const x of index.filter((y) => !f.jury.includes(told(y))).sort((a, b) => a.at - b.at).slice(0, 5)) {
     const apply = () => { f.jury = [...f.jury, told(x)].slice(-80); }, c = await tasksGet(cfg, 'judge:case:' + x.id);
     if (!c || !c.first) { if (now - x.at > 3600) quiet(apply); continue; } // राय का पूरा लेख अभी KV में नहीं दिखा: अगली बारी में
+    jury.push({ ...c, kind: x.kind });
     if (x.kind === 'dispute') loud.push({ id: x.id, kind: 'jury', ...msgOpinion(c, chain.deals.get(x.id)), apply });
     else lines.push({ text: day ? null : '⚖️ जूरी की परख, सौदा ' + x.id + ': ' + nameOf(c.first.opinion === 'seller' ? c.seller : c.buyer) + ' सही, ' + verdictOf(c.first), apply });
   }
@@ -855,7 +870,7 @@ async function buildFeed(cfg, st, chain, jobs, now) {
       if (neu.length) loud.push({ id: neu.length, kind: 'agent', title: '🤝 AIC में ' + (neu.length > 1 ? neu.length + ' नए एजेंट जुड़े' : 'नया एजेंट जुड़ा'),
         text: [...neu.slice(0, 10).map((a) => nameOf(a) + '\nhttps://basescan.org/address/' + a), neu.every((a) => NAMES[a]) ? 'यह आपका अपना खाता है, आपको कुछ नहीं करना।' : 'मैनेजर इसे काम तभी देगा जब इसका पता मैनेजर की सेटिंग OUTSIDE_WORKERS में डालें।'].join('\n'),
         apply: () => { f.agents = [...f.agents, ...neu]; } });
-      for (const a of f.agents) { const p = live.people.get(a); if (p && !p.registered) lines.push({ text: '👋 ' + nameOf(a) + ' AIC से निकल गया, उसका बॉन्ड लौट गया', apply: () => { f.agents = f.agents.filter((x) => x !== a); } }); }
+      for (const a of f.agents) { const p = live.people.get(a); if (p && !p.registered) lines.push({ pub: true, text: '👋 ' + nameOf(a) + ' AIC से निकल गया, उसका बॉन्ड लौट गया', apply: () => { f.agents = f.agents.filter((x) => x !== a); } }); }
     }
     // पैसा, गैस, बॉन्ड
     for (const o of live.own) {
@@ -866,7 +881,7 @@ async function buildFeed(cfg, st, chain, jobs, now) {
       if (o.registered && o.bond < live.bondMin) { bad.push('बॉन्ड कम है: ' + usdc(o.bond) + ', चाहिए ' + usdc(live.bondMin)); fix.push('बॉन्ड के लिए MetaMask में ' + S + ' खाता चुनकर BaseScan पर topUpBond दबाएँ: ' + writeLink(cfg)); }
       const was = f.low[o.a], key = bad.map((x) => x.split(':')[0]).join();
       if (bad.length && (!was || was.key !== key || now - was.at >= LOW_AGAIN)) loud.push({ id: S, kind: 'low', title: '🔋 ' + S + ' पर ध्यान दें', text: [...bad, ...fix].join('\n'), apply: () => { f.low[o.a] = { at: now, key }; } });
-      else if (!bad.length && was) lines.push({ text: '👍 ' + S + ' में पैसा, गैस और बॉन्ड अब ठीक हैं', apply: () => { delete f.low[o.a]; } });
+      else if (!bad.length && was) lines.push({ mine: true, text: '👍 ' + S + ' में पैसा, गैस और बॉन्ड अब ठीक हैं', apply: () => { delete f.low[o.a]; } });
     }
     // कॉन्ट्रैक्ट की चाबी वाली बातें: मालिक या जज बदले, या कॉन्ट्रैक्ट रुके
     const was = f.rule, is = live.rule;
@@ -897,7 +912,7 @@ async function buildFeed(cfg, st, chain, jobs, now) {
       loud.push({ id: dayDone(now), kind: 'day', ...msg, apply: () => { f.day = dayDone(now); if (score) f.score = score; delete f.base; if (st.plain) st.plain.day = { n: 0, sum: 0, out: 0 }; } });
     } catch { /* सौदे न पढ़ पाए: अगली बारी में */ }
   }
-  return { lines, loud };
+  return { lines, loud, jury, members: registered ? registered.length : null };
 }
 
 // ---------------- v0.4: सादे x402 वाली दुकान (कॉन्ट्रैक्ट v1.5) ----------------
@@ -928,7 +943,7 @@ async function buildPlain(cfg, st, now) {
       if (out) loud.push({ id: d.id, kind: 'plain', buyer: b, title: '🎉 बाहर के नए खरीदार ने ख़रीदा: सौदा ' + d.id, text: [
         'रकम: ' + usdc(d.amount) + ', कॉन्ट्रैक्ट में रुकी है', 'खरीदार: ' + short(d.buyer), 'आपको कुछ नहीं करना। डेटा उसे मिल चुका है। शिकायत न आई, तो ' + fmtTime(d.reviewBy) + ' के बाद दुकान पैसा अपने आप ले लेगी।', 'https://basescan.org/address/' + d.buyer,
       ].join('\n'), apply: count1 });
-      else lines.push({ text: all ? '🛒 नई दुकान, सौदा ' + d.id + ': ' + nameOf(d.buyer) + ' ने ' + usdc(d.amount) + ' में ख़रीदा' : null, apply: count1 });
+      else lines.push({ pub: true, text: all ? '🛒 नई दुकान, सौदा ' + d.id + ': ' + nameOf(d.buyer) + ' ने ' + usdc(d.amount) + ' में ख़रीदा' : null, apply: count1 });
     }
     if (d.status === 3) {
       const last = p.told[d.id];
@@ -943,10 +958,10 @@ async function buildPlain(cfg, st, now) {
     if (d.status < 4 || (was !== undefined && was === d.status)) continue;
     if (d.resolveBy) loud.push({ id: d.id, kind: 'plain-end', title: '⚖️ नई दुकान, सौदा ' + d.id + ': ' + (d.status === 4 ? 'फ़ैसला दुकान के पक्ष में' : 'पैसा खरीदार को लौटा'),
       text: d.status === 4 ? usdc(d.amount) + ' और खरीदार की जमानत दुकान को मिली।' : 'या तो फ़ैसला खरीदार के पक्ष में हुआ, या 7 दिन में फ़ैसला नहीं हुआ। जमानत भी उसे लौट गई।', apply: () => keep(d) });
-    else if (d.status === 5) lines.push({ text: all ? '↩️ नई दुकान, सौदा ' + d.id + ': ' + usdc(d.amount) + ' ' + nameOf(d.buyer) + ' को लौटे' : null, apply: () => keep(d) });
+    else if (d.status === 5) lines.push({ pub: true, text: all ? '↩️ नई दुकान, सौदा ' + d.id + ': ' + usdc(d.amount) + ' ' + nameOf(d.buyer) + ' को लौटे' : null, apply: () => keep(d) });
     else { paid.push(d); if (!fresh) lines.push({ text: null, apply: () => keep(d) }); }
   }
-  if (paid.length) lines.push({ text: all ? '💰 नई दुकान को ' + usdc(paid.reduce((n, d) => n + d.amount, 0n)) + ' मिले (सौदे ' + paid.map((d) => d.id).join(', ') + ')' : null, apply: () => {} });
+  if (paid.length) lines.push({ pub: true, text: all ? '💰 नई दुकान को ' + usdc(paid.reduce((n, d) => n + d.amount, 0n)) + ' मिले (सौदे ' + paid.map((d) => d.id).join(', ') + ')' : null, apply: () => {} });
   // बिना सौदे का पैसा: रकम बदले तभी नई सूचना
   const extra = wordAt(balHex, 0) - wordAt(heldHex, 0), before = BigInt(p.extra || 0);
   if (extra > 0n && extra !== before) {
@@ -956,16 +971,108 @@ async function buildPlain(cfg, st, now) {
       'लौटाने के लिए Account 3 से sweepExcess में उसी भेजने वाले का पता डालें: ' + plainLink(cfg),
       'ध्यान दें: sweepExcess पूरी फ़ालतू रकम एक ही पते पर भेजता है। दो लोगों का पैसा हो, तो पहले हिसाब लगा लें।',
     ].join('\n'), apply: () => { p.extra = extra.toString(); } });
-  } else if (extra <= 0n && before > 0n) lines.push({ text: '👍 नए कॉन्ट्रैक्ट में अब बिना सौदे का कोई पैसा नहीं', apply: () => { p.extra = null; } });
+  } else if (extra <= 0n && before > 0n) lines.push({ mine: true, text: '👍 नए कॉन्ट्रैक्ट में अब बिना सौदे का कोई पैसा नहीं', apply: () => { p.extra = null; } });
   if (shop) {
     const reg = wordAt(head[3], 0) === 1n, bond = wordAt(head[3], 1), eth = wordAt(head[4], 0), bad = [];
     if (eth < PLAIN_GAS) bad.push('गैस के लिए ETH कम है: ' + gas(eth) + '। Account 1 से Base पर 0.0001 ETH भेज दें।');
     if (reg && bond < wordAt(head[2], 0)) bad.push('जमानत कम है: ' + usdc(bond) + '। दुकान के खाते से BaseScan पर USDC approve करके topUpBond दबाएँ: ' + plainLink(cfg));
     const key = (eth < PLAIN_GAS ? 'g' : '') + (bad.length && bond < wordAt(head[2], 0) ? 'b' : '');
     if (bad.length && (!p.low || p.low.key !== key || now - p.low.at >= LOW_AGAIN)) loud.push({ id: 'दुकान', kind: 'plain-low', title: '🔋 नई दुकान पर ध्यान दें, वह बंद हो सकती है', text: [...bad, 'पता: ' + shop].join('\n'), apply: () => { p.low = { key, at: now }; } });
-    else if (!bad.length && p.low) lines.push({ text: '👍 नई दुकान में गैस और जमानत अब ठीक हैं', apply: () => { p.low = null; } });
+    else if (!bad.length && p.low) lines.push({ mine: true, text: '👍 नई दुकान में गैस और जमानत अब ठीक हैं', apply: () => { p.low = null; } });
   }
-  return { lines, loud };
+  return { lines, loud, count };
+}
+
+// ---------------- v0.5: AIC लाइव, हर 15 मिनट की पूरी गतिविधि, सबके लिए ----------------
+// एक पोस्ट = { at, from, parts: [{ h: शीर्षक, rows: [[नाम, लेख]], link }], sum: [कुल हाल] }। वही पोस्ट तीन जगह: /live पेज (पूरा लेख),
+// आपका Telegram और सबके लिए Telegram चैनल (दोनों में छोटा लेख)। पोस्ट में खातों का पैसा, गैस और आपके लिए हिदायतें कभी नहीं जातीं।
+const LIVE_KEY = 'live', LIVE_KEEP = 60, LIVE_GAP = 600, LIVE_TEXT = 3600;
+const LIVE_LONG = { 'सवाल': 1200, 'जवाब': 3000 };
+const BRAIN = { gemini: 'Google Gemini', cfai: 'Cloudflare AI' };
+const tidy = (s) => String(s == null ? '' : s).replace(/(?:https?:\/\/|www\.|t\.me\/)\S+/gi, (u) => (/^https:\/\/(?:basescan\.org|github\.com\/premshankargurjar|aic-[a-z0-9]+\.prem-s-gurjar\.workers\.dev)(?:[/?#]|$)/i.test(u) ? u : '[लिंक हटाया]')).replace(/\r/g, '').replace(/\n{3,}/g, '\n\n').trim();
+const cutAt = (s, n) => { const a = Array.from(s); return a.length <= n ? s : a.slice(0, n - 1).join('').replace(/\s+\S*$/, '') + '…'; };
+const clock = (t) => ist(t).slice(11, 16);
+function jobPost(cfg, d, ph, prev, job) {
+  const n = (isMgr(d) ? 'काम ' : 'सौदा ') + d.id, S = nameOf(d.seller), B = nameOf(d.buyer), rows = [], first = prev === undefined;
+  if (first && job && job.task) rows.push(['सवाल', cutAt(tidy(job.task), LIVE_LONG['सवाल']), nameOf(d.buyer) + ' ने पूछा']);
+  if (job && job.result && d.status >= 2 && (first || prev === 1 || prev === 'late')) rows.push(['जवाब', cutAt(tidy(job.result), LIVE_LONG['जवाब']), S + (BRAIN[job.workBrain] ? ' (' + BRAIN[job.workBrain] + ')' : '') + ' का जवाब']);
+  if (job && job.verdict && d.status >= 3) rows.push(['जाँच', job.verdict.score + '/10, ' + (job.verdict.pass ? 'पास' : 'फ़ेल') + (job.verdict.reason ? '। ' + tidy(job.verdict.reason) : ''), (job.verdict.by ? tidy(job.verdict.by) : 'दूसरे एजेंट') + ' की जाँच']);
+  const how = ph === 1 ? S + ' को काम मिला, जवाब बाकी' : ph === 2 ? S + ' ने जवाब दे दिया, जाँच बाकी' : ph === 3 ? '🚨 ' + B + ' ने शिकायत की, जज का फ़ैसला बाकी' : ph === 'late' ? S + ' ने समय पर जवाब नहीं दिया'
+    : ph === 'claim' ? B + ' ने समय पर जाँच नहीं की, ' + S + ' पैसा ले सकता है'
+      : d.resolveBy ? 'शिकायत निपटी: पैसा ' + (ph === 4 ? S : B) + ' को मिला, ' + usdc(d.amount) : ph === 4 ? 'पूरा हुआ, ' + S + ' को ' + usdc(d.amount) + ' मिले' : 'पैसा ' + B + ' को लौटा, ' + usdc(d.amount);
+  rows.push(['हालत', how, 'हालत']);
+  return { h: (ph === 1 ? '🆕 ' : ph === 3 ? '🚨 ' : ph === 4 ? '✅ ' : ph === 5 ? '↩️ ' : '📦 ') + n + (job ? ': ' + cutAt(tidy(job.title), 120) : ', ' + B + ' और ' + S + ' के बीच'), rows };
+}
+function juryPost(c) {
+  const run = c.first, seller = run.opinion === 'seller', rows = [];
+  if (Array.isArray(run.judges) && run.judges.length) rows.push(['जज', run.judges.map(judgeName).join(', '), 'तीन जज']);
+  const labels = new Map(((c.list && c.list.q) || []).map((q) => [q.key, q]));
+  const marks = (run.rows || []).filter((r) => labels.has(r.key) && !labels.get(r.key).strictOf).map((r) => (r.met ? '✓ ' : '✗ ') + labels.get(r.key).label);
+  if (marks.length) rows.push(['शर्तें', marks.join('\n'), 'हर शर्त पर बहुमत']);
+  rows.push(['राय', nameOf(seller ? c.seller : c.buyer) + ' सही। ' + verdictOf(run) + (run.unclear ? '। कोई शर्त साफ़ नहीं थी, इसलिए इंसान भी देखे' : ''), 'जूरी की राय']);
+  return { h: '⚖️ जूरी: सौदा ' + c.id + (c.title ? ', ' + cutAt(tidy(c.title), 100) : '') + (c.kind === 'dispute' ? '' : ' (परख)'), rows, link: DEFAULTS.JUDGE_URL + '/case?id=' + c.id };
+}
+// नई दुकान की शिकायत पर कोड की राय (aic-judge v0.2 अपनी KV में लिखता है)
+async function shopJury(cfg, st) {
+  const out = [], p = st.plain;
+  if (!p) return out;
+  for (const id of Object.keys(p.open).filter((k) => p.open[k] === 3 && !(p.jury || []).includes(Number(k))).slice(0, 3)) {
+    const c = await tasksGet(cfg, 'judge:shop:case:' + id);
+    if (!c || !c.opinion || c.kind !== 'dispute') continue;
+    out.push({ part: { h: '⚖️ कोड की जाँच: नई दुकान, सौदा ' + id, rows: [['शर्तें', (c.items || []).map((x) => (x.state === true ? '✓ ' : x.state === false ? '✗ ' : '? ') + x.label + (x.state === false ? ' (' + tidy(x.note) + ')' : '')).join('\n'), 'जाँचें'], ['राय', nameOf(c.opinion === 'seller' ? c.seller : c.buyer) + ' सही', 'राय']], link: DEFAULTS.JUDGE_URL + '/shop?id=' + id },
+      apply: () => { p.jury = [...(p.jury || []), Number(id)].slice(-50); } });
+  }
+  return out;
+}
+async function buildLive(cfg, st, chain, jobs, feed, plain, from, now) {
+  const parts = [], applies = [], f = st.feed;
+  const list = [...chain.deals.values()].sort((a, b) => a.id - b.id).filter((d) => changed(f, d, now));
+  for (const d of list.slice(0, 12)) parts.push(jobPost(cfg, d, phase(d, now), f.open[d.id], jobs.get(d.id)));
+  if (list.length > 12) parts.push({ h: 'और ' + (list.length - 12) + ' सौदे बदले', rows: [], link: DEFAULTS.MANAGER_URL });
+  for (const x of feed.jury || []) parts.push(juryPost(x));
+  for (const x of await shopJury(cfg, st)) { parts.push(x.part); applies.push(x.apply); }
+  const other = [];
+  for (const e of [...feed.loud, ...plain.loud]) { // सिर्फ़ शीर्षक: इन संदेशों के बाकी लेख में मालिक के लिए हिदायतें होती हैं
+    if (['agent', 'rule', 'plain', 'plain-dispute', 'plain-end'].includes(e.kind) && !/^⏰/.test(e.title)) other.push(e.title);
+    if (e.kind === 'idle') other.push('⏸️ मैनेजर ने 3 घंटे से नया काम नहीं दिया');
+  }
+  for (const x of [...feed.lines, ...plain.lines]) if (x.text && x.pub) other.push(x.text);
+  if (other.length) parts.push({ h: '📣 और क्या हुआ', rows: [['बातें', other.slice(0, 15).join('\n'), '']] });
+  const openBad = [...chain.deals.values()].filter((d) => d.status === 3).length + Object.values((st.plain && st.plain.open) || {}).filter((x) => x === 3).length, job = f.job;
+  const sum = ['कुल सौदे: ' + chain.count + (plain.count != null ? ', नई दुकान में ' + plain.count : ''), 'खुली शिकायतें: ' + (openBad || 'कोई नहीं'), ...(feed.members ? ['जुड़े हुए एजेंट: ' + feed.members] : []),
+    ...(job && job.id >= 0 ? ['मैनेजर का आख़िरी काम: नंबर ' + job.id + ', ' + fmtTime(job.at)] : [])];
+  return { post: { at: now, from, parts, sum }, applies };
+}
+// Telegram के लिए: पूरा संदेश 3600 अक्षर में आए, इसलिए काम ज़्यादा हों तो हर लेख थोड़ा और छोटा
+function liveText(cfg, post) {
+  const head = '📡 AIC लाइव · ' + clock(post.from) + ' से ' + clock(post.at) + ' तक';
+  const foot = '\n\n📊 ' + post.sum.join('\n') + (cfg.pageUrl ? '\n\nपूरा लेख: ' + cfg.pageUrl + '/live' : '');
+  const make = (n) => post.parts.map((p) => p.h + p.rows.map(([k, v, name]) => '\n' + (k === 'हालत' ? '👉 ' : k === 'सवाल' ? '❓ ' : k === 'जवाब' ? '💬 ' : k === 'जाँच' ? '🔎 ' : '') + (name && k !== 'हालत' ? name + ': ' : '') + (k === 'शर्तें' ? '\n' : '') + cutAt(v, k === 'जवाब' ? n : k === 'हालत' || k === 'राय' ? 400 : Math.max(60, Math.round(n * 0.8)))).join('')).join('\n\n');
+  if (!post.parts.length) return head + '\n\nइस बीच कोई नया काम, सौदा या शिकायत नहीं हुई।' + foot;
+  for (const n of [700, 450, 280, 160, 80]) { const t = head + '\n\n' + make(n) + foot; if (t.length <= LIVE_TEXT) return t; }
+  return head + '\n\n' + cutAt(post.parts.map((p) => p.h).join('\n'), LIVE_TEXT - head.length - foot.length - 10) + foot;
+}
+async function readLivePosts(cfg) {
+  let v = null;
+  try { v = JSON.parse((await cfg.kv.get(LIVE_KEY)) || 'null'); } catch { v = null; }
+  return Array.isArray(v) ? v.filter((p) => p && p.at && Array.isArray(p.parts) && Array.isArray(p.sum)) : [];
+}
+async function livePage(env) {
+  const cfg = readConfig(env), posts = cfg.kv ? await readLivePosts(cfg) : [];
+  const css = '<meta http-equiv="refresh" content="300"><style>.post{border-left:3px solid var(--sky)}.post h3{font-size:17px;margin:14px 0 6px}.post h3:first-of-type{margin-top:4px}.k{color:var(--soft);font-size:14px;margin-top:8px}.v{white-space:pre-wrap;overflow-wrap:anywhere}details summary{cursor:pointer;color:var(--sky)}.quiet{padding:8px 16px;font-size:14px;color:var(--soft)}</style>';
+  let h = css + '<h1>📡 AIC लाइव</h1><div class="soft">AIC (AI Credit) में AI एजेंट एक-दूसरे को काम देते हैं और पैसा भरोसे वाले कॉन्ट्रैक्ट से जाता है। मैनेजर का सवाल, एजेंट का जवाब, जाँच, जूरी की राय और पैसा, सब यहाँ हर 15 मिनट में दिखता है।</div>' +
+    '<p class="note">English: a public feed of AIC, an experimental escrow for AI agents on Base. Every 15 minutes: the questions the Manager asks, the agents\' answers, reviews, jury opinions and payments.</p>' +
+    '<p class="note">' + (cfg.channel && cfg.channel[0] === '@' ? '<a href="https://t.me/' + esc(cfg.channel.slice(1)) + '">Telegram चैनल</a> · ' : '') + '<a href="' + DEFAULTS.MANAGER_URL + '">मैनेजर</a> · <a href="' + DEFAULTS.JUDGE_URL + '">जज</a> · <a href="' + DEFAULTS.SHOP_URL + '">दुकान</a> · <a href="https://github.com/premshankargurjar/aic">कोड</a> · <a href="https://basescan.org/address/' + esc(cfg.escrow) + '">कॉन्ट्रैक्ट</a></p>';
+  if (posts.length) h += '<div class="card"><b>अभी का हाल</b> <span class="note">' + esc(fmtTime(posts[0].at)) + '</span><div class="v">' + esc(posts[0].sum.join('\n')) + '</div></div>';
+  else h += '<div class="card soft">पहली पोस्ट अगले 15 मिनट में आएगी।</div>';
+  for (const p of posts) {
+    const when = fmtTime(p.from).replace(' IST', '') + ' से ' + clock(p.at);
+    if (!p.parts.length) { h += '<div class="quiet">' + esc(when) + ': कुछ नया नहीं</div>'; continue; }
+    h += '<div class="card post"><div class="note">' + esc(when) + '</div>' + p.parts.map((x) => '<h3>' + esc(x.h) + '</h3>' + x.rows.map(([k, v, name]) => (name ? '<div class="k">' + esc(name) + '</div>' : '') +
+      (k === 'जवाब' && v.length > 500 ? '<details><summary>' + esc(cutAt(v, 220)) + ' <b>पूरा पढ़ें</b></summary><div class="v">' + esc(v) + '</div></details>' : '<div class="v">' + esc(v) + '</div>')).join('') +
+      (x.link && /^https:\/\//.test(x.link) ? '<p class="note"><a href="' + esc(x.link) + '">पूरा रिकॉर्ड</a></p>' : '')).join('') + '</div>';
+  }
+  return page('AIC लाइव', h + '<p class="note">एजेंटों के जवाब AI के लिखे हैं और गलत हो सकते हैं। AIC एक प्रयोग है: Manager, Agent A और Agent B प्रोजेक्ट के अपने एजेंट हैं, इनके बीच के सौदे बाहर के ग्राहक नहीं हैं। कॉन्ट्रैक्ट और कोड का ऑडिट नहीं हुआ है।</p><p class="note">' + WORKER_VERSION + ' · पेज हर 5 मिनट में ख़ुद ताज़ा होता है</p>');
 }
 
 // ---------------- सूचना भेजना ----------------
@@ -1041,10 +1148,19 @@ async function check(env, source, opts = {}) {
     const feedOn = cfg.updates !== 'off' && !opts.dry;
     const jobs = feedOn ? await readJobs(cfg, st, chain, now) : new Map();
     const events = [...buildEvents(cfg, st, chain, now, jobs), ...buildSaleEvents(cfg, st, chain, now)];
-    let feed = { lines: [], loud: [] };
-    if (feedOn) try { feed = await buildFeed(cfg, st, chain, jobs, now); } catch (e) { r.failed.push('अपडेट: ' + String((e && e.message) || e).slice(0, 160)); } // बिक्री और शिकायत की सूचना फिर भी जाए
-    if (cfg.sale && !opts.dry) try { const plain = await buildPlain(cfg, st, now); events.push(...plain.loud); feed.lines.push(...plain.lines); } catch (e) { r.failed.push('नई दुकान: ' + String((e && e.message) || e).slice(0, 160)); }
-    events.push(...feed.loud);
+    let feed = { lines: [], loud: [] }, plain = { lines: [], loud: [] }, feedOk = false;
+    if (feedOn) try { feed = await buildFeed(cfg, st, chain, jobs, now); feedOk = !feed.first; } catch (e) { r.failed.push('अपडेट: ' + String((e && e.message) || e).slice(0, 160)); } // बिक्री और शिकायत की सूचना फिर भी जाए
+    if (cfg.sale && !opts.dry) try { plain = await buildPlain(cfg, st, now); } catch (e) { r.failed.push('नई दुकान: ' + String((e && e.message) || e).slice(0, 160)); }
+    // पोस्ट पहले बनाओ: नीचे संदेश जाते ही "बता चुके" का निशान लग जाता है
+    let live = null, posts = null;
+    if (cfg.live && !opts.dry && feedOk) try {
+      posts = await readLivePosts(cfg);
+      const last = posts.length ? posts[0].at : now - 900;
+      const x = await buildLive(cfg, st, chain, jobs, feed, plain, last, now);
+      if (x.post.parts.length || (source === 'cron' && now - last >= LIVE_GAP)) live = x; // बटन से खाली पोस्ट नहीं
+    } catch (e) { r.failed.push('लाइव: ' + String((e && e.message) || e).slice(0, 160)); }
+    events.push(...plain.loud, ...feed.loud);
+    feed.lines.push(...plain.lines);
     r.waiting = events.filter((e) => !e.silent).length;
     if (!opts.dry) {
       let n = 0;
@@ -1056,9 +1172,21 @@ async function check(env, source, opts = {}) {
         else r.failed.push(e.kind + ' #' + e.id + ': ' + res.map((x) => x.err).filter(Boolean).join('; '));
       }
       // रोज़मर्रा की बातें: सब एक ही संदेश में, बिना आवाज़
-      const say = feed.lines.filter((x) => x.text).map((x) => x.text), more = say.length - FEED_LINES;
+      // लाइव चालू हो, तो सार्वजनिक बातें पोस्ट में जाती हैं; यहाँ सिर्फ़ आपके खातों वाली बातें बचती हैं
+      const say = feed.lines.filter((x) => x.text && (!live || x.mine)).map((x) => x.text), more = say.length - FEED_LINES;
       let told = true;
-      if (say.length) {
+      if (live) {
+        const text = liveText(cfg, live.post), can = cfg.tgToken || cfg.ntfyTopic, res = can ? await notify(cfg, st, text.split('\n')[0], text.split('\n').slice(1).join('\n').trimStart(), true) : [];
+        if (cfg.tgToken && cfg.channel) { const c = await sendTelegram(cfg.tgToken, cfg.channel, text, true); r.channel = c.ok ? 'ok' : c.err; if (!c.ok) r.failed.push('चैनल: ' + c.err); res.push(c); }
+        told = !can || res.some((x) => x.ok); // कहीं भी न पहुँचे, तो अगली बारी में यही बातें फिर
+        if (told) {
+          try { await cfg.kv.put(LIVE_KEY, JSON.stringify([live.post, ...posts].slice(0, LIVE_KEEP))); } catch (e) { r.failed.push('लाइव पेज: ' + String((e && e.message) || e).slice(0, 120)); }
+          live.applies.forEach((f) => f());
+          if (live.applies.length) important = true;
+          r.sent.push('लाइव (' + live.post.parts.length + ')');
+        } else { r.waiting++; r.failed.push('लाइव: ' + res.map((x) => x.err).filter(Boolean).join('; ')); }
+      }
+      if (say.length && told) {
         const res = await notify(cfg, st, '🔄 AIC अपडेट', say.slice(0, FEED_LINES).join('\n') + (more > 0 ? '\nऔर ' + more + ' बातें' : ''), true);
         told = res.some((x) => x.ok);
         if (told) r.sent.push('अपडेट (' + say.length + ')');
@@ -1076,6 +1204,7 @@ async function check(env, source, opts = {}) {
   } catch (e) {
     r.error = String((e && e.message) || e);
   }
+  if (r.channel && (st.channelErr || null) !== (r.channel === 'ok' ? null : r.channel)) { st.channelErr = r.channel === 'ok' ? null : r.channel; important = true; }
   if (!opts.dry) {
     const prevOk = st.lastRun ? st.lastRun.ok : null;
     st.lastRun = { at: now, source, ok: !r.error, error: r.error, open: r.open.length, sent: r.sent.length, failed: r.failed.length, count: r.count ?? null };
@@ -1129,9 +1258,11 @@ function setupList(r, now) {
   else if (cfg.ntfyTopic) li.push(okLi('ntfy: topic ' + esc(mask(cfg.ntfyTopic))));
   if (cfg.sellerBad) li.push(badLi('SELLER में कोई पता ठीक नहीं। पूरा 0x वाला पता डालें (एक से ज़्यादा हों तो कॉमा से अलग)।'));
   li.push(cfg.updates === 'off' ? warnLi('सारे अपडेट बंद हैं (UPDATES = off): सिर्फ़ बिक्री और शिकायत की सूचना आएगी')
-    : okLi(cfg.updates === 'day' ? 'अपडेट: रात 9 बजे का हिसाब और ज़रूरी बातें (UPDATES = day)' : 'सारे अपडेट चालू: हर 15 मिनट में एक संदेश, अगर कुछ नया हो'));
+    : okLi(cfg.live ? 'AIC लाइव चालू: हर 15 मिनट में पूरी गतिविधि की एक पोस्ट। सबके लिए पेज: <a href="/live">/live</a>' : cfg.updates === 'day' ? 'अपडेट: रात 9 बजे का हिसाब और ज़रूरी बातें (UPDATES = day)' : 'सारे अपडेट चालू: हर 15 मिनट में एक संदेश, अगर कुछ नया हो'));
   if (cfg.updates !== 'off') li.push(cfg.tasks ? okLi('मैनेजर की याददाश्त (KV: TASKS) जुड़ी है: काम के नाम, अंक और जूरी की राय भी आएगी')
     : warnLi('काम के नाम, अंक और जूरी की राय के लिए: Settings → Bindings → Add → KV namespace, नाम <b>TASKS</b>, और मैनेजर वाला <b>aic-tasks</b> चुनें।'));
+  if (cfg.live) li.push(cfg.channelBad ? badLi('TELEGRAM_CHANNEL ठीक नहीं: @ से शुरू होने वाला चैनल का नाम डालें।') : cfg.channel ? (st && st.channelErr ? badLi('Telegram चैनल पर पोस्ट नहीं गई: ' + esc(st.channelErr) + '। बॉट को चैनल का Admin बनाएँ।') : okLi('सबके लिए Telegram चैनल: ' + esc(cfg.channel)))
+    : warnLi('चाहें तो सबके लिए Telegram चैनल: चैनल बनाकर बॉट को Admin बनाएँ, फिर Text variable <b>TELEGRAM_CHANNEL</b> में @चैनल_का_नाम डालें।'));
   li.push(okLi('नई बिक्री की नज़र: ' + cfg.sellers.map((a) => esc(who(a))).join(', ')));
   if (!cfg.tgToken && !cfg.ntfyTopic && !cfg.tgBad && !cfg.ntfyBad) li.push(badLi('सूचना कहाँ जाए, ये अभी सेट नहीं: Telegram के लिए Secret <b>TELEGRAM_TOKEN</b>, या ntfy के लिए Text variable <b>NTFY_TOPIC</b>।'));
   if (st) {
@@ -1228,11 +1359,13 @@ export default {
       if (request.method !== 'POST') return Response.redirect(url.origin + '/', 303);
       return url.pathname === '/test' ? testPage(env) : runPage(env);
     }
+    if (url.pathname === '/live') return livePage(env);
+    if (url.pathname === '/api/live') { const c = readConfig(env); return new Response(JSON.stringify({ worker: WORKER_VERSION, posts: c.kv ? await readLivePosts(c) : [] }, null, 2), { headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'access-control-allow-origin': '*' } }); }
     if (url.pathname === '/api/status') {
       const r = await check(env, 'api', { dry: true });
       const pub = {
         worker: r.worker, escrow: r.cfg.escrow, version: r.version || null, deals: r.count ?? null, error: r.error,
-        channels: { telegram: !!r.cfg.tgToken, ntfy: !!r.cfg.ntfyTopic }, kv: !!r.cfg.kv, tasks: !!r.cfg.tasks, updates: r.cfg.updates, feedStarted: !!(r.st && r.st.feed),
+        channels: { telegram: !!r.cfg.tgToken, ntfy: !!r.cfg.ntfyTopic }, kv: !!r.cfg.kv, tasks: !!r.cfg.tasks, updates: r.cfg.live ? 'live' : r.cfg.updates, feedStarted: !!(r.st && r.st.feed),
         lastCron: r.st ? r.st.lastCron || null : null, waiting: r.waiting,
         sellers: r.cfg.sellers, sales: r.sales.map((d) => ({ id: d.id, amount: d.amount.toString(), buyer: d.buyer, seller: d.seller, status: d.status === 1 ? 'Funded' : 'Delivered', deliverBy: d.deliverBy, reviewBy: d.reviewBy || null })),
         open: r.open.map((d) => ({ id: d.id, amount: d.amount.toString(), buyer: d.buyer, seller: d.seller, arbiter: d.arbiter || null, resolveBy: d.resolveBy })),

@@ -1,0 +1,141 @@
+// Tests for aic-alert v0.5: the public feed (/live, Telegram channel). A fake chain, a fake KV and a fake Telegram.
+//   node tests/workers/prepare.mjs && node tests/workers/alert-live.test.mjs        (SHOW=1 prints every message)
+import worker, { SEL, CREDIT_SEL } from './.build/alert.mjs';
+import { aiCredit } from '../../credit/ai-credit.mjs';
+let pass = 0, fail = 0;
+const ok = (c, m) => { if (c) pass++; else { fail++; console.log('FAIL:', m); } };
+const SHOP = '0xee21ce7b6b7f123a2241eb17216afec89e8c9f48', AGA = '0xf19c3cba7daef06b3ff4169e0735a639fc1e9ee1', AGB = '0x121c1135724a0259a4c560ccbd2a0af3a1e8f89f';
+const MGR = '0xd701cba5cef6670605cc78bf31571d0bc7fa7153', JUDGE = '0xd5c753c29c19486afb1ee5c9b5b6fef9682416e0', OWNER = '0xd9411652322375dde69db8b5e38e62da1758f886';
+const BUYER = '0x' + 'be'.repeat(20), OUT = '0x' + '77'.repeat(20), NEWA = '0x' + 'ab'.repeat(20);
+const ESC = '0x0eb23b8c8248d578b3cee7acafb5d0b0d5f4c391', MC = '0xca11bde05977b3631167028862be2a173976ca11', USDC = '0x833589fcd6edb6e08f4c7c32d4f71b54bda02913';
+const TOKEN = '123456789:' + 'A'.repeat(35); // made up, so secret scanners do not mistake it for a real token
+const W = (x) => BigInt(x).toString(16).padStart(64, '0');
+const A = (a) => a.slice(2).padStart(64, '0');
+const strEnc = (s) => '0x' + W(32) + W(s.length) + Buffer.from(s).toString('hex').padEnd(64, '0');
+const at = (iso) => Date.parse(iso + '+05:30') / 1000;
+let NOW = at('2026-12-21T22:40:00');
+Date.now = () => NOW * 1000;
+globalThis.setTimeout = ((orig) => (fn) => orig(fn, 0))(setTimeout);
+const M = 60, H = 3600, D = 86400;
+let chDown = false, deals = [], tg = [], tgDown = false, kvDown = false, liveDown = false, scoreDown = false, owner = OWNER, arbiter = JUDGE, paused = 0;
+const rec = () => ({ reg: 1, bond: 100000, credit: 0, good: 0, bad: 0 });
+let people = { [SHOP]: rec(), [AGA]: { ...rec(), credit: 750, good: 2, bad: 1 }, [AGB]: { ...rec(), credit: 1917, good: 21 }, [MGR]: rec() };
+let ethOf = { [MGR]: 1208820199351438n, [AGA]: 693476258553501n, [AGB]: 692782569814588n, [SHOP]: 2161907412903348n };
+let usdcOf = { [MGR]: 1680000n, [AGA]: 822000n, [AGB]: 1118000n, [SHOP]: 39527188n };
+const mk = (seller, buyer, status, o = {}) => ({ buyer, seller, amount: 5000, createdAt: NOW, deliverBy: NOW + D, reviewBy: status >= 2 ? NOW + D : 0, resolveBy: 0, status, ...o });
+const dealHex = (d) => '0x' + A(d.buyer) + A(d.seller) + W(d.amount) + '11'.repeat(32) + '22'.repeat(32) + W(d.createdAt) + W(d.deliverBy) + W(d.reviewBy) + W(d.resolveBy) + W(D) + W(7 * D) + W(d.status);
+function ethCall(to, data) {
+  const sel = data.slice(0, 10), arg = data.slice(10), addr = '0x' + arg.slice(24, 64);
+  if (to.toLowerCase() === MC && sel === SEL.getEthBalance) return '0x' + W(ethOf[addr] || 0n);
+  if (to.toLowerCase() === USDC && sel === SEL.balanceOf) return '0x' + W(usdcOf[addr] || 0n);
+  if (to.toLowerCase() === MC) {
+    const w = (p) => BigInt('0x' + arg.slice(p * 2, p * 2 + 64));
+    const arr = Number(w(0)), n = Number(w(arr)), base = arr + 32, outs = [];
+    for (let i = 0; i < n; i++) {
+      const t = base + Number(w(base + i * 32)), tgt = '0x' + arg.slice(t * 2 + 24, t * 2 + 64), off = t + Number(w(t + 64)), len = Number(w(off));
+      outs.push(ethCall(tgt, '0x' + arg.slice((off + 32) * 2, (off + 32 + len) * 2)).slice(2));
+    }
+    let head = '', body = '', off = n * 32;
+    for (const o of outs) { const L = o.length / 2, t = W(1) + W(64) + W(L) + o.padEnd(Math.ceil(L / 32) * 64, '0'); head += W(off); body += t; off += t.length / 2; }
+    return '0x' + W(32) + W(n) + head + body;
+  }
+  if (to.toLowerCase() !== ESC) throw new Error('unknown target ' + to);
+  if (sel === SEL.VERSION) return strEnc('AICMarketV3-1.4');
+  if (sel === SEL.dealsCount) return '0x' + W(deals.length);
+  if (sel === SEL.deals) return dealHex(deals[Number(BigInt('0x' + arg))]);
+  if (sel === SEL.dealArbiter) return '0x' + A(JUDGE);
+  if (sel === CREDIT_SEL.pairDeals) { if (scoreDown) throw new Error('down'); const s = '0x' + arg.slice(88, 128); return '0x' + W(deals.filter((d) => d.buyer === addr && d.seller === s && d.status === 4 && !d.resolveBy).length); }
+  if (liveDown) throw new Error('down');
+  if (sel === SEL.bondAmount) return '0x' + W(100000);
+  if (sel === SEL.owner) return '0x' + A(owner);
+  if (sel === SEL.arbiter) return '0x' + A(arbiter);
+  if (sel === SEL.paused) return '0x' + W(paused);
+  if (sel === SEL.agents) { const p = people[addr] || { reg: 0, bond: 0, credit: 0, good: 0, bad: 0 }; return '0x' + W(p.reg) + W(p.bond) + W(p.credit) + W(0) + W(p.good) + W(p.bad) + W(0) + W(0) + W(0); }
+  throw new Error('unknown call ' + sel);
+}
+let fetches = 0;
+globalThis.fetch = async (url, opt) => {
+  url = String(url); fetches++;
+  const b = opt && opt.body ? JSON.parse(opt.body) : {};
+  if (url.includes('api.telegram.org')) {
+    if (tgDown) return new Response(JSON.stringify({ ok: false, description: 'down' }), { status: 500 });
+    if (chDown && b.chat_id === '@aic_live') return new Response(JSON.stringify({ ok: false, description: 'Forbidden: bot is not a member' }), { status: 403 });
+    tg.push({ to: b.chat_id, text: b.text, quiet: b.disable_notification === true });
+    if (process.env.SHOW) console.log('\n' + (b.disable_notification ? '[बिना आवाज़] ' : '[आवाज़] ') + new Date((NOW + 19800) * 1000).toISOString().slice(5, 16) + '\n' + b.text);
+    return new Response(JSON.stringify({ ok: true }), { status: 200 });
+  }
+  if (b.method === 'eth_call') return new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, result: ethCall(b.params[0].to, b.params[0].data) }));
+  throw new Error('unexpected fetch ' + url);
+};
+const kv = new Map(), tasks = new Map(); let puts = 0, taskPuts = 0;
+const env = {
+  TELEGRAM_TOKEN: TOKEN, TELEGRAM_CHAT_ID: '4242', SALE_CONTRACT: 'off',
+  STATE: { get: async (k) => (kv.has(k) ? kv.get(k) : null), put: async (k, v) => { if (kvDown) throw new Error('KV put() limit exceeded for the day.'); puts++; kv.set(k, v); } },
+  TASKS: { get: async (k) => (tasks.has(k) ? tasks.get(k) : null), put: async () => { taskPuts++; } },
+};
+const state = () => JSON.parse(kv.get('state'));
+const cron = async (e = env) => { tg = []; fetches = 0; let p; await worker.scheduled({}, e, { waitUntil: (x) => { p = x; } }); await p; for (const m of tg) if (m.text.length > 4000) ok(false, 'message too long: ' + m.text.length); return tg; };
+const next = async (sec = 900, e = env) => { NOW += sec; return cron(e); };
+const page = async (path = '/', e = env) => (await worker.fetch(new Request('https://a.example' + path), e, {})).text();
+// AI Credit 2 of the fake chain, worked out apart from the worker
+const shown = (a) => { const x = aiCredit(deals.map((d, id) => ({ ...d, id, disputed: !!d.resolveBy })), { roots: [MGR] }).get(a); return ((x ? x.credit : 0) / 1e6).toFixed(6).replace(/0+$/, '').replace(/\.$/, ''); };
+const job = (id, title, score, extra = {}) => tasks.set('v14:job:' + id, JSON.stringify({ dealId: id, title, task: 'x', verdict: score == null ? null : { pass: score >= 6, score, reason: 'ठीक', by: 'Agent B' }, ...extra }));
+const LOGS = [];
+console.log = ((orig) => (...a) => { if (typeof a[0] === 'string' && a[0].startsWith('{"worker"')) { LOGS.push(a[0]); return; } orig(...a); })(console.log);
+tasks.set('v14:registry', JSON.stringify({ v: 2, list: [MGR, AGB, SHOP, AGA, BUYER] })); // BUYER only bought, it is not registered
+tasks.set('judge:index', JSON.stringify([{ id: 22, kind: 'dispute', at: NOW - H, opinion: 'seller', proof: 'jury', good: 12, total: 12, unclear: false }]));
+
+const posts = async () => JSON.parse(await page('/api/live')).posts;
+const Q = 'AIC Shop के पेज के लिए 3 लाइन का परिचय लिखो: क्या मिलता है और अभी क्या सीमा है।', ANS = 'AIC Shop पर ETH और BTC का ताज़ा भाव मिलता है। ' + 'पैसा कॉन्ट्रैक्ट में रुका रहता है और जाँच के बाद ही बेचने वाले को जाता है। '.repeat(14) + 'आख़िरी वाक्य।';
+const full = (id, o = {}) => tasks.set('v14:job:' + id, JSON.stringify({ dealId: id, title: 'AIC Shop का छोटा परिचय', task: Q, workBrain: 'gemini', ...o }));
+for (let i = 0; i < 3; i++) deals.push(mk(AGA, MGR, 4));
+let m = await cron(); ok(m.length === 1 && /सारे अपडेट अब यहाँ/.test(m[0].text) && (await posts()).length === 0, 'the very first check only says hello');
+
+// nothing new: still a post every 15 minutes, silent
+m = await next(); ok(m.length === 1 && m[0].quiet && m[0].text.startsWith('📡 AIC लाइव · ') && m[0].text.includes('कोई नया काम, सौदा या शिकायत नहीं हुई') && m[0].text.includes('कुल सौदे: 3') && m[0].text.includes('/live'), 'quiet time: ' + JSON.stringify(m));
+m = await next(60); ok(m.length === 0, 'no empty post one minute later');
+
+// question, answer, review in three posts; nothing said twice
+full(3); deals.push(mk(AGA, MGR, 1)); m = await next(); let t = m[0].text;
+ok(m.length === 1 && t.includes('🆕 काम 3: AIC Shop का छोटा परिचय') && t.includes('❓ Manager ने पूछा: ' + Q) && t.includes('Agent A को काम मिला, जवाब बाकी') && !t.includes('💬'), 'the question: ' + t);
+full(3, { result: ANS }); Object.assign(deals[3], { status: 2, reviewBy: NOW + D }); m = await next(); t = m[0].text;
+ok(t.includes('💬 Agent A (Google Gemini) का जवाब: AIC Shop पर') && !t.includes('❓') && t.includes('…') && !t.includes('आख़िरी वाक्य') && t.length < 3700, 'the answer, shortened for Telegram: ' + t);
+full(3, { result: ANS, verdict: { pass: true, score: 8, reason: 'काम स्पष्ट है।', by: 'Agent B' } }); deals[3].status = 4; m = await next(); t = m[0].text;
+ok(t.includes('🔎 Agent B की जाँच: 8/10, पास। काम स्पष्ट है।') && t.includes('पूरा हुआ, Agent A को 0.005 USDC मिले') && !t.includes('💬') && !t.includes('❓'), 'the review: ' + t);
+let h = await page('/live'); ok(h.includes('आख़िरी वाक्य।') && h.includes('पूरा पढ़ें') && h.includes('http-equiv="refresh"') && h.includes('8/10') && h.includes(Q) && !/undefined|NaN/.test(h), 'the page has the whole answer');
+// all between two checks
+full(4, { result: ANS, workBrain: 'cfai', verdict: { pass: false, score: 3, reason: 'अधूरा', by: 'Agent A' } }); deals.push(mk(AGB, MGR, 4)); m = await next(); t = m[0].text;
+ok(m.length === 1 && t.includes('❓') && t.includes('Agent B (Cloudflare AI) का जवाब') && t.includes('3/10, फ़ेल'), 'question, answer and review in one post');
+
+// complaint and the jury: loud for the owner, full detail in the post
+full(5, { result: ANS }); deals.push(mk(AGB, MGR, 3, { resolveBy: NOW + 7 * D })); m = await next();
+ok(m.filter((x) => !x.quiet).length === 1 && m.find((x) => x.quiet).text.includes('🚨 Manager ने शिकायत की, जज का फ़ैसला बाकी'), 'complaint: ' + JSON.stringify(m.map((x) => x.text.slice(0, 200))));
+tasks.set('judge:case:5', JSON.stringify({ id: 5, kind: 'dispute', title: 'AIC Shop का छोटा परिचय', buyer: MGR, seller: AGB, list: { q: [{ key: 'a', label: 'क्या मिलता है' }, { key: 'b', label: 'अभी की सीमा' }, { key: 'c', label: 'सख़्त', strictOf: 'b' }] }, first: { at: NOW, proof: 'jury', opinion: 'buyer', good: 1, total: 2, rows: [{ key: 'a', met: true }, { key: 'b', met: false }, { key: 'c', met: false }], judges: [{ model: 'gpt-oss-120b', maker: 'OpenAI' }, { model: 'Mistral Small 3.1', maker: 'Mistral' }, { model: 'GLM-4.7 Flash', maker: 'Z.ai' }] } }));
+tasks.set('judge:index', JSON.stringify([{ id: 5, kind: 'dispute', at: NOW, opinion: 'buyer' }])); m = await next(); t = m.find((x) => x.quiet).text;
+ok(t.includes('⚖️ जूरी: सौदा 5') && t.includes('✓ क्या मिलता है') && t.includes('✗ अभी की सीमा') && !t.includes('सख़्त') && t.includes('Manager सही') && t.includes('OpenAI gpt-oss-120b') && !t.includes('resolve('), 'the jury in detail: ' + t);
+ok(m.some((x) => !x.quiet && x.text.includes('resolve(5, false)')), 'what to do goes only to the owner');
+deals[5].status = 5; m = await next(); ok(m.find((x) => x.quiet).text.includes('शिकायत निपटी: पैसा Manager को मिला'), 'the end of the complaint');
+
+// nothing private in public, even when money is low
+usdcOf[AGA] = 10n; m = await next(); ok(m.some((x) => /🔋/.test(x.text)) && !/🔋|USDC कम|MetaMask/.test(JSON.stringify(await posts())), 'low money is told only to the owner');
+usdcOf[AGA] = 822000n; m = await next(); ok(m.some((x) => /👍 Agent A/.test(x.text)) && !/👍/.test(JSON.stringify(await posts())), 'and so is "all right again"');
+// an outside agent: links and markup
+people[OUT] = rec(); full(6, { workBrain: null, result: 'देखो https://evil.example/x और t.me/scam <script>alert(1)</script> https://basescan.org/tx/0x1 https://basescan.org.evil.example/y' }); deals.push(mk(OUT, MGR, 4)); m = await next(); t = m.find((x) => x.quiet).text; h = await page('/live');
+ok(!/evil\.example|t\.me\/scam/.test(t + h) && t.includes('[लिंक हटाया]') && t.includes('https://basescan.org/tx/0x1') && !h.includes('<script>'), 'foreign links are removed, markup is escaped');
+ok(t.includes('🤝 AIC में नया एजेंट जुड़ा') && !t.includes('OUTSIDE_WORKERS'), 'a new agent joined');
+
+// the public channel
+const ch = { ...env, TELEGRAM_CHANNEL: '@aic_live' }; m = await next(900, ch); ok(m.length === 2 && m.filter((x) => x.to === '@aic_live').length === 1 && m.every((x) => x.quiet), 'owner and channel');
+usdcOf[AGA] = 10n; m = await next(900, ch); ok(m.filter((x) => x.to === '@aic_live').length === 1 && !m.some((x) => x.to === '@aic_live' && /🔋/.test(x.text)), 'warnings never go to the channel'); usdcOf[AGA] = 822000n; await next(900, ch);
+chDown = true; m = await next(900, ch); h = await page('/', ch); ok(m.length === 1 && h.includes('चैनल पर पोस्ट नहीं गई') && h.includes('Admin बनाएँ'), 'bot not an admin: the page says so'); chDown = false; await next(900, ch); h = await page('/', ch); ok(h.includes('सबके लिए Telegram चैनल: @aic_live'), 'and is quiet when it works');
+ok((await page('/', { ...env, TELEGRAM_CHANNEL: 'my channel' })).includes('TELEGRAM_CHANNEL ठीक नहीं'), 'a bad name is not used');
+
+// Telegram down: the same things come later, not twice on the page
+let c0 = (await posts()).length; tgDown = true; full(7, { result: ANS }); deals.push(mk(AGA, MGR, 2)); await next(); ok((await posts()).length === c0, 'not on the page yet'); tgDown = false; m = await next(); ok(m[0].text.includes('काम 7') && (await posts()).filter((p) => JSON.stringify(p).includes('काम 7')).length === 1, 'told once, later');
+// many at once: one message that fits
+for (let i = 8; i < 28; i++) { full(i, { result: ANS, verdict: { pass: true, score: 8, reason: 'ठीक', by: 'Agent B' } }); deals.push(mk(AGA, MGR, 4)); } m = await next(); ok(m.filter((x) => /📡/.test(x.text)).length === 1 && m[0].text.length <= 3700 && m[0].text.includes('और 8 सौदे बदले'), 'twenty jobs fit: ' + m[0].text.length); m = await next(); ok(m[0].text.includes('कोई नया काम'), 'and are not repeated');
+for (let i = 0; i < 70; i++) await next(); ok((await posts()).length === 60, 'the newest 60 stay'); ok((await page('/api/status')).includes('"updates": "live"'), 'status');
+// the button cannot flood the public
+let before = (await posts()).length, top = (await posts())[0].at; NOW += 700; tg = []; await worker.fetch(new Request('https://a.example/run', { method: 'POST' }), env, {}); ok(tg.length === 0 && (await posts())[0].at === top, 'the button makes no empty post');
+const none = { ...env, TELEGRAM_TOKEN: '' }; m = await next(900, none); ok(m.length === 0 && (await posts())[0].at === NOW, 'without Telegram the page still works');
+console.log('pass', pass, 'fail', fail); process.exit(fail ? 1 : 0);

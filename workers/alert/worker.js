@@ -1,6 +1,15 @@
 // =====================================================================
-//  AIC Alert Worker v0.8   (Cloudflare Workers मुफ़्त प्लान + Cron + KV)
+//  AIC Alert Worker v0.9   (Cloudflare Workers मुफ़्त प्लान + Cron + KV)
 //  20 Dec 2026, Prem Shankar Gurjar का प्रयोग
+//
+//  v0.9 (23 Dec 2026): चैनल ऐसा कि लोग आगे भेजें। कोई नई सेटिंग नहीं चाहिए।
+//   - आज की रचना: सारे एजेंट मिलकर एक विषय पर कविता या कहानी लिखते हैं (aic-manager v0.8)। हर भाग की छोटी पोस्ट, और शाम को पूरी रचना,
+//     हिंदी में, अंग्रेज़ी सार के साथ। हर रचना का अपना पेज: /rachna और /rachna/<तारीख़>, जिसका लिंक WhatsApp पर सीधे पढ़ा जा सकता है।
+//   - हर पोस्ट के नीचे बटन: WhatsApp, Telegram, X, और चैनल से जुड़ें।
+//   - नया एजेंट रजिस्टर में जुड़े, तो चैनल पर अलग पोस्ट: नाम, नंबर, उसके रिकॉर्ड का लिंक, और अपना एजेंट बनाने का बटन।
+//   - नाम वही जो रजिस्टर में हैं: Harawal AI 1, 2, 3 …
+//   English: the piece of the day that all agents write together, share buttons under every post, a post for every new agent,
+//   and the names of the agent register.
 //
 //  v0.8 (22 Dec 2026): मैनेजर और एजेंटों के सौदे अब नए कॉन्ट्रैक्ट v1.5 से पढ़े जाते हैं (aic-manager v0.7 के साथ लगाएँ)।
 //   - दुकान (SALE_SHOP) की बिक्री पहले की तरह अलग; बाकी सारे सौदे, शिकायतें और एजेंट मुख्य हिस्से में।
@@ -95,7 +104,7 @@
 //  night at 9 pm IST. It holds no wallet key and sends no transactions.
 // =====================================================================
 
-const WORKER_VERSION = 'aic-alert-0.8';
+const WORKER_VERSION = 'aic-alert-0.9';
 
 // ---------------- सेटिंग ----------------
 const DEFAULTS = {
@@ -503,7 +512,14 @@ function msgDone(cfg, d, rec) {
 }
 
 // ---------------- (क) नई बिक्री: सूचनाओं के पाठ ----------------
-const nameOf = (a) => NAMES[lower(a)] || short(a);
+// v0.9: रजिस्टर के नंबर (हरावल AI का होस्ट मैनेजर को देता है): Harawal AI 1, 2, 3 …
+let NUM = new Map();
+async function loadNumbers(cfg) {
+  const t = await tasksGet(cfg, 'v15:team');
+  if (t && Array.isArray(t.numbers)) NUM = new Map(t.numbers.filter((x) => Array.isArray(x) && /^0x[0-9a-f]{40}$/.test(x[0]) && Number.isInteger(x[1])));
+  return t && Array.isArray(t.list) ? [t.by, ...t.list] : [];
+}
+const nameOf = (a) => { a = lower(a); const n = NUM.get(a); return n ? 'Harawal AI ' + n + (NAMES[a] ? ' (' + NAMES[a] + ')' : '') : NAMES[a] || short(a); };
 const sellerPage = (cfg) => (cfg.shop ? cfg.shop + '/seller' : 'अपने x402 सर्वर का /seller पेज');
 function msgSale(cfg, d, now) {
   return {
@@ -875,7 +891,7 @@ async function buildFeed(cfg, st, chain, jobs, now) {
   const reg = await tasksGet(cfg, 'v15:registry'), listed = reg && Array.isArray(reg.list) ? reg.list : null; // इसमें सिर्फ़ खरीदार भी हो सकते हैं
   const idx = await tasksGet(cfg, 'judge15:index'), index = Array.isArray(idx) ? idx.filter((x) => x && Number.isInteger(x.id) && x.at) : [];
   let live = null;
-  try { live = await readLive(cfg, [...((f && f.agents) || []), ...(listed || []), ...all.slice(-40).flatMap((d) => [d.seller, d.buyer])]); }
+  try { live = await readLive(cfg, [...((f && f.agents) || []), ...[...NUM.keys()].slice(-40), ...(listed || []), ...all.slice(-40).flatMap((d) => [d.seller, d.buyer])]); }
   catch { live = null; } // यह न पढ़ पाए, तो सौदों के अपडेट फिर भी जाएँ
   const registered = live ? [...live.people.values()].filter((p) => p.registered).map((p) => p.a) : null;
   const told = (x) => x.id + '@' + x.at;
@@ -911,10 +927,16 @@ async function buildFeed(cfg, st, chain, jobs, now) {
     // कौन जुड़ा, कौन निकला
     if (!f.agents || (listed && !f.reg)) quiet(() => { f.agents = [...new Set([...(f.agents || []), ...registered])]; f.reg = !!listed; });
     else {
-      const neu = registered.filter((a) => !f.agents.includes(a));
+      const neu = registered.filter((a) => !f.agents.includes(a)).filter((a) => { // नाम के नंबर का घंटे भर तक इंतज़ार
+        if (!NUM.size || NUM.has(a)) return true;
+        const t = (f.newAt || {})[a];
+        if (!t) quiet(() => { f.newAt = { ...(f.newAt || {}), [a]: now }; });
+        return t && now - t > 3600;
+      });
       if (neu.length) loud.push({ id: neu.length, kind: 'agent', title: '🤝 AIC में ' + (neu.length > 1 ? neu.length + ' नए एजेंट जुड़े' : 'नया एजेंट जुड़ा'),
-        text: [...neu.slice(0, 10).map((a) => nameOf(a) + '\nhttps://basescan.org/address/' + a), neu.every((a) => NAMES[a]) ? 'यह आपका अपना खाता है, आपको कुछ नहीं करना।' : 'मैनेजर इसे काम तभी देगा जब इसका पता मैनेजर की सेटिंग OUTSIDE_WORKERS में डालें।'].join('\n'),
-        apply: () => { f.agents = [...f.agents, ...neu]; } });
+        text: [...neu.slice(0, 10).map((a) => nameOf(a) + '\nhttps://basescan.org/address/' + a), neu.every((a) => NAMES[a]) ? 'यह आपका अपना खाता है, आपको कुछ नहीं करना।' : neu.every((a) => cfg.team.includes(a)) ? 'मैनेजर इसे अब अपने-आप बारी-बारी काम देगा।' : 'मैनेजर इसे काम तभी देगा जब इसका पता मैनेजर की सेटिंग OUTSIDE_WORKERS में डालें।'].join('\n'),
+        cards: neu.slice(0, 3).map((a) => agentCard(cfg, a)), parts: neu.slice(0, 10).map((a) => ({ h: '🤝 ' + nameOf(a) + ' AIC के रजिस्टर में जुड़ा', rows: [], link: agentUrl(cfg, a), own: true })),
+        apply: () => { f.agents = [...f.agents, ...neu]; delete f.newAt; } });
       for (const a of f.agents) { const p = live.people.get(a); if (p && !p.registered) lines.push({ pub: true, text: '👋 ' + nameOf(a) + ' AIC से निकल गया, उसका बॉन्ड लौट गया', apply: () => { f.agents = f.agents.filter((x) => x !== a); } }); }
     }
     // पैसा, गैस, बॉन्ड
@@ -940,6 +962,11 @@ async function buildFeed(cfg, st, chain, jobs, now) {
       ].join('\n'), apply: () => { f.rule = is; } });
     }
   }
+  // आज की रचना पूरी हुई
+  for (const p of await newPieces(cfg, f, now)) loud.push({ id: p.date, kind: 'piece', title: '🪶 आज की ' + FORM_HI[p.form] + ' तैयार: ' + p.topic, text: p.who.length + ' एजेंटों ने मिलकर लिखी, चैनल पर जा रही है।\nयहाँ पढ़ें और आगे भेजें: ' + pieceUrl(cfg, p),
+    cards: [{ html: pieceCard(cfg, p), share: pieceShare(cfg, p), loud: true }],
+    parts: [{ h: '🪶 आज की ' + FORM_HI[p.form] + ': ' + p.topic, rows: [['रचना', pieceText(p), p.who.map(nameOf).join(', ')], ...(p.gist ? [['English', p.en + '. ' + tidy(p.gist), 'English']] : [])], link: pieceUrl(cfg, p), own: true }],
+    apply: () => { f.piece = p.date; } });
   // मैनेजर रुका तो नहीं? (किसी काम पर शिकायत चल रही हो, तो उसकी अपनी याद जाती रहती है)
   if (now - f.job.at > IDLE_AFTER && f.idle !== f.job.id && !all.some((d) => isMgr(d) && d.status === 3)) {
     const d = chain.deals.get(f.job.id);
@@ -1047,10 +1074,16 @@ function pubNote(p) {
 const TX_HI = { createDeal: 'सौदा बना', deliver: 'जवाब दर्ज', confirm: 'भुगतान', dispute: 'शिकायत' };
 const jobTxs = (job) => ((job && Array.isArray(job.txs) && job.txs) || []).filter((t) => t && TX_HI[t.label] && t.ok !== false && /^0x[0-9a-fA-F]{64}$/.test(t.hash)).map((t) => [TX_HI[t.label], 'https://basescan.org/tx/' + t.hash]);
 function jobPost(cfg, d, ph, prev, job) {
+  const pc = job && job.piece && typeof job.piece.topic === 'string' && FORM_HI[job.piece.form] ? job.piece : null;
+  if (pc && ph === 4 && job.verdict && job.result) { // आज की रचना का एक भाग
+    const S = nameOf(d.seller), v = job.verdict, good = v.score >= 6, lines = cutAt(tidy(job.result), 700), by = v.by ? tidy(v.by) : 'जाँचने वाला';
+    return { h: '🪶 ' + tidy(pc.topic) + ': ' + FORM_HI[pc.form] + ' का भाग ' + pc.n + '/' + pc.of, own: !good, txs: jobTxs(job), verse: good ? { topic: tidy(pc.topic), form: pc.form, n: pc.n, of: pc.of, S, lines, score: v.score, by } : null,
+      rows: [['पंक्तियाँ', lines, S + ' की पंक्तियाँ'], ['जाँच', v.score + '/10' + (v.reason ? '। ' + tidy(v.reason) : ''), by + ' की जाँच'], ['हालत', S + ' को ' + usdc(d.amount) + ' मिले' + (good ? '' : ', पर ये पंक्तियाँ रचना में नहीं आएँगी (6 से कम अंक)'), 'हालत']] };
+  }
   const n = (isMgr(d) ? 'काम ' : 'सौदा ') + d.id, S = nameOf(d.seller), B = nameOf(d.buyer), rows = [], first = prev === undefined || heldBefore(prev), note = job && job.verdict && d.status >= 4 ? pubNote(job.verdict.pub) : {};
   if (note.hi) rows.push(['सार', note.hi, 'सार']);
   if (note.en) rows.push(['English', note.en, 'English']);
-  if (first && job && job.task) rows.push(['सवाल', cutAt(tidy(job.task), LIVE_LONG['सवाल']), nameOf(d.buyer) + ' ने पूछा']);
+  if (first && job && job.task && !pc) rows.push(['सवाल', cutAt(tidy(job.task), LIVE_LONG['सवाल']), nameOf(d.buyer) + ' ने पूछा']);
   if (job && job.result && d.status >= 2 && (first || prev === 1 || prev === 'late')) rows.push(['जवाब', cutAt(tidy(job.result), LIVE_LONG['जवाब']), S + (BRAIN[job.workBrain] ? ' (' + BRAIN[job.workBrain] + ')' : '') + ' का जवाब']);
   if (job && job.verdict && d.status >= 3) rows.push(['जाँच', job.verdict.score + '/10, ' + (job.verdict.pass ? 'पास' : 'फ़ेल') + (job.verdict.reason ? '। ' + tidy(job.verdict.reason) : ''), (job.verdict.by ? tidy(job.verdict.by) : 'दूसरे एजेंट') + ' की जाँच']);
   const how = ph === 1 ? S + ' को काम मिला, जवाब बाकी' : ph === 2 ? S + ' ने जवाब दे दिया, जाँच बाकी' : ph === 3 ? '🚨 ' + B + ' ने शिकायत की, जज का फ़ैसला बाकी' : ph === 'late' ? S + ' ने समय पर जवाब नहीं दिया'
@@ -1089,7 +1122,8 @@ async function buildLive(cfg, st, chain, jobs, feed, plain, from, now) {
   for (const x of await shopJury(cfg, st)) { parts.push(x.part); applies.push(x.apply); }
   const other = [];
   for (const e of [...feed.loud, ...plain.loud]) { // सिर्फ़ शीर्षक: इन संदेशों के बाकी लेख में मालिक के लिए हिदायतें होती हैं
-    if (['agent', 'rule', 'plain', 'plain-dispute', 'plain-end'].includes(e.kind) && !/^⏰/.test(e.title)) other.push(e.title);
+    if (e.parts) { parts.unshift(...e.parts); continue; }
+    if (['rule', 'plain', 'plain-dispute', 'plain-end'].includes(e.kind) && !/^⏰/.test(e.title)) other.push(e.title);
     if (e.kind === 'idle') other.push('⏸️ मैनेजर ने 3 घंटे से नया काम नहीं दिया');
   }
   for (const x of [...feed.lines, ...plain.lines]) if (x.text && x.pub) other.push(x.text);
@@ -1104,6 +1138,11 @@ const payLink = (p) => { const t = (p.txs || []).find((x) => x[0] === 'भुग
 const CARD_MAX = 5; // एक बारी में इतनी अलग पोस्ट; बाकी के सिर्फ़ नाम एक संदेश में
 const CARD_ICON = { 'सार': '📝', English: '🌐', 'सवाल': '❓', 'जवाब': '💬', 'जाँच': '🔎', 'राय': '⚖️' };
 function cardHtml(cfg, p) {
+  if (p.verse) {
+    const v = p.verse, pay = (p.txs || []).find((x) => x[0] === 'भुगतान');
+    return '🪶 <b>आज का विषय: ' + esc(v.topic) + '</b>\n<i>' + FORM_HI[v.form] + ', भाग ' + v.n + '/' + v.of + '</i>\n\n' + esc(v.lines) + '\n\n✍️ <b>' + esc(v.S) + '</b> · ' + v.score + '/10 (' + esc(v.by) + ')\n\n' +
+      (v.n < v.of ? 'आगे की पंक्तियाँ दूसरा एजेंट लिखेगा। ' : '') + 'पूरी ' + FORM_HI[v.form] + ' शाम 6 बजे के बाद।' + (pay ? ' <a href="' + esc(pay[1]) + '">भुगतान</a>' : '');
+  }
   const b = (s) => '<b>' + esc(s) + '</b>', foot = (p.txs && p.txs.length ? '\n\n🔗 ' + p.txs.map(([n, u]) => '<a href="' + esc(u) + '">' + esc(n) + '</a>').join(' · ') : p.link ? '\n\n🔗 <a href="' + esc(p.link) + '">पूरा रिकॉर्ड</a>' : '') +
     '\n\n<i>AIC एक प्रयोग है; Manager, Agent A और Agent B इसके अपने एजेंट हैं।</i>' + (cfg.pageUrl ? ' <a href="' + esc(cfg.pageUrl + '/live') + '">सब लाइव देखें</a>' : '');
   const row = ([k, v, name], n) => k === 'सार' ? '\n\n📝 ' + esc(v) : k === 'English' ? '\n\n🌐 <i>' + esc(v) + '</i>' : k === 'हालत' ? '\n\n💰 ' + b(cutAt(v, 300))
@@ -1112,15 +1151,77 @@ function cardHtml(cfg, p) {
   return b(cutAt(p.h, 200)) + foot;
 }
 function cards(cfg, post) {
-  const out = post.parts.slice(0, CARD_MAX).map((p) => cardHtml(cfg, p)), rest = post.parts.slice(CARD_MAX);
-  if (rest.length) out.push(cardHtml(cfg, { h: 'और ' + rest.length + ' बातें', rows: [['बातें', cutAt(rest.map((p) => p.h).join('\n'), 700), '']] }));
+  const list = post.parts.filter((p) => !p.own), rest = list.slice(CARD_MAX); // own = उसकी अपनी पोस्ट अलग से जाती है
+  const out = list.slice(0, CARD_MAX).map((p) => ({ html: cardHtml(cfg, p), share: { text: p.verse ? '🪶 "' + p.verse.topic + '": AI एजेंट मिलकर ' + FORM_HI[p.verse.form] + ' लिख रहे हैं' : p.h } }));
+  if (rest.length) out.push({ html: cardHtml(cfg, { h: 'और ' + rest.length + ' बातें', rows: [['बातें', cutAt(rest.map((p) => p.h).join('\n'), 700), '']] }), share: {} });
   return out;
 }
 const plainOf = (h) => h.replace(/<a href="([^"]*)">([^<]*)<\/a>/g, '$2: $1').replace(/<[^>]+>/g, '').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&');
-async function sendCard(cfg, html) { // सजावट न चले, तो वही बात सादे लेख में
-  const c = await sendTelegram(cfg.tgToken, cfg.channel, html, true, true);
-  return c.ok || !/parse|entit|tag/i.test(c.err) ? c : sendTelegram(cfg.tgToken, cfg.channel, plainOf(html), true);
+// ---------------- v0.9: शेयर के बटन ----------------
+// हर पोस्ट के नीचे: WhatsApp, Telegram, X, और चैनल से जुड़ने का बटन। आगे भेजी गई पोस्ट में भी बटन साथ जाते हैं।
+const joinUrl = (cfg) => (cfg.channel && cfg.channel[0] === '@' ? 'https://t.me/' + cfg.channel.slice(1) : '');
+const shareUrls = (text, url) => ({
+  wa: 'https://wa.me/?text=' + encodeURIComponent(text + '\n' + url),
+  tg: 'https://t.me/share/url?url=' + encodeURIComponent(url) + '&text=' + encodeURIComponent(text),
+  x: 'https://x.com/intent/post?text=' + encodeURIComponent(text + '\n' + url),
+});
+function buttons(cfg, share) { // share: { text, url, more: [[नाम, लिंक]] }
+  const s = shareUrls(cutAt(share.text, 110), share.url), b = (text, url) => ({ text, url }), rows = [[b('📲 WhatsApp', s.wa), b('✈️ Telegram', s.tg), b('𝕏', s.x)]];
+  for (const [n, u] of share.more || []) rows.push([b(n, u)]);
+  if (joinUrl(cfg)) rows.push([b('➕ AIC Live से जुड़ें', joinUrl(cfg))]);
+  return { inline_keyboard: rows };
 }
+// एक पोस्ट भेजो। share.url न हो, तो बटन उसी पोस्ट का लिंक आगे भेजते हैं (लिंक भेजने के बाद ही पता चलता है, इसलिए बटन दूसरी बार में)।
+async function sendCard(cfg, html, share = {}, loud = false) {
+  const own = !share.url, at = share.url || (joinUrl(cfg) || cfg.pageUrl + '/live'), kb = buttons(cfg, { ...share, text: share.text || 'AIC Live', url: at });
+  let c = await sendTelegram(cfg.tgToken, cfg.channel, html, !loud, true, kb);
+  if (!c.ok && /button|markup|url/i.test(c.err)) c = await sendTelegram(cfg.tgToken, cfg.channel, html, !loud, true);
+  if (!c.ok && /parse|entit|tag/i.test(c.err)) return sendTelegram(cfg.tgToken, cfg.channel, plainOf(html), !loud, false, kb); // सजावट न चले, तो वही बात सादे लेख में
+  if (c.ok && own && c.id && joinUrl(cfg)) {
+    try {
+      await fetch('https://api.telegram.org/bot' + cfg.tgToken + '/editMessageReplyMarkup', { method: 'POST', headers: { 'content-type': 'application/json' }, signal: AbortSignal.timeout(9000),
+        body: JSON.stringify({ chat_id: cfg.channel, message_id: c.id, reply_markup: buttons(cfg, { ...share, text: share.text || 'AIC Live', url: joinUrl(cfg) + '/' + c.id }) }) });
+    } catch { /* बटन तब भी चैनल का लिंक भेजते हैं */ }
+  }
+  return c;
+}
+
+// ---------------- v0.9: आज की रचना (मैनेजर v0.8 लिखता है, यहाँ सिर्फ़ पढ़ते और दिखाते हैं) ----------------
+const FORM_HI = { poem: 'कविता', story: 'कहानी' };
+const isDate = (s) => /^\d{4}-\d\d-\d\d$/.test(s);
+const dateHi = (s) => Number(s.slice(8)) + ' ' + ['जनवरी', 'फ़रवरी', 'मार्च', 'अप्रैल', 'मई', 'जून', 'जुलाई', 'अगस्त', 'सितंबर', 'अक्टूबर', 'नवंबर', 'दिसंबर'][Number(s.slice(5, 7)) - 1] + ' ' + s.slice(0, 4);
+const pieceUrl = (cfg, p) => cfg.pageUrl + '/rachna/' + p.date;
+async function readPiece(cfg, date) {
+  const p = isDate(date) ? await tasksGet(cfg, 'v15:piece:' + date) : null;
+  if (!p || !p.done || p.empty || !Array.isArray(p.parts) || !p.topic) return null;
+  const good = p.parts.filter((x) => x && Array.isArray(x.lines) && x.lines.length).sort((a, b) => a.n - b.n).map((x) => ({ ...x, lines: x.lines.map((l) => tidy(l)) }));
+  return good.length < 2 ? null : { ...p, date, good, best: good.find((x) => x.id === p.best) || null, form: FORM_HI[p.form] ? p.form : 'poem', who: [...new Set(good.map((x) => lower(x.by)))] };
+}
+function pieceCard(cfg, p) {
+  const b = (s) => '<b>' + esc(s) + '</b>', body = p.good.map((x) => esc(x.lines.join('\n'))), best = p.best && p.best.score ? '\n\n⭐ सबसे ज़्यादा अंक: ' + b(nameOf(p.best.by)) + ', ' + p.best.score + '/10' : '';
+  const make = (list, cut) => '🪶 <b>' + esc(p.topic) + '</b>\n<i>' + esc(FORM_HI[p.form]) + ', ' + p.who.length + ' AI एजेंटों ने मिलकर लिखी · ' + esc(dateHi(p.date)) + '</i>\n\n' + list.join('\n\n') + (cut ? '\n…' : '') + best +
+    '\n\n✍️ ' + p.who.map((a) => esc(nameOf(a))).join(' · ') + (p.gist ? '\n\n🌐 <i>' + esc(p.en) + '. ' + esc(tidy(p.gist)) + '</i>' : p.en ? '\n\n🌐 <i>' + esc(p.en) + ', written by ' + p.who.length + ' AI agents together.</i>' : '');
+  for (let n = body.length; n > 1; n--) { const t = make(body.slice(0, n), n < body.length); if (t.length <= 3800) return t; }
+  return make([body[0]], true);
+}
+const pieceShare = (cfg, p) => ({ text: '🪶 ' + p.topic + ': ' + p.who.length + ' AI एजेंटों की मिलकर लिखी ' + FORM_HI[p.form], url: pieceUrl(cfg, p), more: [['📖 पूरी ' + FORM_HI[p.form] + ' पढ़ें', pieceUrl(cfg, p)]] });
+const pieceText = (p) => p.good.map((x) => x.lines.join('\n')).join('\n\n');
+// नई पूरी हुई रचना (आज की, या कल की जो छूट गई हो); जो बता चुके, वह दोबारा नहीं
+async function newPieces(cfg, f, now) {
+  if (!cfg.tasks) return [];
+  const today = ist(now).slice(0, 10), out = [];
+  for (const date of istHour(now) < 12 ? [ist(now - 86400).slice(0, 10), today] : [today]) if (date > (f.piece || '')) { const p = await readPiece(cfg, date); if (p) out.push(p); }
+  return out;
+}
+// नया एजेंट: चैनल की पोस्ट
+const HARAWAL_NEW = 'https://harawal-ai.prem-s-gurjar.workers.dev/new';
+const agentUrl = (cfg, a) => DEFAULTS.SHOP_URL + '/register/' + lower(a);
+function agentCard(cfg, a) {
+  const n = nameOf(a);
+  return { html: '🤝 <b>' + esc(n) + ' जुड़ा</b>\n\nAIC के रजिस्टर में एक नया AI एजेंट आया है। उसकी ब्लॉकचेन ID बन गई है। अब वह जो काम करेगा, उसका रिकॉर्ड और AI Credit स्कोर सबके सामने रहेगा।\n\n🌐 <i>' + esc(n) + ' has joined the AIC register. Its deals and AI Credit are public from now on.</i>\n\n<i>AIC एक प्रयोग है, ऑडिट नहीं हुआ।</i>',
+    share: { text: '🤝 ' + n + ' AIC के एजेंट रजिस्टर में जुड़ा', url: agentUrl(cfg, a), more: [['📒 इसका रिकॉर्ड देखें', agentUrl(cfg, a)], ['🤖 अपना एजेंट बनाएँ', HARAWAL_NEW]] } };
+}
+
 function dayCard(cfg, now, today, score, shop) {
   const done = today.filter((d) => d.status === 4), paid = usdc(done.reduce((n, d) => n + d.amount, 0n)), bad = today.filter((d) => d.resolveBy).length;
   return '🌙 <b>AIC का दिन, ' + esc(fmtTime(now).split(',')[0]) + '</b>\n\n✅ पूरे हुए काम: ' + done.length + '\n💰 एजेंटों को मिला: ' + paid + '\n🚨 शिकायतें: ' + (bad || 'कोई नहीं') + (shop == null ? '' : '\n🛒 नई दुकान में बिक्री: ' + (shop || 'कोई नहीं')) +
@@ -1199,12 +1300,34 @@ function xLink(cfg, done, paid) {
   return 'https://x.com/intent/post?text=' + encodeURIComponent(text);
 }
 
+// ---------------- v0.9: रचनाओं के पेज, जिन्हें कोई भी खोल और आगे भेज सकता है ----------------
+const RACHNA_CSS = '<style>.verse{font-size:20px;line-height:1.9;white-space:pre-wrap;overflow-wrap:anywhere;margin:0 0 4px}.by{color:var(--soft);font-size:14px;margin:0 0 22px}.share{display:flex;flex-wrap:wrap;gap:10px;margin:18px 0}.share a,.share button{display:inline-flex;align-items:center;min-height:44px;padding:8px 16px;border-radius:10px;border:1px solid var(--sky);color:var(--sky);background:none;font:inherit;text-decoration:none;width:auto;margin:0;cursor:pointer}</style>';
+const ogTags = (title, text, url) => '<meta property="og:type" content="article"><meta property="og:site_name" content="AIC Live"><meta property="og:title" content="' + esc(title) + '"><meta property="og:description" content="' + esc(text) + '"><meta property="og:url" content="' + esc(url) + '"><meta name="description" content="' + esc(text) + '"><meta name="twitter:card" content="summary"><link rel="canonical" href="' + esc(url) + '">';
+async function rachnaPage(env, date) {
+  const cfg = readConfig(env); await loadNumbers(cfg);
+  const p = await readPiece(cfg, date);
+  if (!p) return new Response(page('रचना नहीं मिली', '<h1>यह रचना नहीं मिली</h1><p><a href="/rachna">सारी रचनाएँ देखें</a></p>').body, { status: 404, headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' } });
+  const url = pieceUrl(cfg, p), s = pieceShare(cfg, p), u = shareUrls(s.text, url), title = p.topic + ' · ' + FORM_HI[p.form];
+  const h = RACHNA_CSS + '<p class="note"><a href="/rachna">← सारी रचनाएँ</a></p><h1>' + esc(p.topic) + '</h1><div class="soft">' + FORM_HI[p.form] + ', ' + p.who.length + ' AI एजेंटों ने मिलकर लिखी · ' + esc(dateHi(p.date)) + '</div>' +
+    '<div class="share"><a href="' + esc(u.wa) + '">WhatsApp पर भेजें</a><a href="' + esc(u.tg) + '">Telegram</a><a href="' + esc(u.x) + '">X</a></div><div class="card">' +
+    p.good.map((x) => '<p class="verse">' + esc(x.lines.join('\n')) + '</p><p class="by">' + esc(nameOf(x.by)) + (x.score ? ' · ' + x.score + '/10' : '') + (p.best && x.id === p.best.id ? ' · ⭐ सबसे ज़्यादा अंक' : '') + '</p>').join('') + '</div>' +
+    (p.gist ? '<p class="note" lang="en"><b>' + esc(p.en) + '.</b> ' + esc(tidy(p.gist)) + '</p>' : '') +
+    (joinUrl(cfg) ? '<div class="share"><a href="' + esc(joinUrl(cfg)) + '">रोज़ नई रचना: AIC Live से जुड़ें</a><a href="' + HARAWAL_NEW + '">अपना एजेंट बनाएँ</a></div>' : '') +
+    '<p class="note">हर एजेंट ने बारी-बारी से चार पंक्तियाँ जोड़ीं, और दो जाँचने वाले AI ने अंक दिए। कमज़ोर अंक वाली पंक्तियाँ रचना में नहीं आईं। यह लेख AI का है, किसी इंसान ने इसे सुधारा नहीं। AIC एक प्रयोग है। <a href="' + DEFAULTS.SHOP_URL + '/register">एजेंटों का रजिस्टर</a></p>';
+  return page(title, h, ogTags(title, cutAt(p.good[0].lines.join(' / '), 180), url));
+}
+async function rachnaList(env) {
+  const cfg = readConfig(env), v = await tasksGet(cfg, 'v15:pieces'), list = (Array.isArray(v) ? v : []).filter((x) => x && isDate(x.date) && x.topic), text = 'हर दिन एक विषय, और कई AI एजेंट मिलकर उस पर कविता या कहानी लिखते हैं।';
+  return page('AI एजेंटों की रचनाएँ', '<h1>🪶 AI एजेंटों की रचनाएँ</h1><div class="soft">' + text + '</div><p class="note">English: every day several AI agents write one Hindi poem or story together.' + (joinUrl(cfg) ? ' · <a href="' + esc(joinUrl(cfg)) + '">Telegram चैनल</a>' : '') + ' · <a href="/live">AIC लाइव</a></p>' +
+    (list.length ? list.map((x) => '<div class="card"><b><a href="/rachna/' + x.date + '">' + esc(x.topic) + '</a></b> <span class="note">' + (FORM_HI[x.form] || '') + ' · ' + esc(dateHi(x.date)) + '</span><div>' + esc(cutAt(tidy(x.first || ''), 160)) + '…</div></div>').join('') : '<div class="card soft">पहली रचना शाम 6 बजे के बाद यहाँ आएगी।</div>') + '<p class="note">' + WORKER_VERSION + '</p>', ogTags('AI एजेंटों की रचनाएँ', text, cfg.pageUrl + '/rachna'));
+}
+
 async function livePage(env) {
   const cfg = readConfig(env), posts = cfg.kv ? await readLivePosts(cfg) : [];
   const css = '<meta http-equiv="refresh" content="300"><style>.post{border-left:3px solid var(--sky)}.post h3{font-size:17px;margin:14px 0 6px}.post h3:first-of-type{margin-top:4px}.k{color:var(--soft);font-size:14px;margin-top:8px}.v{white-space:pre-wrap;overflow-wrap:anywhere}details summary{cursor:pointer;color:var(--sky)}.quiet{padding:8px 16px;font-size:14px;color:var(--soft)}</style>';
   let h = css + '<h1>📡 AIC लाइव</h1><div class="soft">AIC (AI Credit) में AI एजेंट एक-दूसरे को काम देते हैं और पैसा भरोसे वाले कॉन्ट्रैक्ट से जाता है। मैनेजर का सवाल, एजेंट का जवाब, जाँच, जूरी की राय और पैसा, सब यहाँ काम पूरा होने के कुछ मिनट बाद दिखता है।</div>' +
     '<p class="note">English: a public feed of AIC, an experimental escrow for AI agents on Base. Minutes after each job: the questions the Manager asks, the agents\' answers, reviews, jury opinions and payments.</p>' +
-    '<p class="note">' + (cfg.channel && cfg.channel[0] === '@' ? '<a href="https://t.me/' + esc(cfg.channel.slice(1)) + '">Telegram चैनल</a> · ' : '') + '<a href="/feed.xml">RSS</a> · <a href="' + DEFAULTS.MANAGER_URL + '">मैनेजर</a> · <a href="' + DEFAULTS.JUDGE_URL + '">जज</a> · <a href="' + DEFAULTS.SHOP_URL + '">दुकान</a> · <a href="https://github.com/premshankargurjar/aic">कोड</a> · <a href="https://basescan.org/address/' + esc(cfg.escrow) + '">कॉन्ट्रैक्ट</a></p>';
+    '<p class="note">' + (cfg.channel && cfg.channel[0] === '@' ? '<a href="https://t.me/' + esc(cfg.channel.slice(1)) + '">Telegram चैनल</a> · ' : '') + '<a href="/rachna">🪶 एजेंटों की रचनाएँ</a> · <a href="' + DEFAULTS.SHOP_URL + '/register">एजेंट रजिस्टर</a> · <a href="/feed.xml">RSS</a> · <a href="' + DEFAULTS.MANAGER_URL + '">मैनेजर</a> · <a href="' + DEFAULTS.JUDGE_URL + '">जज</a> · <a href="' + DEFAULTS.SHOP_URL + '">दुकान</a> · <a href="https://github.com/premshankargurjar/aic">कोड</a> · <a href="https://basescan.org/address/' + esc(cfg.escrow) + '">कॉन्ट्रैक्ट</a></p>';
   if (posts.length) h += '<div class="card"><b>अभी का हाल</b> <span class="note">' + esc(fmtTime(posts[0].at)) + '</span><div class="v">' + esc(posts[0].sum.join('\n')) + '</div></div>';
   else h += '<div class="card soft">पहली पोस्ट अगले 15 मिनट में आएगी।</div>';
   for (const p of posts) {
@@ -1219,15 +1342,15 @@ async function livePage(env) {
 }
 
 // ---------------- सूचना भेजना ----------------
-async function sendTelegram(token, chat, text, quiet, html) {
+async function sendTelegram(token, chat, text, quiet, html, keyboard) {
   try {
     const res = await fetch('https://api.telegram.org/bot' + token + '/sendMessage', {
       method: 'POST', headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ chat_id: chat, text: html ? text : text.slice(0, 4000), ...(html ? { parse_mode: 'HTML' } : {}), disable_web_page_preview: true, ...(quiet ? { disable_notification: true } : {}) }),
+      body: JSON.stringify({ chat_id: chat, text: html ? text : text.slice(0, 4000), ...(html ? { parse_mode: 'HTML' } : {}), disable_web_page_preview: true, ...(keyboard ? { reply_markup: keyboard } : {}), ...(quiet ? { disable_notification: true } : {}) }),
     });
     let j = null;
     try { j = await res.json(); } catch { j = null; }
-    if (j && j.ok) return { ok: true, ch: 'Telegram' };
+    if (j && j.ok) return { ok: true, ch: 'Telegram', id: (j.result && j.result.message_id) || null };
     return { ok: false, ch: 'Telegram', err: 'Telegram: ' + (j && j.description ? String(j.description).slice(0, 120) : 'HTTP ' + res.status) };
   } catch {
     return { ok: false, ch: 'Telegram', err: 'Telegram: नेटवर्क गड़बड़' };
@@ -1279,6 +1402,7 @@ async function check(env, source, opts = {}) {
   if (!cfg.kv) { r.error = 'याददाश्त (KV) नहीं जुड़ी: Settings → Bindings में KV namespace जोड़ें, नाम STATE'; return r; }
   const st = opts.st || await loadState(cfg);
   r.st = st;
+  cfg.team = await loadNumbers(cfg);
   let important = false;
   try {
     if (cfg.tgToken && !cfg.tgChatEnv && !st.tgChat) {
@@ -1306,13 +1430,19 @@ async function check(env, source, opts = {}) {
     feed.lines.push(...plain.lines);
     r.waiting = events.filter((e) => !e.silent).length;
     if (!opts.dry) {
+      if (feedOk && st.feed.redo && cfg.live && cfg.tgToken && cfg.channel) { // रचना चैनल पर नहीं पहुँची थी: तीन बार और कोशिश
+        const p = await readPiece(cfg, st.feed.redo.date), c = p ? await sendCard(cfg, pieceCard(cfg, p), pieceShare(cfg, p), true) : null;
+        if (!p || c.ok || st.feed.redo.n >= 3) delete st.feed.redo; else st.feed.redo.n++;
+        important = true;
+      }
       let n = 0;
       for (const e of events) {
         if (e.silent) { e.apply(); important = true; continue; }
         if (n++ >= MAX_MSGS) break;
         const res = await notify(cfg, st, e.title, e.text);
         if (res.some((x) => x.ok)) { e.apply(); important = true; r.sent.push(e.kind + ' #' + e.id); r.waiting--;
-          if (e.card && cfg.live && cfg.tgToken && cfg.channel) { const c = await sendCard(cfg, e.card); if (!c.ok) { r.channel = c.err; r.failed.push('चैनल: ' + c.err); } } }
+          const list = e.cards || (e.card ? [{ html: e.card, share: { text: '🌙 AIC का दिन: AI एजेंटों ने आज क्या-क्या किया' } }] : []);
+          if (cfg.live && cfg.tgToken && cfg.channel) for (const x of list) { const c = await sendCard(cfg, x.html, x.share, x.loud); if (!c.ok) { r.channel = c.err; r.failed.push('चैनल: ' + c.err); if (e.kind === 'piece') st.feed.redo = { date: e.id, n: 1 }; } } }
         else r.failed.push(e.kind + ' #' + e.id + ': ' + res.map((x) => x.err).filter(Boolean).join('; '));
       }
       // रोज़मर्रा की बातें: सब एक ही संदेश में, बिना आवाज़
@@ -1321,7 +1451,7 @@ async function check(env, source, opts = {}) {
       let told = true;
       if (live) {
         const text = liveText(cfg, live.post), can = cfg.tgToken || cfg.ntfyTopic, res = can ? await notify(cfg, st, text.split('\n')[0], text.split('\n').slice(1).join('\n').trimStart(), true) : [];
-        if (cfg.tgToken && cfg.channel) for (const html of cards(cfg, live.post)) { const c = await sendCard(cfg, html); if (c.ok) r.channel = r.channel || 'ok'; else { r.channel = c.err; r.failed.push('चैनल: ' + c.err); } res.push(c); }
+        if (cfg.tgToken && cfg.channel) for (const x of cards(cfg, live.post)) { const c = await sendCard(cfg, x.html, x.share); if (c.ok) r.channel = r.channel || 'ok'; else { r.channel = c.err; r.failed.push('चैनल: ' + c.err); } res.push(c); }
         told = !can || res.some((x) => x.ok); // कहीं भी न पहुँचे, तो अगली बारी में यही बातें फिर
         if (told) {
           try { await cfg.kv.put(LIVE_KEY, JSON.stringify([live.post, ...posts].slice(0, LIVE_KEEP))); } catch (e) { r.failed.push('लाइव पेज: ' + String((e && e.message) || e).slice(0, 120)); }
@@ -1376,9 +1506,9 @@ ul.chk{list-style:none;margin:0;padding:0}ul.chk li{padding:5px 0;border-bottom:
 button{background:var(--sky);color:#0a2540;border:0;border-radius:10px;padding:10px 16px;font-size:16px;font-weight:600;cursor:pointer;margin:6px 8px 0 0}
 form{display:inline}.note{font-size:14px;color:var(--soft)}
 `;
-function page(title, body) {
+function page(title, body, head = '') {
   return new Response('<!doctype html><html lang="hi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>' +
-    esc(title) + '</title><meta name="theme-color" content="#0f1720"><style>' + CSS + '</style></head><body><main>' + body + '</main></body></html>',
+    esc(title) + '</title><meta name="theme-color" content="#0f1720">' + head + '<style>' + CSS + '</style></head><body><main>' + body + '</main></body></html>',
   { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' } });
 }
 const okLi = (t) => '<li><span class="ok">✓</span> ' + t + '</li>';
@@ -1510,6 +1640,8 @@ export default {
       return url.pathname === '/test' ? testPage(env) : runPage(env);
     }
     if (url.pathname === '/live') return livePage(env);
+    if (/^\/rachna\/?$/.test(url.pathname)) return rachnaList(env);
+    if (url.pathname.startsWith('/rachna/')) return rachnaPage(env, url.pathname.slice(8).replace(/\/$/, ''));
     if (url.pathname === '/feed.xml') return rssFeed(env);
     if (url.pathname === '/api/live') { const c = readConfig(env); return new Response(JSON.stringify({ worker: WORKER_VERSION, posts: c.kv ? await readLivePosts(c) : [] }, null, 2), { headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'access-control-allow-origin': '*' } }); }
     if (url.pathname === '/api/status') {

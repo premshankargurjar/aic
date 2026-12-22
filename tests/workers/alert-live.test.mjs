@@ -132,7 +132,7 @@ usdcOf[AGA] = 822000n; m = await next(); ok(m.some((x) => /👍 Agent A/.test(x.
 // an outside agent: links and markup
 people[OUT] = rec(); full(6, { verdict: { pass: true, score: 7, reason: 'ठीक', by: 'Agent B' }, workBrain: null, result: 'देखो https://evil.example/x और t.me/scam <script>alert(1)</script> https://basescan.org/tx/0x1 https://basescan.org.evil.example/y' }); deals.push(mk(OUT, MGR, 4)); m = await next(); t = m.find((x) => x.quiet).text; h = await page('/live');
 ok(!/evil\.example|t\.me\/scam/.test(t + h) && t.includes('[लिंक हटाया]') && t.includes('https://basescan.org/tx/0x1') && !h.includes('<script>'), 'foreign links are removed, markup is escaped');
-ok(t.includes('🤝 AIC में नया एजेंट जुड़ा') && !t.includes('OUTSIDE_WORKERS'), 'a new agent joined');
+ok(t.includes('AIC के रजिस्टर में जुड़ा') && !t.includes('OUTSIDE_WORKERS'), 'a new agent joined');
 
 // the public channel
 const ch = { ...env, TELEGRAM_CHANNEL: '@aic_live' }; const fin = (o = {}) => { const id = deals.length; full(id, { result: ANS, verdict: { pass: true, score: 8, reason: 'ठीक', by: 'Agent B' }, ...o }); deals.push(mk(AGA, MGR, 4)); return id; }; fin(); m = await next(900, ch); ok(m.length === 2 && m.filter((x) => x.to === '@aic_live').length === 1 && m.every((x) => x.quiet), 'owner and channel');

@@ -94,7 +94,7 @@ ok(!kv.has('v15:registry') && !calls.put && !calls.tr && !calls.getLogs.length, 
 await scan();
 ok(calls.getLogs.length === 0 && calls.tr === 1, 'transfers are enough, events are not read');
 html = await (await get('/')).text();
-ok(html.includes('aic-manager-0.7.1'), 'footer version');
+ok(html.includes('aic-manager-0.8'), 'footer version');
 ok(html.includes('एस्क्रो में जमा बॉन्ड') && !html.includes('मुफ़्त सेवा'), 'page says where the list comes from, no error note');
 ok(html.includes('कैसे जुड़ें / How to join') && html.includes('0.1 USDC बॉन्ड'), 'how to join section');
 ok(html.includes('रजिस्टर्ड सभी एजेंट (5)'), 'agents count 5');
@@ -284,7 +284,7 @@ deals[0].createdAt = NOW - 700; pl = (await (await get('/api/jobs')).json()).pla
   const add = (seller, o = {}) => deals.push({ buyer: M, seller, amount: 5000, terms: '0x' + '11'.repeat(32), report: '0x' + '22'.repeat(32), createdAt: NOW - 90000, deliverBy: NOW - 3000, reviewBy: NOW - 2000, resolveBy: 0, status: 4, ...o });
   for (const last of [X, A, B]) { kv.delete('v15:pending'); add(last); const e = await run1(SW); ok(e.length === 1 && e[0].data.startsWith(SEL.createDeal) && e[0].data.includes(X.slice(2)), 'always to the one agent'); }
   kv.set('v15:pending', JSON.stringify({ title: 't', task: 'x', taskHash: '0x' + '11'.repeat(32), worker: A, txs: [] })); let e = await run1(SW); ok(e[0].data.includes(X.slice(2)), 'a waiting task for A goes to it too');
-  kv.delete('v15:pending'); setAg(X, { registered: 0 }); e = await run1(SW); ok(e.length === 0, 'cannot take work: nobody else gets it'); let h = await (await worker.fetch(new Request('https://m.example/'), { ...env, ...SW }, ctx)).text(); ok(h.includes('सारे काम हरावल AI के लिए हैं') && h.includes('सिर्फ़ हरावल AI को मिलते हैं'), 'the page says why'); setAg(X, {});
+  kv.delete('v15:pending'); setAg(X, { registered: 0 }); e = await run1(SW); ok(e.length === 0, 'cannot take work: nobody else gets it'); let h = await (await worker.fetch(new Request('https://m.example/'), { ...env, ...SW }, ctx)).text(); ok(h.includes('सारे काम Harawal AI के लिए हैं') && h.includes('सिर्फ़ Harawal AI के एजेंटों को मिलते हैं'), 'the page says why'); setAg(X, {});
   e = await run1({ SOLE_WORKER: '0x12' }); ok(e.length === 0, 'a wrong address stops new tasks');
   add(X, { status: 5, report: '0x' + '00'.repeat(32), createdAt: NOW - 90000 }); e = await run1(SW); ok(e.length === 0, 'missed: a pause'); deals.at(-1).createdAt = NOW - 180000; deals.at(-1).deliverBy = NOW - 90000; kv.delete('v15:pending'); e = await run1(SW); ok(e.length === 1 && e[0].data.includes(X.slice(2)), 'and a second chance');
   kv.delete('v15:pending'); e = await run1(); ok(e.length === 1 && !e[0].data.includes(X.slice(2)), 'without the setting as before'); kv.delete('v15:pending');

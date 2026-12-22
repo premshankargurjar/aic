@@ -1,6 +1,9 @@
 // =====================================================================
-//  AIC Alert Worker v0.4   (Cloudflare Workers मुफ़्त प्लान + Cron + KV)
+//  AIC Alert Worker v0.4.1   (Cloudflare Workers मुफ़्त प्लान + Cron + KV)
 //  20 Dec 2026, Prem Shankar Gurjar का प्रयोग
+//
+//  v0.4.1 (22 Dec 2026): v1.5 कॉन्ट्रैक्ट में बिना सौदे का पैसा दिखे, तो सूचना। सादे x402 का दस्तख़त कोई सीधे USDC को भेज दे, तो पैसा
+//   कॉन्ट्रैक्ट में आ जाता है पर सौदा नहीं बनता। वह पैसा सिर्फ़ owner (Account 3) sweepExcess से लौटा सकता है। बाकी कुछ नहीं बदला।
 //
 //  v0.4 (22 Dec 2026): सादे x402 वाली नई दुकान (कॉन्ट्रैक्ट v1.5) पर भी नज़र। वहाँ खरीदार एक दस्तख़त से ख़रीदता है और डेटा
 //   उसी समय मिल जाता है, इसलिए आपको deliver नहीं करना पड़ता। सूचनाएँ: बाहर का नया खरीदार, शिकायत (हर 24 घंटे पर याद),
@@ -64,7 +67,7 @@
 //  night at 9 pm IST. It holds no wallet key and sends no transactions.
 // =====================================================================
 
-const WORKER_VERSION = 'aic-alert-0.4';
+const WORKER_VERSION = 'aic-alert-0.4.1';
 
 // ---------------- सेटिंग ----------------
 const DEFAULTS = {
@@ -132,7 +135,7 @@ const OWN = [
 const SEL = {
   VERSION: '0xffa1ad74', dealsCount: '0x3bf251b9', deals: '0x03988f84', dealArbiter: '0x04b6b054', aggregate3: '0x82ad56cb',
   agents: '0xfd66091e', bondAmount: '0x80f323a7', owner: '0x8da5cb5b', arbiter: '0xfe25e00a', paused: '0x5c975abb',
-  balanceOf: '0x70a08231', getEthBalance: '0x4d2301cc',
+  totalHeld: '0xf43cc773', balanceOf: '0x70a08231', getEthBalance: '0x4d2301cc',
 };
 const STATUS_HI = ['—', 'पैसा एस्क्रो में', 'माल दिया', 'शिकायत', 'पूरा, पैसा बेचने वाले को', 'पैसा खरीदार को वापस'];
 
@@ -908,6 +911,7 @@ async function buildPlain(cfg, st, now) {
     { what: 'नई दुकान का VERSION', to: E, data: SEL.VERSION }, { what: 'नई दुकान के सौदे', to: E, data: SEL.dealsCount }, { what: 'नई दुकान का बॉन्ड', to: E, data: SEL.bondAmount },
     ...(shop ? [{ what: 'दुकान का रिकॉर्ड', to: E, data: SEL.agents + encAddr(shop) }, { what: 'दुकान की गैस', to: cfg.multicall, data: SEL.getEthBalance + encAddr(shop) }] : []),
   ]);
+  const [heldHex, balHex] = await multiCall(cfg, [{ what: 'नई दुकान में जमा का हिसाब', to: E, data: SEL.totalHeld }, { what: 'नई दुकान का USDC', to: cfg.usdc, data: SEL.balanceOf + encAddr(E) }]); // दोनों एक ही ब्लॉक से
   if (decodeString(head[0]) !== PLAIN_VERSION) throw new Error('SALE_CONTRACT पर ' + PLAIN_VERSION + ' नहीं मिला');
   const count = Number(wordAt(head[1], 0)), ids = Object.keys(p.open).map(Number);
   for (let i = p.next; i < Math.min(count, p.next + PLAIN_SCAN); i++) ids.push(i);
@@ -943,6 +947,16 @@ async function buildPlain(cfg, st, now) {
     else { paid.push(d); if (!fresh) lines.push({ text: null, apply: () => keep(d) }); }
   }
   if (paid.length) lines.push({ text: all ? '💰 नई दुकान को ' + usdc(paid.reduce((n, d) => n + d.amount, 0n)) + ' मिले (सौदे ' + paid.map((d) => d.id).join(', ') + ')' : null, apply: () => {} });
+  // बिना सौदे का पैसा: रकम बदले तभी नई सूचना
+  const extra = wordAt(balHex, 0) - wordAt(heldHex, 0), before = BigInt(p.extra || 0);
+  if (extra > 0n && extra !== before) {
+    loud.push({ id: 'दुकान', kind: 'plain-extra', title: '💸 नए कॉन्ट्रैक्ट में बिना सौदे का पैसा: ' + usdc(extra), text: [
+      'यह USDC किसी सौदे, जमानत या बॉन्ड का नहीं है। किसी खरीदार का दस्तख़त सीधे USDC को भेज दिया गया हो सकता है, या किसी ने गलती से पैसा भेजा।',
+      'पहले देखें किसने भेजा: https://basescan.org/token/' + cfg.usdc + '?a=' + E,
+      'लौटाने के लिए Account 3 से sweepExcess में उसी भेजने वाले का पता डालें: ' + plainLink(cfg),
+      'ध्यान दें: sweepExcess पूरी फ़ालतू रकम एक ही पते पर भेजता है। दो लोगों का पैसा हो, तो पहले हिसाब लगा लें।',
+    ].join('\n'), apply: () => { p.extra = extra.toString(); } });
+  } else if (extra <= 0n && before > 0n) lines.push({ text: '👍 नए कॉन्ट्रैक्ट में अब बिना सौदे का कोई पैसा नहीं', apply: () => { p.extra = null; } });
   if (shop) {
     const reg = wordAt(head[3], 0) === 1n, bond = wordAt(head[3], 1), eth = wordAt(head[4], 0), bad = [];
     if (eth < PLAIN_GAS) bad.push('गैस के लिए ETH कम है: ' + gas(eth) + '। Account 1 से Base पर 0.0001 ETH भेज दें।');

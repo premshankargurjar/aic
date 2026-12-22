@@ -35,6 +35,9 @@ function ethCall(to, data) {
     for (const o of outs) { const L = o.length / 2, t = W(1) + W(64) + W(L) + o.padEnd(Math.ceil(L / 32) * 64, '0'); head += W(off); body += t; off += t.length / 2; }
     return '0x' + W(32) + W(n) + head + body;
   }
+  if (to === '0x6611f74ccc619555c7e5f1249919d30b3d3889db') { // the shop's contract v1.5, without deals here; see judge-shop.test.mjs
+    return sel === SEL.VERSION ? strEnc('AICMarketV3-1.5') : sel === SEL.dealsCount ? '0x' + W(0) : sel === SEL.bondAmount ? '0x' + W(100000) : '0x' + A(sel === SEL.owner ? OWNER : JUDGE);
+  }
   if (to !== ESC) throw new Error('unknown target ' + to);
   if (sel === SEL.VERSION) return strEnc(version);
   if (sel === SEL.dealsCount) return '0x' + W(deals.length);
@@ -174,7 +177,7 @@ for (const [k, v] of [['pairDeals', 'pairDeals(address,address)'], ['deals', 'de
 
 // ---------- 5) deal 22: full run ----------
 let r = await get('/');
-ok(r.status === 200 && r.text.includes('सौदा #22') && r.text.includes('जूरी की राय लें') && r.text.includes('aic-judge-0.1.3') && r.text.includes('Agent B'), 'home page shows the open dispute, the button and the ranking');
+ok(r.status === 200 && r.text.includes('सौदा #22') && r.text.includes('जूरी की राय लें') && r.text.includes('aic-judge-0.2') && r.text.includes('Agent B'), 'home page shows the open dispute, the button and the ranking');
 r = await run(22);
 ok(r.status === 200 && r.text.includes('जूरी बैठ गई है') && r.text.includes('location.replace("/case?id=22")') && r.text.endsWith('</html>'), 'the button opens a waiting page that moves on to the case page');
 let c = kvj('judge:case:22');

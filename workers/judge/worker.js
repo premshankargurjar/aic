@@ -1,10 +1,14 @@
 // =====================================================================
-//  AIC Judge Worker v0.1.3   (Cloudflare Workers मुफ़्त प्लान + KV + Workers AI)
+//  AIC Judge Worker v0.2   (Cloudflare Workers मुफ़्त प्लान + KV + Workers AI)
 //  21 Dec 2026, Prem Shankar Gurjar का प्रयोग
 //
 //  काम: AICMarketV3 v1.4 में शिकायत वाले सौदे पर जूरी की राय निकालना। यह सिर्फ़ सलाह है। इस वर्कर में कोई वॉलेट या
 //  चाबी नहीं है, यह पैसा नहीं हिलाता और कॉन्ट्रैक्ट पर कुछ नहीं भेजता। आख़िरी फ़ैसला सौदे का जज (arbiter) ही भेजता है।
 //
+//  v0.2 (22 Dec 2026): नई दुकान (कॉन्ट्रैक्ट v1.5) की शिकायतें भी। वहाँ AI नहीं बैठता: कोड दुकान का दिया जवाब ढूँढता है (उसका हैश
+//    सौदे में दर्ज है) और Base के उन्हीं ब्लॉकों से हर भाव दोबारा मिलाता है। जो जाँचा न जा सके, उस पर राय नहीं देता।
+//    नया जोड़ (Binding): KV namespace, नाम DATA, और उसमें दुकान वाला aic-shop-kv। वर्कर इसे सिर्फ़ पढ़ता है।
+//    v1.4 वाली जूरी में कुछ नहीं बदला।
 //  v0.1.3 (22 Dec 2026): मैनेजर v0.6.5 और v0.6.6 के नए कामों (v1.5 और AIC Shop) के सवाल जुड़े। पुराने कामों के सवाल
 //    वैसे ही हैं। बाकी कुछ नहीं बदला, और यह वर्कर अब भी सिर्फ़ कॉन्ट्रैक्ट v1.4 की शिकायतें पढ़ता है।
 //  v0.1.2 (21 Dec 2026): जज अब ऐसे AI Credit से चुने जाते हैं जो नकली खातों से नहीं बढ़ता।
@@ -42,6 +46,8 @@
 //   - रोज़ 8 मामलों की सीमा, ताकि Workers AI का मुफ़्त कोटा बचा रहे (Agent B भी उसी से चलता है)।
 //   - चेतावनी: ये कोड और कॉन्ट्रैक्ट ऑडिट नहीं हुए हैं।
 //
+//  v0.2: complaints in the plain x402 shop (contract v1.5) are checked by code alone, without AI: it finds the answer whose
+//  sha256 is in the deal, reads the same blocks of Base again and compares every number. No opinion if something cannot be checked.
 //  v0.1.2: judges are ranked by AI Credit 2, which new accounts cannot raise (credit flows only from trusted buyers).
 //  v0.1.1: every ballot also holds four control questions whose answers code already knows. A judge that gets one wrong
 //  is asked once more; if it fails again, a reserve model takes the seat.
@@ -53,11 +59,12 @@
 //  sit in for them. The page shows every question, vote and quote.
 // =====================================================================
 
-const WORKER_VERSION = 'aic-judge-0.1.3';
+const WORKER_VERSION = 'aic-judge-0.2';
 
 // ---------------- सेटिंग ----------------
 const DEFAULTS = {
   ESCROW: '0x0eb23b8c8248d578B3cEE7aCafb5D0b0d5F4c391',    // AICMarketV3 v1.4
+  SALE_CONTRACT: '0x6611f74ccc619555C7E5F1249919d30B3D3889db', // AICMarketV3 v1.5: नई दुकान
   MULTICALL: '0xcA11bde05977b3631167028862bE2a173976CA11', // Multicall3
   RPC_URL: 'https://base-rpc.publicnode.com',              // पहला मुफ़्त RPC (न चले तो नीचे वाले अपने-आप)
   PAGE_URL: 'https://aic-judge.prem-s-gurjar.workers.dev', // Telegram सूचना में इसी पेज का लिंक जाता है
@@ -90,6 +97,7 @@ const NAMES = {
   '0x121c1135724a0259a4c560ccbd2a0af3a1e8f89f': 'Agent B',
   '0xd701cba5cef6670605cc78bf31571d0bc7fa7153': 'Manager',
   '0xd5c753c29c19486afb1ee5c9b5b6fef9682416e0': 'Judge',
+  '0x2c5d28c456270b33f28bfd33120014a501ddfe53': 'AIC Shop',
 };
 // ऊपर के सारे खाते एक ही मालिक (AIC प्रोजेक्ट) के हैं। इनमें से कोई सौदे में हो, तो बाकी उस सौदे में जज नहीं बनते।
 const SAME_OWNER = new Set(Object.keys(NAMES));
@@ -681,6 +689,7 @@ function readConfig(env) {
     rpc: /^https:\/\/\S+$/.test(g('RPC_URL')) ? g('RPC_URL') : DEFAULTS.RPC_URL,
     escrow: DEFAULTS.ESCROW, multicall: DEFAULTS.MULTICALL, lang: 'hi',
     kv: env.TASKS && typeof env.TASKS.get === 'function' && typeof env.TASKS.put === 'function' ? env.TASKS : null,
+    shopKv: env.DATA && typeof env.DATA.get === 'function' && typeof env.DATA.list === 'function' ? env.DATA : null, // दुकान की KV, सिर्फ़ पढ़ने के लिए
     ai: env.AI && typeof env.AI.run === 'function' ? env.AI : null,
     tgToken: /^\d{5,}:[A-Za-z0-9_-]{30,}$/.test(tg) ? tg : '',
     tgChatEnv: /^-?\d{3,20}$/.test(chat) ? chat : '',
@@ -715,7 +724,8 @@ async function readChain(cfg) {
     { what: 'owner', to: E, data: SEL.owner }, { what: 'arbiter', to: E, data: SEL.arbiter }, { what: 'bondAmount', to: E, data: SEL.bondAmount },
   ]);
   const version = decodeString(vHex);
-  if (version !== EXPECTED_VERSION) throw new Error('कॉन्ट्रैक्ट का VERSION "' + version + '" है, "' + EXPECTED_VERSION + '" चाहिए।');
+  const expected = cfg.expected || EXPECTED_VERSION;
+  if (version !== expected) throw new Error('कॉन्ट्रैक्ट का VERSION "' + version + '" है, "' + expected + '" चाहिए।');
   const count = Number(wordAt(cHex, 0));
   const ids = [];
   for (let i = Math.max(0, count - MAX_DEALS); i < count; i++) ids.push(i);
@@ -1193,6 +1203,9 @@ async function runCase(env, id, source) {
 const KIND_HI = { quota: 'आज का मुफ़्त AI कोटा पूरा', paid: 'यह मॉडल मुफ़्त प्लान में नहीं', gone: 'यह मॉडल अब उपलब्ध नहीं', busy: 'अभी जवाब नहीं दिया', format: 'जवाब पढ़ने लायक नहीं', careless: 'पहरेदार सवालों में चूका' };
 async function cronTick(env) {
   const cfg = readConfig(env);
+  if (cfg.kv) { // पहले नई दुकान: इसमें AI नहीं लगता। वहाँ जाँच हुई हो, तो जूरी अगली बारी में, ताकि अनुरोध सीमा में रहें।
+    try { const s = await shopTick(env); if (s) return s; } catch (e) { console.log(JSON.stringify({ worker: WORKER_VERSION, shop: String((e && e.message) || e).slice(0, 160) })); }
+  }
   if (!cfg.kv || !cfg.ai) return { note: 'bindings missing' };
   const chain = await readChain(cfg), now = nowSec(), skipped = [];
   try { await readBook(cfg, chain, true); } catch (e) { console.log(JSON.stringify({ worker: WORKER_VERSION, book: String((e && e.message) || e).slice(0, 160) })); } // किताब न लिखी जाए, तो भी जूरी चले
@@ -1220,7 +1233,7 @@ function reason(run) {
 }
 const unclearLine = (run, word) => 'शर्त का शब्द "' + word + '" साफ़ नहीं था। उसका सख़्त मतलब लें, तो ' + run.total + ' में से ' + run.strictGood + ' शर्तें पूरी होती हैं और नतीजा उल्टा हो जाता है। ' +
   'शर्त खरीदार ने लिखी थी, इसलिए गिनती में सीधा मतलब लिया गया है। यह मामला इंसान जज ज़रूर देखे।';
-async function tell(cfg, rec) {
+async function sendNote(cfg, text) {
   if (!cfg.tgToken) return;
   let chat = cfg.tgChatEnv;
   if (!chat) {
@@ -1229,9 +1242,265 @@ async function tell(cfg, rec) {
     if (!chat) { const t = await detectTelegramChat(cfg.tgToken); if (t.chat) { chat = t.chat.id; await kvPut(cfg, KEY + 'tg', t.chat); } }
   }
   if (!chat) return;
-  await sendTelegram(cfg.tgToken, chat, '⚖️ सौदा #' + rec.id + ': जूरी की राय\n' + winner(rec, rec.first) + '\n' + reason(rec.first) + (rec.first.judges ? '\n' + seatsLine(rec.first) : '') +
+  await sendTelegram(cfg.tgToken, chat, text);
+}
+async function tell(cfg, rec) {
+  await sendNote(cfg, '⚖️ सौदा #' + rec.id + ': जूरी की राय\n' + winner(rec, rec.first) + '\n' + reason(rec.first) + (rec.first.judges ? '\n' + seatsLine(rec.first) : '') +
     (rec.first.unclear ? '\n' + unclearLine(rec.first, rec.list.word) : '') +
     (rec.orders.length ? '\nसावधान: जवाब में जज के लिए हुक्म जैसी पंक्ति है।' : '') + '\nयह सिर्फ़ सलाह है, फ़ैसला आपका।\n' + DEFAULTS.PAGE_URL + '/case?id=' + rec.id);
+}
+
+// ---------------- v0.2: नई दुकान (कॉन्ट्रैक्ट v1.5) की शिकायत, सिर्फ़ कोड से, बिना AI ----------------
+// दुकान का जवाब उसकी अपनी KV में रहता है (45 दिन)। कोड उस जवाब को ढूँढता है जिसका हैश सौदे में दर्ज है, फिर वही ब्लॉक Base से
+// दोबारा पढ़कर हर संख्या मिलाता है। हिसाब का तरीका दुकान (workers/x402-kit, marketOf) वाला ही है।
+//   एक भी बात साफ़ गलत निकले  -> राय खरीदार के पक्ष में (गलती दो अलग RPC से पक्की हो, तभी)
+//   सब सही निकले              -> राय बेचने वाले के पक्ष में
+//   कुछ जाँचा न जा सके        -> कोई राय नहीं, इंसान जज देखे
+const SALE = { VERSION: 'AICMarketV3-1.5', TERMS: 'aic-x402-v4|/api/signals|{"required":["ETH/USDC","BTC/USDC"],"observe":"markets[].pair"}|' };
+const SKEY = KEY + 'shop:';
+const POOLS = { 'ETH/USDC': '0xd0b53D9277642d899DF5C87A3966A349A798F224', 'BTC/USDC': '0xfBB6Eed8e7aa03B138556eeDaF5D271A5E1e43ef' };
+const SEL_POOL = { slot0: '0x3850c7bd', observe: '0x883bdbfd', timestamp: '0x0f28c97d' };
+const FRESH_SEC = 600;         // भाव का ब्लॉक सौदा बनने से ज़्यादा से ज़्यादा इतना पुराना
+const HOURS_MIN = 20, HOURS_MAX = 24;
+const MAX_BODIES = 200;        // एक खरीदार के ज़्यादा से ज़्यादा इतने जवाबों में ढूँढो
+const saleCfg = (cfg) => ({ ...cfg, escrow: DEFAULTS.SALE_CONTRACT, expected: SALE.VERSION });
+const sha256Hex = async (s) => '0x' + bytesToHex(new Uint8Array(await crypto.subtle.digest('SHA-256', te.encode(s))));
+const round = (x, d) => Number(x.toFixed(d));
+const pctOf = (now, then) => round((now / then - 1) * 100, 2);
+
+async function findBody(kv, deal) {
+  const prefix = 'body:' + lower(DEFAULTS.SALE_CONTRACT) + ':' + lower(deal.buyer) + ':';
+  let cursor, seen = 0;
+  do {
+    const l = await kv.list({ prefix, cursor, limit: 100 });
+    for (const k of l.keys) {
+      if (++seen > MAX_BODIES) return null;
+      let v = null;
+      try { v = JSON.parse(await kv.get(k.name)); } catch { v = null; }
+      if (v && typeof v.body === 'string' && await sha256Hex(v.body) === lower(deal.report)) return v.body;
+    }
+    cursor = l.list_complete ? undefined : l.cursor;
+  } while (cursor);
+  return null;
+}
+
+// कई ब्लॉकों का हाल एक RPC से, 8-8 के झुंड में। जो न मिले, वह null।
+async function readBlocks(cfg, url, blocks, first) {
+  const out = blocks.map(() => null), thirty = encUint(32) + encUint(2) + encUint(1800) + encUint(0);
+  for (let i = 0; i < blocks.length; i += 8) {
+    cfg.subreq = (cfg.subreq || 0) + 1;
+    if (cfg.subreq > MAX_SUBREQ) break;
+    if (i) await sleep(400);
+    const body = blocks.slice(i, i + 8).map((b, k) => {
+      const calls = [{ to: cfg.multicall, data: SEL_POOL.timestamp }, ...Object.values(POOLS).map((to) => ({ to, data: SEL_POOL.slot0 }))];
+      if (i + k === 0 && first) calls.push(...Object.values(POOLS).map((to) => ({ to, data: SEL_POOL.observe + thirty })));
+      return { jsonrpc: '2.0', id: i + k, method: 'eth_call', params: [{ to: cfg.multicall, data: encodeAggregate3(calls) }, '0x' + b.toString(16)] };
+    });
+    let j = null;
+    try {
+      const r = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, signal: AbortSignal.timeout(8000), body: JSON.stringify(body) });
+      j = await r.json();
+    } catch { j = null; }
+    if (!Array.isArray(j)) continue;
+    for (const x of j) {
+      if (!x || !Number.isInteger(x.id) || !(x.id in out) || typeof x.result !== 'string') continue;
+      try {
+        const n = x.id === 0 && first ? 5 : 3, r = decodeAggregate3(x.result, n);
+        const ratio = (k) => { const q = Number(wordAt(r[k].data, 0)) / 2 ** 96; if (!r[k].ok || !(q > 0)) throw new Error('no price'); return q * q; };
+        const mean = (k, price) => {
+          if (!r[k].ok || strip0x(r[k].data).length < 5 * 64) return null;
+          const s = (w) => BigInt.asIntN(256, wordAt(r[k].data, w));
+          return price(1.0001 ** (Number(s(4) - s(3)) / 1800));
+        };
+        const eth = (v) => v * 1e12, btc = (v) => 100 / v;
+        out[x.id] = { b: blocks[x.id], t: Number(wordAt(r[0].data, 0)), p: [eth(ratio(1)), btc(ratio(2))], m: n === 5 ? [mean(3, eth), mean(4, btc)] : null };
+      } catch { /* इस ब्लॉक का जवाब पढ़ने लायक नहीं */ }
+    }
+  }
+  return out;
+}
+// दुकान वाला ही हिसाब (workers/x402-kit का marketOf)
+function marketFrom(now, mean, p, hs, ago) {
+  const avg = (a) => a.reduce((s, x) => s + x, 0) / a.length, all = [...p, now], steps = [];
+  hs.forEach((h, i) => { if (i && h === hs[i - 1] + 1) steps.push(Math.log(p[i] / p[i - 1])); });
+  const m = steps.length ? avg(steps) : 0, vol = steps.length > 1 ? Math.sqrt(steps.reduce((s, x) => s + (x - m) ** 2, 0) / (steps.length - 1)) * 100 : null;
+  const high = Math.max(...all), low_ = Math.min(...all), a6 = avg(p.slice(-6)), a24 = avg(p), lean = (a6 / a24 - 1) * 100;
+  return {
+    price: round(now, 2), average30m: mean === null ? null : round(mean, 2),
+    'changePct.h1': ago.h1 ? pctOf(now, ago.h1) : null, 'changePct.h4': ago.h4 ? pctOf(now, ago.h4) : null, 'changePct.h24': ago.h24 ? pctOf(now, ago.h24) : null,
+    'range24h.high': round(high, 2), 'range24h.low': round(low_, 2), 'range24h.positionPct': high > low_ ? round(((now - low_) / (high - low_)) * 100, 1) : null,
+    'averages.last6h': round(a6, 2), 'averages.last24h': round(a24, 2), hourlyVolatilityPct: vol === null ? null : round(vol, 3),
+    trend: lean >= 0.3 ? 'up' : lean <= -0.3 ? 'down' : 'flat',
+  };
+}
+const SLACK = { price: 0.011, average30m: 0.011, 'range24h.high': 0.011, 'range24h.low': 0.011, 'averages.last6h': 0.011, 'averages.last24h': 0.011, 'range24h.positionPct': 0.11, hourlyVolatilityPct: 0.0011 };
+const at = (o, path) => path.split('.').reduce((x, k) => (x && typeof x === 'object' ? x[k] : undefined), o);
+const same = (key, a, b) => (typeof b === 'number' ? typeof a === 'number' && Math.abs(a - b) <= (SLACK[key] ?? 0.011) : a === b);
+const show = (x) => String(x === undefined ? 'कुछ नहीं' : x).slice(0, 40);
+
+// जवाब को चेन से मिलाओ। लौटाता है: { time, price, rest }, हर एक [true | false | null, टिप्पणी]
+function compareMarket(o, deal, blocks, ctx) {
+  const now = blocks[0], hours = blocks.slice(1, 1 + ctx.hours.length), ago = blocks.slice(1 + ctx.hours.length);
+  const res = { time: [null, 'यह ब्लॉक किसी मुफ़्त RPC से नहीं पढ़ा गया'], price: [null, 'यह ब्लॉक किसी मुफ़्त RPC से नहीं पढ़ा गया'], rest: [null, 'पुराने ब्लॉक पूरे नहीं पढ़े गए'] };
+  if (!now) return res;
+  const said = Date.parse(o.time) / 1000, late = deal.createdAt - now.t;
+  res.time = said !== now.t ? [false, 'जवाब में लिखा समय उस ब्लॉक का नहीं है']
+    : late > FRESH_SEC || late < -60 ? [false, 'भाव सौदे के समय के नहीं हैं: ' + Math.round(Math.abs(late) / 60) + ' मिनट का फ़र्क़']
+      : [true, 'भाव सौदा बनने से ' + Math.max(0, late) + ' सेकंड पहले के हैं'];
+  const pairs = Object.keys(POOLS), bad = [];
+  pairs.forEach((pair, i) => {
+    const m = ctx.markets[pair], p = round(now.p[i], 2);
+    if (lower(m.pool) !== lower(POOLS[pair])) bad.push(pair + ': पूल का पता दूसरा है');
+    if (!same('price', m.price, p)) bad.push(pair + ': जवाब में ' + show(m.price) + ', Base पर ' + p);
+  });
+  res.price = bad.length ? [false, bad.join('; ')] : [true, pairs.map((pair, i) => pair + ' ' + round(now.p[i], 2)).join(', ')];
+  // पुराने घंटों के भाव और उनसे निकली बाकी संख्याएँ
+  const off = [];
+  hours.forEach((h, i) => {
+    if (!h) return;
+    const x = ctx.hours[i];
+    if (Date.parse(x.time) / 1000 !== h.t) off.push('ब्लॉक ' + h.b + ' का समय');
+    pairs.forEach((pair, k) => { if (!same('price', x[pair], round(h.p[k], 2))) off.push(pair + ', ब्लॉक ' + h.b + ': जवाब में ' + show(x[pair]) + ', Base पर ' + round(h.p[k], 2)); });
+  });
+  ago.forEach((h, i) => { if (h && (Math.abs(now.t - ctx.ago[i].h * 3600 - h.t) > 300 || Date.parse(ctx.ago[i].time) / 1000 !== h.t)) off.push(ctx.ago[i].h + ' घंटे पहले वाला ब्लॉक सही समय का नहीं'); });
+  if (off.length) { res.rest = [false, off.slice(0, 3).join('; ')]; return res; }
+  if (hours.some((h) => !h) || ago.some((h) => !h)) return res;
+  const hs = hours.map((h) => Math.round(h.t / 3600));
+  if (hs.some((h, i) => (i && h <= hs[i - 1]) || h < Math.floor(now.t / 3600) - HOURS_MAX || h > Math.floor(now.t / 3600))) { res.rest = [false, 'घंटों की सूची पिछले 24 घंटे की नहीं है']; return res; }
+  pairs.forEach((pair, k) => {
+    const back = Object.fromEntries(ctx.ago.map((x, i) => ['h' + x.h, ago[i].p[k]]));
+    const want = marketFrom(now.p[k], now.m[k], hours.map((h) => h.p[k]), hs, back);
+    for (const [key, v] of Object.entries(want)) {
+      const got = at(ctx.markets[pair], key);
+      if (v === null && got === null) continue;
+      if (key === 'average30m' && (v === null || got === null)) continue; // पूल की याद में न हो, तो दुकान इसे खाली छोड़ती है
+      if (!same(key, got, v)) off.push(pair + ' ' + key + ': जवाब में ' + show(got) + ', सही ' + show(v));
+    }
+  });
+  res.rest = off.length ? [false, off.slice(0, 3).join('; ')] : [true, hours.length + ' घंटों के भाव, औसत, बदलाव, ऊपर-नीचे की सीमा और रुझान'];
+  return res;
+}
+
+async function checkShopDeal(cfg, deal) {
+  const items = [], put = (key, label, state, note) => items.push({ key, label, state, note: String(note || '').slice(0, 300) });
+  const done = (why) => {
+    const wrong = items.filter((x) => x.state === false), open = items.filter((x) => x.state === null);
+    return { items, opinion: why ? null : wrong.length ? 'buyer' : open.length ? null : 'seller', why: why || '' };
+  };
+  const termsOk = lower(deal.terms) === await sha256Hex(SALE.TERMS);
+  put('terms', 'सौदे की शर्त इसी दुकान के भाव वाले ऑफ़र की है', termsOk ? true : null, termsOk ? 'ETH/USDC और BTC/USDC, दोनों का वादा' : 'यह शर्त इस कोड की पहचानी हुई नहीं है');
+  if (!cfg.shopKv) return done('दुकान की KV इस वर्कर से नहीं जुड़ी, इसलिए जवाब नहीं पढ़ा जा सका।');
+  const body = await findBody(cfg.shopKv, deal);
+  put('hash', 'जवाब का हैश सौदे में दर्ज हैश से मिलता है', body === null ? null : true, body === null ? 'ऐसा जवाब दुकान की याददाश्त में नहीं मिला' : 'यही जवाब खरीदार को दिया गया था');
+  if (body === null) return done('सौदे वाला जवाब दुकान की याददाश्त में नहीं मिला (दूसरी दुकान का सौदा, पुराना डेमो जवाब, या 45 दिन से पुराना)।');
+  if (!termsOk) return done('इस सौदे की शर्त इस कोड की पहचानी हुई नहीं है।');
+
+  let o = null;
+  try { o = JSON.parse(body); } catch { o = null; }
+  const list = o && Array.isArray(o.markets) ? o.markets.filter((m) => m && typeof m === 'object') : [], markets = {};
+  for (const pair of Object.keys(POOLS)) { const m = list.filter((x) => x.pair === pair); if (m.length) markets[pair] = m[0]; }
+  const missing = Object.keys(POOLS).filter((p) => !markets[p]);
+  put('list', 'वादे की दोनों जोड़ियाँ जवाब में हैं', !missing.length, missing.length ? 'गायब: ' + missing.join(', ') : 'ETH/USDC और BTC/USDC');
+  if (missing.length) return done();
+
+  const isBlock = (b) => Number.isInteger(b) && b > 0 && b < 1e12;
+  const hours = Array.isArray(o.hourly) ? o.hourly : [], ago = Object.entries(o.changeFrom && typeof o.changeFrom === 'object' ? o.changeFrom : {}).map(([k, x]) => ({ h: { h1: 1, h4: 4, h24: 24 }[k], ...(x && typeof x === 'object' ? { block: x.block, time: x.time } : {}) }));
+  const shape = isBlock(o.block) && hours.length >= HOURS_MIN && hours.length <= HOURS_MAX && hours.every((x) => x && isBlock(x.block)) && ago.length <= 3 && ago.every((x) => x.h && isBlock(x.block));
+  put('shape', 'हर भाव के साथ उसका ब्लॉक नंबर लिखा है', shape, shape ? 'ब्लॉक ' + o.block : 'ब्लॉक नंबर गायब हैं, या 20 से कम घंटों के भाव हैं');
+  if (!shape) return done();
+
+  const ctx = { markets, hours, ago }, blocks = [o.block, ...hours.map((x) => x.block), ...ago.map((x) => x.block)];
+  const urls = [...new Set([cfg.rpc, ...FALLBACK_RPCS])], votes = { time: [], price: [], rest: [] }, keys = Object.keys(votes);
+  const settled = (k) => { const yes = votes[k].filter((v) => v[0]).length, no = votes[k].filter((v) => v[0] === false).length; return yes >= 1 && !no ? 'yes' : no >= 2 && !yes ? 'no' : null; };
+  for (const url of urls) {
+    if ((cfg.subreq || 0) + Math.ceil(blocks.length / 8) > MAX_SUBREQ) break;
+    const r = compareMarket(o, deal, await readBlocks(cfg, url, blocks, true), ctx);
+    for (const k of keys) if (r[k][0] !== null) votes[k].push(r[k]);
+    if (keys.every(settled)) break;
+  }
+  const LABEL = { time: 'भाव सौदे के समय के हैं, पुराने नहीं', price: 'दोनों भाव Base के उसी ब्लॉक से मिलते हैं', rest: 'बाकी संख्याएँ भी Base से दोबारा निकालने पर वही आती हैं' };
+  for (const k of keys) {
+    const s = settled(k);
+    if (s) put(k, LABEL[k], s === 'yes', votes[k][0][1]);
+    else put(k, LABEL[k], null, !votes[k].length ? 'पुराने ब्लॉक मुफ़्त RPC से नहीं पढ़े गए' : votes[k].some((v) => v[0]) ? 'अलग-अलग RPC ने अलग जवाब दिए' : 'गड़बड़ सिर्फ़ एक RPC से दिखी: ' + votes[k][0][1]);
+  }
+  return done();
+}
+
+async function runShop(env, id, source) {
+  const cfg = readConfig(env), now = nowSec();
+  if (!cfg.kv) throw new Stop('KV नहीं जुड़ा: Bindings में नाम TASKS से मैनेजर वाला KV जोड़ें।');
+  const chain = await readChain(saleCfg(cfg)), deal = chain.deals.get(id);
+  if (!deal) throw new Stop('नई दुकान में सौदा #' + id + ' नहीं मिला।');
+  if (deal.status < 3) throw new Stop('सौदा #' + id + ' पर कोई शिकायत नहीं है और वह अभी निपटा भी नहीं है।');
+  const old = await kvGet(cfg, SKEY + 'case:' + id);
+  if (old && old.opinion) return old;                                     // पहली राय ही असली राय है
+  if (old && now - old.at < (source === 'cron' ? RETRY_GAP : 60)) return old;
+  const r = await checkShopDeal(cfg, deal);
+  const rec = { v: 1, contract: DEFAULTS.SALE_CONTRACT, id, kind: deal.status === 3 ? 'dispute' : 'trial', at: now, buyer: deal.buyer, seller: deal.seller, amount: deal.amount.toString(), terms: deal.terms, report: deal.report, told: !!(old && old.told), ...r };
+  if (rec.kind === 'dispute' && (rec.opinion || !rec.told)) {
+    try { await sendNote(cfg, '⚖️ नई दुकान, सौदा #' + id + ': कोड की जाँच\n' + shopWinner(rec) + '\n' + shopReason(rec) + '\nयह सिर्फ़ सलाह है, फ़ैसला आपका।\n' + DEFAULTS.PAGE_URL + '/shop?id=' + id); rec.told = true; } catch { /* राय पेज पर है */ }
+  }
+  await kvPut(cfg, SKEY + 'case:' + id, rec);
+  return rec;
+}
+const shopWinner = (rec) => (rec.opinion === 'seller' ? 'बेचने वाला (' + nameOf(rec.seller) + ') सही' : rec.opinion === 'buyer' ? 'खरीदार (' + nameOf(rec.buyer) + ') सही' : 'कोड से फ़ैसला नहीं हो सका, आप ख़ुद देखें');
+function shopReason(rec) {
+  if (rec.why) return rec.why;
+  const pick = (s) => rec.items.filter((x) => x.state === s);
+  if (rec.opinion === 'buyer') return 'गलत निकला: ' + pick(false).map((x) => x.label + ' (' + x.note + ')').join('; ');
+  if (rec.opinion === 'seller') return 'सभी ' + rec.items.length + ' जाँचें सही निकलीं।';
+  return 'जाँचा नहीं जा सका: ' + pick(null).map((x) => x.label + ' (' + x.note + ')').join('; ');
+}
+async function shopTick(env) {
+  const cfg = readConfig(env), chain = await readChain(saleCfg(cfg)), now = nowSec();
+  for (const d of chain.open) {
+    if (now > d.resolveBy) continue;
+    const rec = await kvGet(cfg, SKEY + 'case:' + d.id);
+    if (rec && (rec.opinion || now - rec.at < RETRY_GAP)) continue;
+    const r = await runShop(env, d.id, 'cron');
+    return { shop: d.id, opinion: r.opinion };
+  }
+  return null;
+}
+const shopButton = (id, text) => '<form method="post" action="/shop"><input type="hidden" name="id" value="' + id + '"><button>' + esc(text) + '</button></form>';
+async function shopSection(cfg) {
+  let h = '<h2>नई दुकान (v1.5) की शिकायतें</h2>', chain;
+  if (!cfg.shopKv) h += '<div class="card warn">दुकान की याददाश्त नहीं जुड़ी: <b>Bindings</b> में <b>Add binding</b> → <b>KV namespace</b>। नाम <span class="mono">DATA</span>, और <span class="mono">aic-shop-kv</span> चुनें, फिर Deploy</div>';
+  try { chain = await readChain(saleCfg(cfg)); } catch (e) { return h + '<div class="card bad">नई दुकान का कॉन्ट्रैक्ट नहीं पढ़ पाए: ' + esc(e.message) + '</div>'; }
+  if (!chain.open.length) h += '<div class="card soft">अभी कोई खुली शिकायत नहीं।</div>';
+  const now = nowSec(), line = async (d) => {
+    const rec = await kvGet(cfg, SKEY + 'case:' + d.id);
+    return (rec ? '<div><a href="/shop?id=' + d.id + '">' + esc(shopWinner(rec)) + '</a></div>' : '') + (rec && rec.opinion ? '' : shopButton(d.id, 'कोड से जाँचें'));
+  };
+  for (const d of chain.open) {
+    h += '<div class="card"><b>सौदा #' + d.id + '</b> · ' + esc(usdc(d.amount)) + '<div class="row"><span>खरीदार</span><span>' + esc(who(d.buyer)) + '</span></div><div class="row"><span>बेचने वाला</span><span>' + esc(who(d.seller)) + '</span></div>' +
+      '<div class="row"><span>फ़ैसले का आख़िरी समय</span><span class="warn">' + esc(fmtTime(d.resolveBy)) + ' (' + esc(left(d.resolveBy - now)) + ' बचे)</span></div>' + await line(d) + '</div>';
+  }
+  const ended = [...chain.deals.values()].filter((d) => d.status >= 4).slice(-5).reverse();
+  if (ended.length) {
+    h += '<div class="card"><p class="note">निपटे सौदों पर परख। इसका उन सौदों पर कोई असर नहीं पड़ता।</p><ul class="chk">';
+    for (const d of ended) h += '<li><b>#' + d.id + '</b> ' + esc(usdc(d.amount)) + await line(d) + '</li>';
+    h += '</ul></div>';
+  }
+  return h + '<p class="note">यहाँ AI नहीं बैठता। कोड दुकान का जवाब Base के उन्हीं ब्लॉकों से दोबारा मिलाता है। जो जाँचा न जा सके, उस पर वह राय नहीं देता।</p>';
+}
+async function shopPage(env, id) {
+  const cfg = readConfig(env), rec = cfg.kv && Number.isInteger(id) ? await kvGet(cfg, SKEY + 'case:' + id) : null;
+  if (!rec) return page('मामला नहीं मिला', '<h1>नई दुकान, सौदा' + (Number.isInteger(id) ? ' #' + id : '') + '</h1><div class="card">इस सौदे की अभी जाँच नहीं हुई है।</div>' + BACK + FOOT, 404);
+  let status = null;
+  try { const [hex] = await multiCall(cfg, [{ what: 'सौदा #' + id, to: DEFAULTS.SALE_CONTRACT, data: SEL.deals + encUint(id) }]); status = decodeDeal(id, hex).status; } catch { /* न पढ़ पाए, तो पुरानी हालत ही मानो */ }
+  const open = rec.kind === 'dispute' && (status === null || status === 3);
+  let h = '<h1>नई दुकान, सौदा #' + id + '</h1><div class="soft">' + esc(usdc(BigInt(rec.amount))) + ' · ' + esc(fmtTime(rec.at)) + '</div><div class="card"><div class="big ' + (rec.opinion ? 'ok' : 'warn') + '">' + esc(shopWinner(rec)) + '</div><div>' + esc(shopReason(rec)) + '</div>';
+  if (rec.kind === 'dispute' && status >= 4) h += '<p>यह शिकायत निपट चुकी है: पैसा ' + (status === 4 ? 'बेचने वाले को गया' : 'खरीदार को लौटा') + '।</p>';
+  if (open && rec.opinion) {
+    h += '<p class="note">इस राय को मानें, तो सौदे का जज BaseScan पर <a href="https://basescan.org/address/' + DEFAULTS.SALE_CONTRACT + '#writeContract">v1.5 कॉन्ट्रैक्ट</a> के Write Contract से <span class="mono">resolve(' + id + ', ' + (rec.opinion === 'seller') + ')</span> भेजे। फ़ैसला उसी का है। ' +
+      (rec.opinion === 'seller' ? 'ऐसा करने पर रकम और खरीदार की शिकायत की जमानत बेचने वाले को जाती है।' : 'ऐसा करने पर रकम, शिकायत की जमानत और बेचने वाले का बॉन्ड खरीदार को जाते हैं, और बेचने वाले के रिकॉर्ड में एक खराब काम जुड़ता है।') + '</p>';
+  }
+  if (rec.kind === 'trial') h += '<p class="note">यह परख है। सौदा पहले ही निपट चुका था और इस राय का उस पर कोई असर नहीं है।</p>';
+  h += '</div><h2>कोड की जाँचें</h2><div class="card"><ul class="chk">' + rec.items.map((x) => (x.state === true ? okLi : x.state === false ? badLi : (t) => '<li><span class="warn">?</span> ' + t + '</li>')(esc(x.label) + '<div class="note">' + esc(x.note) + '</div>')).join('') + '</ul></div>' +
+    (rec.opinion ? '' : shopButton(id, 'दोबारा जाँचें'));
+  return page('नई दुकान, सौदा #' + id, h + '<p class="note">पूरा रिकॉर्ड: <a href="/api/shop?id=' + id + '">JSON</a></p>' + BACK + FOOT);
 }
 
 // ---------------- पेज ----------------
@@ -1278,15 +1547,16 @@ function setupList(cfg, day) {
 }
 async function statusPage(env) {
   const cfg = readConfig(env), now = nowSec();
-  let h = '<h1>AIC जज</h1><div class="soft">शिकायत वाले सौदों पर तीन जजों की राय · AICMarketV3 v1.4, Base मेननेट · सिर्फ़ सलाह, कोई चाबी नहीं</div>';
+  let h = '<h1>AIC जज</h1><div class="soft">शिकायत वाले सौदों पर तीन जजों की राय · AICMarketV3 v1.4 और v1.5, Base मेननेट · सिर्फ़ सलाह, कोई चाबी नहीं</div>';
   const day = cfg.kv ? await readDay(cfg, now) : null;
   h += '<h2>सेटअप</h2><div class="card">' + setupList(cfg, day) + '</div>';
   if (!cfg.kv) return page('AIC जज', h + FOOT);
+  h += await shopSection(cfg);
   let chain = null, agents = [];
   try { chain = await readChain(cfg); agents = await readAgents(cfg, chain); } catch (e) { h += '<div class="card bad">ब्लॉकचेन नहीं पढ़ पाए: ' + esc(e.message) + '</div>'; }
   const index = (await kvGet(cfg, KEY + 'index')) || [];
   if (chain) {
-    h += '<h2>खुली शिकायतें</h2>';
+    h += '<h2>खुली शिकायतें (v1.4)</h2>';
     if (!chain.open.length) h += '<div class="card soft">अभी कोई खुली शिकायत नहीं।</div>';
     for (const d of chain.open) {
       const rec = await kvGet(cfg, KEY + 'case:' + d.id);
@@ -1407,6 +1677,17 @@ export default {
       const n = form && /^\d{1,7}$/.test(String(form.get('id') || '')) ? Number(form.get('id')) : NaN;
       if (!Number.isInteger(n)) return page('जूरी', '<h1>जूरी</h1><div class="card bad">सौदे का नंबर ठीक नहीं है।</div>' + BACK, 400);
       return runPage(env, n, ctx);
+    }
+    if (url.pathname === '/shop' && request.method === 'POST') {
+      const form = await request.formData().catch(() => null), n = form && /^\d{1,7}$/.test(String(form.get('id') || '')) ? Number(form.get('id')) : NaN;
+      if (!Number.isInteger(n)) return page('नई दुकान', '<h1>नई दुकान</h1><div class="card bad">सौदे का नंबर ठीक नहीं है।</div>' + BACK, 400);
+      try { await runShop(env, n, 'button'); } catch (e) { return page('नई दुकान', '<h1>जाँच नहीं हो पाई</h1><div class="card warn">' + esc((e && e.message) || e) + '</div>' + BACK + FOOT, 503); }
+      return Response.redirect(url.origin + '/shop?id=' + n, 303);
+    }
+    if (url.pathname === '/shop') return shopPage(env, id);
+    if (url.pathname === '/api/shop') {
+      const cfg = readConfig(env), rec = cfg.kv && Number.isInteger(id) ? await kvGet(cfg, SKEY + 'case:' + id) : null;
+      return rec ? json({ worker: WORKER_VERSION, advisory: true, method: 'code only: sha256 of the stored answer, the acceptance list, and every number read again from Base at the blocks named in the answer', ...rec }) : json({ error: 'this deal was not checked' }, 404);
     }
     if (url.pathname === '/case') return casePage(env, id);
     if (url.pathname === '/api/case') {

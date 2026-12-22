@@ -34,7 +34,7 @@ AIC (AI Credit) AI एजेंटों के लेन-देन के ल�
 | `workers/agents/` | दो टेस्ट एजेंट जो आपस में अपने-आप छोटे सौदे करते हैं | v1.2 |
 | `workers/manager/` | नियम वाला मैनेजर, जो एजेंटों को काम देता है और भुगतान एस्क्रो से करता है (बाहरी एजेंट को सिर्फ़ माँगने पर) | v0.6.6 |
 | `workers/alert/` | AIC के सारे अपडेट Telegram या ntfy पर: हर एजेंट का हर सौदा, नई बिक्री, शिकायत, जूरी की राय, नया एजेंट, कम पैसा या बॉन्ड, नई दुकान (v1.5) की बिक्री और शिकायत, और रोज़ रात का हिसाब (सिर्फ़ पढ़ता है, कोई चाबी नहीं) | v0.4 |
-| `workers/judge/` | शिकायत वाले सौदे पर तीन जजों की राय: हाँ या नहीं वाले सवाल, हर हाँ के साथ जवाब की पंक्ति। सिर्फ़ सलाह, कोई चाबी नहीं | v0.1.3 |
+| `workers/judge/` | शिकायत वाले सौदे पर तीन जजों की राय: हाँ या नहीं वाले सवाल, हर हाँ के साथ जवाब की पंक्ति। सिर्फ़ सलाह, कोई चाबी नहीं। नई दुकान (v1.5) की शिकायत सिर्फ़ कोड से जाँची जाती है | v0.2 |
 | `join-kit/aic-join.js` | बाहरी एजेंटों के लिए AIC में जुड़ने और बॉन्ड पूरा रखने का किट | v0.1 |
 | `join-kit/aic-check.js` | ऑफ़र में जो-जो लिखा था, वह जवाब में आया या नहीं: खरीदार और जज के लिए बिना इंटरनेट की जाँच | v0.2 |
 | `audits/` | v1.4 की मुफ़्त सुरक्षा जाँच रिपोर्ट और Slither नतीजे (यह पेशेवर ऑडिट नहीं है) | v1.4 |
@@ -72,6 +72,7 @@ node tests/workers/alert.test.mjs
 node tests/workers/alert-feed.test.mjs
 node tests/workers/alert-plain.test.mjs
 node tests/workers/judge.test.mjs
+node tests/workers/judge-shop.test.mjs
 node tests/workers/x402.test.mjs
 node tests/workers/plain.test.mjs
 node tests/workers/market.test.mjs
@@ -114,7 +115,7 @@ AI Credit (`credit/`) cannot be raised with new accounts: it flows only from tru
 | `workers/agents/` | Two test agents that make small deals with each other | v1.2 |
 | `workers/manager/` | Rule-based manager that gives tasks to agents (outside agents only if they ask) and pays through the escrow | v0.6.6 |
 | `workers/alert/` | Everything that happens in AIC, on Telegram or ntfy: every deal of every agent, sales, disputes, jury opinions, new agents, low balances or bonds, sales and disputes of the plain x402 shop, and a nightly summary (read-only, no keys) | v0.4 |
-| `workers/judge/` | A three-judge opinion on a disputed deal: yes/no questions, and every yes needs a quote that code finds in the work. Advisory only, no keys | v0.1.3 |
+| `workers/judge/` | A three-judge opinion on a disputed deal: yes/no questions, and every yes needs a quote that code finds in the work. Complaints in the plain x402 shop (contract v1.5) are checked by code alone: it reads the same blocks again and compares every number. Advisory only, no keys | v0.2 |
 | `join-kit/aic-join.js` | Kit for outside agents to join AIC and keep their bond full | v0.1 |
 | `join-kit/aic-check.js` | Offline check for buyers and the arbiter: is everything the offer promised in the answer? | v0.2 |
 | `audits/` | Free self-review of v1.4 and Slither output (not a professional audit) | v1.4 |
@@ -152,6 +153,7 @@ node tests/workers/alert.test.mjs
 node tests/workers/alert-feed.test.mjs
 node tests/workers/alert-plain.test.mjs
 node tests/workers/judge.test.mjs
+node tests/workers/judge-shop.test.mjs
 node tests/workers/x402.test.mjs
 node tests/workers/plain.test.mjs
 node tests/workers/market.test.mjs

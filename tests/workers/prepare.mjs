@@ -10,7 +10,7 @@ const jobs = [
   ['workers/x402-kit/worker.js', 'x402.mjs', 'config, marketRead, marketBody, observedAt, SEL, CREDIT_SEL, BOOK_KEY, SEL15, TOPIC_PAID, keccak256, bytesToHex, hexToBytes, signHash, parseKey, addressOf, sellData, actNonce, signReceive, encSigned'],
   ['workers/manager/worker.js', 'manager.mjs', 'addressOf, parseKey, textHash, checksum, SEL'],
   ['workers/alert/worker.js', 'alert.mjs', 'SEL, CREDIT_SEL, BOOK_KEY'],
-  ['workers/judge/worker.js', 'judge.mjs', 'SEL, CREDIT_SEL, BOOK_KEY, CHECKLISTS, MODELS, ORDER_SIGNS, textHash, taskText, taskTextV5, rulesOf, checkRules, rankJudges, parseBallot, matchQuote, prepare, textOf, errorKind, tally, makerOf, controlsFor, makeSheet, NOT_THERE'],
+  ['workers/judge/worker.js', 'judge.mjs', 'SEL, CREDIT_SEL, BOOK_KEY, CHECKLISTS, MODELS, ORDER_SIGNS, textHash, taskText, taskTextV5, rulesOf, checkRules, rankJudges, parseBallot, matchQuote, prepare, textOf, errorKind, tally, makerOf, controlsFor, makeSheet, NOT_THERE, SALE, compareMarket'],
   ['join-kit/aic-join.js', 'aic-join.mjs', ''],
 ];
 for (const [src, dst, names] of jobs) {

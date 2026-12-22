@@ -56,7 +56,7 @@
 //  contractCredit; ten fake buyers can raise that one for a few cents.
 //  हिंदी: नकली खातों से अब AI Credit नहीं बढ़ता। क्रेडिट सिर्फ़ भरोसे वाले खरीदार से मिलता है (शुरुआत Manager से)।
 //  v1.3.0 (22 Dec 2026): a second product, "Harawal AI": a copy of the code of a personal AI agent. On when the KV namespace DATA holds the
-//  code under the key product:harawal-ai. Price: HARAWAL_PRICE_ATOMIC (default 5000 = 0.005 USDC). Endpoint: /api/harawal-ai.
+//  code under the key product:harawal-ai. v1.3.1: a button after the purchase starts the bought agent on the hosting page (AGENT_HOST). Price: HARAWAL_PRICE_ATOMIC (default 5000 = 0.005 USDC). Endpoint: /api/harawal-ai.
 //  हिंदी: अब शॉप में "हरावल AI" भी बिकता है: अपने AI एजेंट के कोड की एक कॉपी। KV में product:harawal-ai नाम से कोड डालते ही चालू।
 //  v1.2.0 (22 Dec 2026): a marketplace, data only. /market for people, /aic/market for agents: this shop and other sellers with their own
 //  AIC shop, in one list. Every purchase starts with a check of the seller's signature and bond. MARKETPLACE = off turns it off.
@@ -79,7 +79,7 @@
 //  v0.3 (19 Dec 2026): नया कॉन्ट्रैक्ट v1.3; deals() और reputation() का नया ढांचा।
 // =====================================================================
 
-const WORKER_VERSION = 'aic-x402-kit-1.3.0';
+const WORKER_VERSION = 'aic-x402-kit-1.3.1';
 
 // ---------------- settings (Cloudflare Variables override these) ----------------
 const DEFAULTS = {
@@ -1147,6 +1147,7 @@ async function saleTick(cfg) {
 // ==== HARAWAL AI (the second product of this shop) : start ====
 // The buyer gets the code of the agent as plain text, and runs the copy in an own Cloudflare account with an own, new wallet.
 const AGENT_KV = 'product:harawal-ai', AGENT_PATH = '/api/harawal-ai', AGENT_END = '// ==== HARAWAL AI : end ====';
+const AGENT_HOST = 'https://harawal-ai.prem-s-gurjar.workers.dev/new'; // here a buyer starts the bought copy without a Cloudflare account
 let agentMem = null;
 async function agentShop(cfg) {
   if (!cfg.sale || !cfg.kv || !/^[1-9][0-9]{0,6}$/.test(cfg.HARAWAL_PRICE_ATOMIC) || BigInt(cfg.HARAWAL_PRICE_ATOMIC) > TEST_MODE_MAX_PRICE_ATOMIC) return null;
@@ -1155,7 +1156,7 @@ async function agentShop(cfg) {
   if (!code || code.length > 600000 || !code.trimEnd().endsWith(AGENT_END)) return null; // not there, or not pasted completely
   return { ...cfg, RESOURCE_PATH: AGENT_PATH, PRICE_ATOMIC: cfg.HARAWAL_PRICE_ATOMIC, DATA_MODE: 'static', stored: false, DATA_TEXT: code, DATA_TYPE: 'text/plain; charset=utf-8', acceptance: null, old: false, ready: true,
     PRODUCT_NAME: 'हरावल AI / Harawal AI',
-    PRODUCT_DESCRIPTION: 'आपका अपना AI एजेंट: कोड की एक कॉपी। काम और ख़र्च की सीमा आप तय करते हैं, वह आपके मुफ़्त Cloudflare खाते में नए वॉलेट के साथ चलता है, और AI Credit शून्य से शुरू होता है। लगाने के कदम फ़ाइल की शुरुआत में हैं। / Your own AI agent: one copy of the code (JavaScript text). You set the jobs and the spending limits; it runs in your own free Cloudflare account with a new wallet, and its AI Credit starts at zero. Setup steps are at the top of the file.' };
+    PRODUCT_DESCRIPTION: 'आपका अपना AI एजेंट, नए वॉलेट के साथ। काम और ख़र्च की सीमा आप तय करते हैं। ख़रीदने के बाद एक बटन से AIC के सर्वर पर चालू (जगह सीमित है, टेस्ट मोड), या साथ मिले कोड से अपने मुफ़्त Cloudflare खाते में चलाइए। AI Credit शून्य से शुरू होता है। / Your own AI agent with a new wallet. You set the jobs and the spending limits. Start it with one button on the server of AIC after buying (limited places, test mode), or run the code you get (JavaScript text) in your own free Cloudflare account. Its AI Credit starts at zero. Start page: ' + AGENT_HOST + '' };
 }
 // ==== HARAWAL AI : end of the product ====
 
@@ -1309,7 +1310,7 @@ button,.btn{display:inline-block;min-height:44px;background:var(--go);color:#fff
 button.plain{background:transparent;color:var(--go)}button:disabled{opacity:.45;cursor:default}button:focus-visible,a:focus-visible,input:focus-visible{outline:3px solid #f0a92e;outline-offset:2px}
 input{width:100%;min-height:46px;border:1px solid #8fa197;border-radius:10px;padding:8px 12px;font-family:inherit;font-size:16px;background:#fff;color:var(--ink);margin:4px 0 10px}
 .got{border-top:1px solid var(--line);margin-top:14px;padding-top:14px}.got dl{margin:0;display:grid;grid-template-columns:minmax(90px,auto) 1fr;gap:4px 14px;font-size:15px}.got dt{color:var(--soft)}.got dd{margin:0}
-.got .part{border-left:3px solid var(--go2);padding-left:12px;margin:8px 0}pre{background:#17231d;color:#e8f0ec;border-radius:10px;padding:12px;font-size:13px;white-space:pre-wrap;max-height:340px;overflow:auto}
+.start{display:inline-block;background:var(--go);color:var(--card);font-weight:600;padding:12px 20px;border-radius:10px;text-decoration:none}.got .part{border-left:3px solid var(--go2);padding-left:12px;margin:8px 0}pre{background:#17231d;color:#e8f0ec;border-radius:10px;padding:12px;font-size:13px;white-space:pre-wrap;max-height:340px;overflow:auto}
 .acts{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0 6px}ol{padding-left:22px;margin:0 0 12px}li{margin:4px 0}code{font-size:14px}
 #msg{position:fixed;left:0;right:0;bottom:0;background:var(--go);color:#fff;padding:14px 16px;font-weight:600;text-align:center}#msg.no{background:var(--bad)}#msg:empty{display:none}
 </style>
@@ -1362,6 +1363,7 @@ function draw() {
     const s = el('p', undefined, 'soft'); s.append(i.own ? T('AIC की अपनी दुकान ', 'AIC\\'s own shop ') : new URL(i.url).hostname + ' ', scan('address/' + i.seller, i.seller.slice(0, 6) + '…' + i.seller.slice(-4)),
       ' · ' + (i.sellerGood + i.sellerBad ? T('सही सौदे ', 'good deals ') + i.sellerGood + ', ' + T('हारी शिकायतें ', 'lost complaints ') + i.sellerBad : T('नया विक्रेता, अभी कोई रिकॉर्ड नहीं', 'new seller, no record yet'))); c.append(s);
     const row = el('div', undefined, 'row'), b = el('button', T('ख़रीदें', 'Buy')); b.onclick = () => run(b, () => buy(i)); row.append(el('span', i.price, 'price'), b); c.append(row);
+    if (i.id === 'harawal-ai' && !(bought && bought.id === i.id)) { const p = el('p', T('पहले से ख़रीद चुके हैं? ', 'Bought already? '), 'soft'), a = el('a', T('अपना एजेंट चालू करें', 'Start your agent')); a.href = '%AGENT_HOST%'; a.target = '_blank'; a.rel = 'noopener'; p.append(a); c.append(p); }
     if (bought && bought.id === i.id) c.append(answer());
     box.append(c);
   }
@@ -1375,12 +1377,13 @@ function pretty(v, depth) {
   if (Array.isArray(v)) { const d = el('div'); for (const x of v.slice(0, 60)) { const p = el('div', undefined, 'part'); p.append(pretty(x, depth + 1)); d.append(p); } return d; }
   const dl = el('dl'); for (const [k, x] of Object.entries(v).slice(0, 80)) { const dd = el('dd'); dd.append(pretty(x, depth + 1)); dl.append(el('dt', k), dd); } return dl;
 }
+function startLink() { const p = el('p'), a = el('a', T('मेरा एजेंट चालू करें', 'Start my agent'), 'start'); a.href = '%AGENT_HOST%'; a.target = '_blank'; a.rel = 'noopener'; p.append(a); return p; }
 function answer() {
   const g = el('div', undefined, 'got'); let v;
-  g.append(el('h3', bought.id === 'harawal-ai' ? T('आपका एजेंट', 'Your agent') : T('आपका डेटा', 'Your data')), ...(bought.id === 'harawal-ai' ? [el('p', T('पहले नीचे "फ़ाइल में सहेजें" दबाइए। लगाने के कदम फ़ाइल की शुरुआत में लिखे हैं।', 'First press "Save as a file" below. The setup steps are at the top of the file.'))] : []), el('p', bought.match ? T('हैश मिला: यही जवाब सौदे में लिखा है।', 'Hash matches: the deal holds exactly this answer.') : T('ध्यान: हैश नहीं मिला! यह डेटा सौदे से अलग है, शिकायत कीजिए।', 'Careful: the hash does not match the deal. Complain.'), 'soft'));
+  g.append(el('h3', bought.id === 'harawal-ai' ? T('आपका एजेंट', 'Your agent') : T('आपका डेटा', 'Your data')), ...(bought.id === 'harawal-ai' ? [startLink(), el('p', T('एक बटन से आपका एजेंट चालू हो जाएगा। उसी वॉलेट से दस्तख़त करना होगा, पैसा नहीं लगेगा। या नीचे से कोड की फ़ाइल सहेजकर अपने Cloudflare में चलाइए, कदम फ़ाइल की शुरुआत में हैं।', 'One button starts your agent. You sign with the same wallet, at no cost. Or save the code below and run it in your own Cloudflare; the steps are at the top of the file.'))] : []), el('p', bought.match ? T('हैश मिला: यही जवाब सौदे में लिखा है।', 'Hash matches: the deal holds exactly this answer.') : T('ध्यान: हैश नहीं मिला! यह डेटा सौदे से अलग है, शिकायत कीजिए।', 'Careful: the hash does not match the deal. Complain.'), 'soft'));
   try { v = JSON.parse(bought.text); } catch { v = undefined; }
   if (v !== undefined) g.append(pretty(v, 0));
-  const raw = el('details'); raw.open = v === undefined; raw.append(el('summary', T('असली रूप देखें', 'See the raw data')), el('pre', bought.text)); g.append(raw);
+  const raw = el('details'); raw.open = v === undefined && bought.id !== 'harawal-ai'; raw.append(el('summary', T('असली रूप देखें', 'See the raw data')), el('pre', bought.text)); g.append(raw);
   const a = el('a', T('फ़ाइल में सहेजें', 'Save as a file')); a.href = URL.createObjectURL(new Blob([bought.text], { type: 'text/plain' })); a.download = 'aic-data-' + bought.deal + '.txt'; const p = el('p'); p.append(a); g.append(p);
   return g;
 }
@@ -2374,7 +2377,7 @@ export default {
       switch (p) {
         case '/': return html(await landingHtml(cfg, url.origin));
         case '/buy': if (!cfg.sale) break; return html(BUY_HTML);
-        case '/market': if (!cfg.market) break; return html(MARKET_HTML);
+        case '/market': if (!cfg.market) break; return html(MARKET_HTML.replaceAll('%AGENT_HOST%', AGENT_HOST));
         case '/aic/market': if (!cfg.market) break; return json(200, await marketList(cfg, url.origin));
         case '/aic/market/offer': if (!cfg.market) break; return await marketOffer(cfg, url.origin, url.searchParams.get('id'));
         case '/aic/deal': if (!cfg.sale) break; return await saleDeal(cfg, url.origin, url.searchParams.get('id'));

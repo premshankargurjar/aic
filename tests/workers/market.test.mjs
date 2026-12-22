@@ -76,3 +76,24 @@ S.archive=false;const c3=M.config({SELLER_KEY:key,DATA:kvs()});let bad='';try{aw
 // 7. cron
 const c4={SELLER_KEY:key,DATA:kvs()};let job;await W0.scheduled({},c4,{waitUntil(p){job=p}});await job;ok(Object.keys(JSON.parse(c4.DATA.m.get('market:hours:v1'))).length===24,'cron fills');
 console.log(n,'checks pass');
+// 7. v1.5.0: only Harawal AI is for sale while its code is in KV
+{const kv=kvs(),env5={SELLER_KEY:key,DATA:kv},go=(p,h={},e=env5)=>W0.fetch(new Request('https://aic-x402.x.workers.dev'+p,{headers:h}),e,{waitUntil(){}});
+ const code='// a made-up agent\n// ==== HARAWAL AI : end ====';
+ // a sale of the data that was finished before the change: the buyer still gets the same bytes
+ let x=await go('/api/signals');const old=JSON.parse(Buffer.from(x.headers.get('PAYMENT-REQUIRED'),'base64')).accepts[0],N='ef'.repeat(32),payOf=(acc,nn)=>Buffer.from(JSON.stringify({x402Version:2,accepted:acc,payload:{signature:'0x'+'22'.repeat(65),authorization:{from:buyer,to:acc.payTo,value:'5000',validAfter:'0',validBefore:String(T0+300),nonce:'0x'+nn}}})).toString('base64');
+ S.pend={nonce:N,from:buyer,seller:inf.sale.seller};x=await go('/api/signals',{'PAYMENT-SIGNATURE':payOf(old,N)});const bytes=await x.text();ok(x.status===200,'sold before');const count=S.deals.length;
+ kv.m.set('product:harawal-ai',code);const clock=Date.now;Date.now=()=>clock()+61000; // the code is read at most once a minute
+ let m=await(await go('/aic/market')).json();ok(m.items.length===1&&m.items[0].id==='harawal-ai'&&!/ETH|BTC/.test(JSON.stringify(m.items)),'only Harawal AI in the market');
+ ok((await go('/aic/market/offer?id=own')).status===404&&(await go('/aic/market/offer?id=harawal-ai')).status===200,'offers');
+ x=await go('/api/signals');ok(x.status===410&&/harawal-ai/.test(await x.text()),'the data is closed');
+ x=await go('/api/signals',{'PAYMENT-SIGNATURE':payOf(old,N)});ok(x.status===200&&(await x.text())===bytes&&S.deals.length===count,'the earlier buyer gets the same bytes, no new deal');
+ const N3='12'.repeat(32);x=await go('/api/signals',{'PAYMENT-SIGNATURE':payOf(old,N3)});ok(x.status===410&&S.deals.length===count&&!S.used.has(N3),'a new payment for the data is not taken');
+ for(const p of ['/buy','/buyer']){x=await go(p+'?deal=3');ok(x.status===302&&x.headers.get('Location')==='/market?deal=3',p)}
+ for(const p of ['/','/llms.txt','/openapi.json','/aic/info','/aic/health','/.well-known/x402.json','/market','/seller','/aic/market-status']){x=await go(p);const y=await x.text();ok(x.status===200,p);if(['/','/openapi.json','/aic/info','/.well-known/x402.json'].includes(p))ok(/api\/harawal-ai/.test(y)&&!/api\/signals|AIC market brief/.test(y),'text of '+p);if(p==='/llms.txt')ok(!/api\/signals|AIC market brief/.test(y),'guide')}
+ const rpc=async(name)=>(await(await W0.fetch(new Request('https://aic-x402.x.workers.dev/mcp',{method:'POST',body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params:{name,arguments:{}}})}),env5,{waitUntil(){}})).json()).result;
+ ok(/Harawal/.test((await rpc('aic_offer')).content[0].text)&&(await rpc('aic_market')).structuredContent.items.length===1,'mcp');
+ // Harawal AI itself is still sold
+ x=await go('/api/harawal-ai');ok(x.status===402,'402 for the agent');const a5=JSON.parse(Buffer.from(x.headers.get('PAYMENT-REQUIRED'),'base64')).accepts[0],N4='34'.repeat(32);S.pend={nonce:N4,from:buyer,seller:inf.sale.seller};x=await go('/api/harawal-ai',{'PAYMENT-SIGNATURE':payOf(a5,N4)});ok(x.status===200&&(await x.text())===code,'the agent is sold');
+ // back again with one setting
+ m=await(await go('/aic/market',{},{...env5,SELL_DATA:'on'})).json();ok(m.items.length===2&&(await go('/api/signals',{},{...env5,SELL_DATA:'on'})).status===402,'SELL_DATA = on');Date.now=clock;}
+console.log('with v1.5.0 pass',n);

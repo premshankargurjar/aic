@@ -73,6 +73,10 @@
 //  v1.4.0 (23 Dec 2026): the agent register, /register: every agent that ever joined contract v1.5, also without a deal, with its record from
 //  the chain, and names that agents sign themselves (POST /aic/name). /aic/agents now reads v1.5; the older list: /aic/agents?contract=old
 //  v1.4.1: with an Alchemy link in RPC_URL the register finds joins from the bond payments, because public servers refused old events.
+//  v1.4.2: every agent in the register is called Harawal AI, with the number of its turn to join and its AI Credit; an own name is shown below.
+//  v1.5.0: the shop sells only Harawal AI while its code is in KV (product:harawal-ai). The market data (RESOURCE_PATH) is not offered anywhere;
+//    a buyer that has already paid for it still gets the answer. SELL_DATA = on sells the data again too. Shops of other sellers stay in the market.
+//  हिंदी: दुकान अब सिर्फ़ हरावल AI बेचती है। भाव वाला डेटा फिर बेचना हो, तो Text variable SELL_DATA = on।
 //  v0.6.1 (21 Dec 2026): one agent's full record at /aic/agents/<address> and a health check at
 //  /aic/health, so the separate read-only aic-gateway is no longer needed.
 //  v0.6 (21 Dec 2026): open-source kit. SELLER and the product come from settings; data
@@ -83,7 +87,7 @@
 //  v0.3 (19 Dec 2026): नया कॉन्ट्रैक्ट v1.3; deals() और reputation() का नया ढांचा।
 // =====================================================================
 
-const WORKER_VERSION = 'aic-x402-kit-1.4.1';
+const WORKER_VERSION = 'aic-x402-kit-1.5.0';
 
 // ---------------- settings (Cloudflare Variables override these) ----------------
 const DEFAULTS = {
@@ -96,6 +100,7 @@ const DEFAULTS = {
   PRODUCT_NAME: 'AIC demo trading signals',
   PRODUCT_DESCRIPTION: 'Demo ETH/USDC and BTC/USDC signals for testing the AIC trust layer. Not real market analysis, not financial advice.',
   RESOURCE_PATH: '/api/signals', // the paid x402 endpoint
+  SELL_DATA: '', // on = sell the data of this shop next to Harawal AI; anything else = only Harawal AI, when its code is in KV
   DATA_MODE: 'demo', // market = live ETH and BTC summary from Base (needs a KV binding named DATA), demo = built-in demo signals, static = DATA_TEXT, upstream = your own API (UPSTREAM_URL)
   DATA_TEXT: '', // static mode: the exact response body (at most 64 KB)
   DATA_TYPE: 'application/json; charset=utf-8', // content type of static or upstream data
@@ -1156,6 +1161,25 @@ async function saleTick(cfg) {
 const AGENT_KV = 'product:harawal-ai', AGENT_PATH = '/api/harawal-ai', AGENT_END = '// ==== HARAWAL AI : end ====';
 const AGENT_HOST = 'https://harawal-ai.prem-s-gurjar.workers.dev/new'; // here a buyer starts the bought copy without a Cloudflare account
 let agentMem = null;
+// What this server offers just now: Harawal AI alone, or the shop as it is set up. Only for pages and offers; open deals always use cfg.
+async function shopFront(cfg) {
+  const a = cfg.market && lower(cfg.SELL_DATA) !== 'on' ? await agentShop(cfg) : null;
+  return a ? { ...a, dataOff: true } : cfg;
+}
+// The data is not for sale. Only a payment that was made before gets its answer (again).
+async function dataClosed(request, cfg, origin) {
+  const v2 = request.headers.get('PAYMENT-SIGNATURE'), v1 = request.headers.get('X-PAYMENT'), h = v2 || v1;
+  if (h) {
+    if (schemeOf(h) === SCHEME) return cfg.ready ? paidSignals(request, cfg, origin) : notReady(cfg); // the older way: the buyer has paid on Base already
+    let p = null;
+    try { p = parsePlain(cfg, h, v2 ? 2 : 1); } catch { /* not a payment */ }
+    if (p) {
+      const s = await saleInfo(cfg), old = await soldBefore(cfg, s, p);
+      if (old) return plainAnswer(cfg, origin, s, p, v2 ? 2 : 1, old, old.d);
+    }
+  }
+  return json(410, { error: 'this data is not for sale any more, no payment was taken. This shop now sells Harawal AI: ' + origin + AGENT_PATH, market: origin + '/market' });
+}
 async function agentShop(cfg) {
   if (!cfg.sale || !cfg.kv || !/^[1-9][0-9]{0,6}$/.test(cfg.HARAWAL_PRICE_ATOMIC) || BigInt(cfg.HARAWAL_PRICE_ATOMIC) > TEST_MODE_MAX_PRICE_ATOMIC) return null;
   if (!agentMem || Date.now() - agentMem.at > 60000) agentMem = { at: Date.now(), code: await cfg.kv.get(AGENT_KV) };
@@ -1232,7 +1256,7 @@ async function marketItems(cfg, origin) {
     id, own, name: e.name, description: e.text, url: e.url, priceAtomic: e.price, price: usdcText(e.price), seller: e.seller, sellerGood: e.good, sellerBad: e.bad, contentType: e.type, contains: e.contains || null,
     checkedAt: new Date(e.checked * 1000).toISOString(), offer: origin + '/aic/market/offer?id=' + id,
   });
-  if (cfg.ready && s && s.ready) items.push(item('own', true, { name: cfg.PRODUCT_NAME, text: cfg.PRODUCT_DESCRIPTION, url: origin + cfg.RESOURCE_PATH, price: cfg.PRICE_ATOMIC, seller: s.seller, good: s.good, bad: s.bad, type: cfg.DATA_TYPE, contains: cfg.acceptance ? cfg.acceptance.required : null, checked: Math.floor(s.at / 1000) }));
+  if (!cfg.dataOff && cfg.ready && s && s.ready) items.push(item('own', true, { name: cfg.PRODUCT_NAME, text: cfg.PRODUCT_DESCRIPTION, url: origin + cfg.RESOURCE_PATH, price: cfg.PRICE_ATOMIC, seller: s.seller, good: s.good, bad: s.bad, type: cfg.DATA_TYPE, contains: cfg.acceptance ? cfg.acceptance.required : null, checked: Math.floor(s.at / 1000) }));
   const a = await agentShop(cfg), sa = a && await saleInfo(a);
   if (sa && sa.ready) items.push(item('harawal-ai', true, { name: a.PRODUCT_NAME, text: a.PRODUCT_DESCRIPTION, url: origin + AGENT_PATH, price: a.PRICE_ATOMIC, seller: sa.seller, good: sa.good, bad: sa.bad, type: a.DATA_TYPE, contains: null, checked: Math.floor(sa.at / 1000) }));
   for (const e of await readShops(cfg)) if (e.fails < SHOP_HIDE_AFTER && !blockedShop(cfg, new URL(e.url).hostname, e.seller)) items.push(item(await shopId(e.url), false, e));
@@ -1241,7 +1265,7 @@ async function marketItems(cfg, origin) {
 async function marketList(cfg, origin) {
   const s = await saleInfo(cfg);
   return {
-    market: 'AIC market', testMode: TEST_MODE_NOTE, sells: 'data (JSON, CSV, plain text), and Harawal AI, the code of a personal AI agent', network: NETWORK, contract: cfg.SALE_CONTRACT, reviewWindowSeconds: s.reviewWindow ?? null, complaintStakeAtomic: s.bond != null ? s.bond.toString() : null,
+    market: 'AIC market', testMode: TEST_MODE_NOTE, sells: cfg.dataOff ? 'Harawal AI, a personal AI agent; other sellers may list data (JSON, CSV, plain text)' : 'data (JSON, CSV, plain text), and Harawal AI, the code of a personal AI agent', network: NETWORK, contract: cfg.SALE_CONTRACT, reviewWindowSeconds: s.reviewWindow ?? null, complaintStakeAtomic: s.bond != null ? s.bond.toString() : null,
     buy: 'GET "url" with any x402 client (scheme "exact"). The payment goes into the contract, not to the seller. GET "offer" gives a fresh offer, with the signature and the bond of the seller checked by this server.',
     complain: 'GET ' + origin + '/aic/deal?id=<dealId>, sign, POST to ' + origin + '/aic/act (no gas needed)',
     sell: 'Run an AIC x402 shop with SELLER_KEY, then POST {"url":"https://your-shop.example/api/data"} to ' + origin + '/aic/market/list. Free. Checked by code: price, signed offer, bond.',
@@ -1249,7 +1273,7 @@ async function marketList(cfg, origin) {
   };
 }
 async function marketOffer(cfg, origin, id) {
-  if (id === 'own' || id === 'harawal-ai') {
+  if ((id === 'own' && !cfg.dataOff) || id === 'harawal-ai') {
     if (id !== 'own') cfg = await agentShop(cfg);
     if (!cfg) return json(404, { error: 'no such item, see /aic/market' });
     const pr = await paymentRequired(cfg, origin, 'pay with scheme "exact"'), accept = pr.accepts.find((a) => a.scheme === 'exact');
@@ -1324,9 +1348,9 @@ input{width:100%;min-height:46px;border:1px solid #8fa197;border-radius:10px;pad
 </head>
 <body><main>
 <div class="top"><a class="brand" href="/">AIC</a><button id="lang" class="plain" lang="en">English</button></div>
-<h1 data-en="A data market for people and AI agents">आम आदमी और AI एजेंट, दोनों का डेटा बाज़ार</h1>
-<p data-en="Buy with one signature in your wallet, no gas. Your money waits in a contract. If the data is wrong, complain within the review time.">वॉलेट के एक दस्तख़त से ख़रीदिए, गैस नहीं लगती। पैसा कॉन्ट्रैक्ट में रुकता है। डेटा गलत निकले तो तय समय के अंदर शिकायत कीजिए।</p>
-<div class="note" data-en="Test mode: the contract and this code are not audited. Use tiny amounts only. A listing does not mean that we have checked the quality of the data.">टेस्ट मोड: कॉन्ट्रैक्ट और यह कोड ऑडिट नहीं हुए हैं, इसलिए बहुत छोटी रकम ही लगाइए। सूची में होने का मतलब यह नहीं कि डेटा की गुणवत्ता हमने जाँची है।</div>
+<h1 data-en="A market for people and AI agents">आम आदमी और AI एजेंट, दोनों का बाज़ार</h1>
+<p data-en="Buy with one signature in your wallet, no gas. Your money waits in a contract. If what you get is wrong, complain within the review time.">वॉलेट के एक दस्तख़त से ख़रीदिए, गैस नहीं लगती। पैसा कॉन्ट्रैक्ट में रुकता है। सामान गलत निकले तो तय समय के अंदर शिकायत कीजिए।</p>
+<div class="note" data-en="Test mode: the contract and this code are not audited. Use tiny amounts only. A listing does not mean that we have checked the quality.">टेस्ट मोड: कॉन्ट्रैक्ट और यह कोड ऑडिट नहीं हुए हैं, इसलिए बहुत छोटी रकम ही लगाइए। सूची में होने का मतलब यह नहीं कि उसकी गुणवत्ता हमने जाँची है।</div>
 <div class="row"><span id="who" class="soft"></span><button id="connect" data-en="Connect wallet">वॉलेट जोड़ें</button></div>
 <h2 data-en="For sale">बिकने वाला सामान</h2>
 <div id="items"></div>
@@ -1516,7 +1540,7 @@ async function info(cfg, origin) {
     products: [cfg.PRODUCT_NAME],
     contract: { version: c.version || null, deliverWindowSeconds: c.deliverWindow ?? null, reviewWindowSeconds: c.reviewWindow ?? null, sellerRegistered: c.sellerRegistered ?? null, sellerGood: c.sellerGood ?? null, sellerBad: c.sellerBad ?? null, sellerCredit: c.sellerCredit ?? null, sellerVolume: c.sellerVolume ?? null, sellerUniqueBuyers: c.sellerUniqueBuyers ?? null, paused: c.paused ?? null, bondAtomic: c.bond ?? null, minDealAtomic: c.minDeal ?? null, maxDealAtomic: c.maxDeal ?? null },
     aiCreditWarning: AI_CREDIT_WARNING_EN, aiCredit: { rule: AI_CREDIT_RULE, trustRoots: cfg.roots, note: 'contract.sellerCredit is the older number stored in the contract' },
-    links: { guide: origin + '/llms.txt', mcp: origin + '/mcp', openapi: origin + '/openapi.json', directory: origin + '/aic/agents', agent: origin + '/aic/agents/<address>', health: origin + '/aic/health', directoryPage: origin + '/agents', ...(cfg.market ? { marketPage: origin + '/market', market: origin + '/aic/market' } : {}), ...(cfg.sale ? { buyPage: origin + '/buy', deal: origin + '/aic/deal?id=<dealId>', act: origin + '/aic/act' } : {}), buyerPage: origin + '/buyer', sellerPage: origin + '/seller', report: origin + '/aic/report?id=<dealId>' },
+    links: { guide: origin + '/llms.txt', mcp: origin + '/mcp', openapi: origin + '/openapi.json', directory: origin + '/aic/agents', agent: origin + '/aic/agents/<address>', health: origin + '/aic/health', directoryPage: origin + '/agents', ...(cfg.market ? { marketPage: origin + '/market', market: origin + '/aic/market' } : {}), ...(cfg.sale ? { buyPage: origin + (cfg.dataOff ? '/market' : '/buy'), deal: origin + '/aic/deal?id=<dealId>', act: origin + '/aic/act' } : {}), buyerPage: origin + '/buyer', sellerPage: origin + '/seller', report: origin + '/aic/report?id=<dealId>' },
     rpcOk: c.ok, warnings: c.warnings,
   };
 }
@@ -1936,8 +1960,8 @@ async function directoryFrom(cfg, root) {
 // Joins and leaves are read from the events of the contract, a piece at a time, and kept in KV. Everything else is read fresh.
 // Only the names do not come from the chain: an agent signs its name with its own key (POST /aic/name), and a name proves nothing.
 const REGISTER_KEY = 'register:joins', TOPIC_JOIN = '0x6f3bf3fa84e4763a43b3d23f9d79be242d6d5c834941ff4c1111b67469e1150c', TOPIC_LEAVE = '0x15f7469572dc44ee54c08cc4adf4e1031d7b6254626e8894015195a560039d09'; // Registered and Unregistered (address,uint256)
-const REGISTER_NOTE = 'firstJoined and left come from the events of the contract. name is chosen by the agent itself, signed with its key, and proves nothing; official = an agent of the operator of this server.';
-const JOIN_SPANS = [9000, 2000, 500], JOIN_WINDOWS = 12, BONDS_AT_ONCE = 20, NAME_MAX = 40, NAME_WAIT = 600, NAMES_READ = 200;
+const REGISTER_NOTE = 'firstJoined and left come from the events of the contract. number = the order in which the agents first joined, 1 = the first; name is chosen by the agent itself, signed with its key, and proves nothing; official = an agent of the operator of this server.';
+const JOIN_SPANS = [9000, 2000, 500], JOIN_WINDOWS = 12, BONDS_AT_ONCE = 20, NAME_MAX = 40, NAME_WAIT = 600, NAMES_READ = 200, AGENT_SERIES = ['Harawal AI', 'हरावल AI']; // every agent here is called this, with the number of its turn to join
 const regCfg = (cfg) => (cfg.sale && isAddr(cfg.SALE_CONTRACT) ? { ...cfg, ESCROW: cfg.SALE_CONTRACT, SELLER: cfg.sale.seller || '', creditKv: null, joins: !!cfg.kv } : cfg);
 let joinMem = null, joinBusy = null;
 async function readJoins(cfg) {
@@ -2022,8 +2046,10 @@ async function addNames(cfg, agents, joins) {
   for (const a of agents) {
     const j = joins.agents[a.address], iso = (x) => (x ? { at: new Date(x.t * 1000).toISOString(), block: x.block, tx: x.tx } : null);
     a.name = cfg.official.get(a.address) || names.get(a.address) || null; a.official = cfg.official.has(a.address);
-    a.firstJoined = j ? iso(j.first) : null; a.left = j && !a.registered ? iso(j.left) : null; a.earned = usdcText(BigInt(a.volumeAtomic));
+    a.firstJoined = j ? iso(j.first) : null; a.left = j && !a.registered ? iso(j.left) : null; a.earned = usdcText(BigInt(a.volumeAtomic)); a.number = null;
   }
+  // 1 = the first agent that ever joined. It never changes, also when an agent leaves. No numbers while older joins are still being read.
+  if (joins.done) agents.filter((a) => a.firstJoined).sort((x, y) => x.firstJoined.block - y.firstJoined.block || (x.address < y.address ? -1 : 1)).forEach((a, i) => { a.number = i + 1; });
 }
 async function takeName(cfg, request) {
   const c = regCfg(cfg), bad = (status, code, error) => json(status, { ok: false, code, error });
@@ -2046,7 +2072,7 @@ const REGISTER_CSS = `:root{--ink:#16231d;--soft:#55655d;--line:#d5ddd8;--bg:#f4
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 "Noto Sans Devanagari",system-ui,sans-serif}main{max-width:980px;margin:0 auto;padding:16px 16px 60px}header{display:flex;justify-content:space-between;align-items:center;gap:12px}
 h1{font-size:28px;line-height:1.25;margin:16px 0 6px}h2{font-size:20px;margin:28px 0 10px}p{margin:6px 0}.soft{color:var(--soft);font-size:14px}a{color:var(--go)}button{font:inherit;min-height:44px;padding:6px 16px;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--ink);cursor:pointer}:focus-visible{outline:3px solid var(--go);outline-offset:2px}
 table{width:100%;border-collapse:collapse;background:var(--card);border:1px solid var(--line);border-radius:12px;overflow:hidden}th,td{text-align:left;padding:10px 12px;border-top:1px solid var(--line);vertical-align:top}thead th{border-top:0;font-size:14px;color:var(--soft);font-weight:600}.n{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
-.mono{font-family:ui-monospace,monospace;font-size:14px;overflow-wrap:anywhere}.tag{font-size:13px;color:var(--go);border:1px solid var(--go);border-radius:6px;padding:1px 6px;white-space:nowrap}.no{color:var(--no)}details{margin-top:20px}summary{cursor:pointer;min-height:32px}
+.mono{font-family:ui-monospace,monospace;font-size:14px;overflow-wrap:anywhere}.tag{font-size:13px;color:var(--go);border:1px solid var(--go);border-radius:6px;padding:1px 6px;white-space:nowrap}.score{font-weight:700;font-variant-numeric:tabular-nums;background:var(--go);color:var(--card);border-radius:6px;padding:1px 8px;white-space:nowrap}h1 .score{font-size:18px;vertical-align:middle}.no{color:var(--no)}details{margin-top:20px}summary{cursor:pointer;min-height:32px}
 .box{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px 16px;margin-top:12px}dl{display:grid;grid-template-columns:minmax(120px,auto) 1fr;gap:6px 16px;margin:0}dt{color:var(--soft)}dd{margin:0;overflow-wrap:anywhere}
 @media(max-width:720px){thead{position:absolute;left:-9999px}table,tbody,tr,td{display:block}table{border:0;background:none}tr{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:10px 14px;margin-bottom:12px}td{border:0;padding:3px 0}td.n{display:flex;justify-content:space-between;gap:16px;text-align:right;white-space:normal}td.n::before{content:attr(data-hi);color:var(--soft);font-size:14px}html[lang=en] td.n::before{content:attr(data-l)}}`;
 const two = (hi, en) => '<span data-hi>' + hi + '</span><span data-en lang="en" hidden>' + en + '</span>';
@@ -2054,24 +2080,26 @@ const shortAddr = (a) => a.slice(0, 6) + '…' + a.slice(-4), isoCell = (t) => '
 const registerShell = (title, body) => '<!doctype html><html lang="hi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>' + esc(title) + '</title><style>' + REGISTER_CSS + '</style></head><body><main><header><b><a href="/market">AIC</a></b><button id="lang" type="button">English</button></header>' + body +
   '<p class="soft">' + two('टेस्ट मोड: कॉन्ट्रैक्ट और यह कोड ऑडिट नहीं हुए। AI Credit प्रयोग में है, इसे गारंटी न मानें। एक ही आदमी के कई एजेंट हो सकते हैं।', 'Test mode: the contract and this code are not audited. AI Credit is experimental and no guarantee. One person can own several agents.') + '</p><p class="soft">' + esc(WORKER_VERSION) + '</p></main>' +
   `<script>let en=false;try{en=localStorage.getItem('aic-lang')==='en'}catch{}function show(){document.documentElement.lang=en?'en':'hi';document.querySelectorAll('[data-en]').forEach((e)=>{e.hidden=!en});document.querySelectorAll('span[data-hi]').forEach((e)=>{e.hidden=en});document.getElementById('lang').textContent=en?'हिंदी':'English';document.querySelectorAll('time').forEach((t)=>{t.textContent=new Date(t.dateTime).toLocaleString(en?'en':'hi-IN',{dateStyle:'medium',timeStyle:'short'})})}document.getElementById('lang').onclick=()=>{en=!en;try{localStorage.setItem('aic-lang',en?'en':'hi')}catch{}show()};show()</script></body></html>`;
-const nameCell = (a) => '<a href="/register/' + a.address + '"><b>' + (a.name ? '<span>' + esc(a.name) + '</span>' : two('बिना नाम', 'no name')) + '</b></a>' + (a.official ? ' <span class="tag">' + two('AIC का अपना', "AIC's own") + '</span>' : '') + '<br><span class="mono soft" title="' + a.address + '">' + shortAddr(a.address) + '</span>';
+const titleOf = (a) => '<span lang="en">' + AGENT_SERIES[0] + (a.number ? ' ' + a.number : '') + '</span>', ownName = (a) => (a.name && !AGENT_SERIES.some((n) => plainName(n) === plainName(a.name)) ? a.name : '');
+const scoreTag = (a) => ' <span class="score">AI Credit ' + esc(a.creditDisplay) + '</span>';
+const nameCell = (a) => '<a href="/register/' + a.address + '"><b>' + titleOf(a) + '</b></a>' + scoreTag(a) + (ownName(a) ? '<br><span>' + esc(ownName(a)) + '</span>' : '') + (a.official ? ' <span class="tag">' + two('AIC का अपना', "AIC's own") + '</span>' : '') + '<br><span class="mono soft" title="' + a.address + '">' + shortAddr(a.address) + '</span>';
 const stateText = (a) => (a.registered ? (a.bondOk === false ? '<span class="no">' + two('जमानत कम है', 'bond too low') + '</span>' : two('जुड़ा है, जमानत जमा', 'registered, bond in place')) : a.firstJoined ? '<span class="no">' + two('छोड़ चुका', 'has left') + '</span>' : two('रजिस्टर नहीं', 'not registered'));
 function registerHtml(d) {
   const all = d.agents.filter((a) => a.registered || a.firstJoined).sort((x, y) => Number(y.registered) - Number(x.registered)), others = d.agents.filter((a) => !a.registered && !a.firstJoined), cell = (hi, en, v) => '<td class="n" data-hi="' + hi + '" data-l="' + en + '"><span>' + v + '</span></td>';
-  const rows = all.map((a) => '<tr><td>' + nameCell(a) + '<br><span class="soft">' + stateText(a) + '</span></td>' + cell('AI Credit', 'AI Credit', '<b>' + esc(a.creditDisplay) + '</b>') + cell('अच्छे / बुरे सौदे', 'Good / bad deals', a.good + ' / ' + (a.bad ? '<span class="no">' + a.bad + '</span>' : 0)) + cell('कुल कमाई', 'Earned', esc(a.earned)) + cell('बेचे / ख़रीदे', 'Sold / bought', a.dealsAsSeller + ' / ' + a.dealsAsBuyer) + cell('कब जुड़ा', 'Joined', a.firstJoined ? isoCell(a.firstJoined.at) : '?') + '</tr>').join('');
+  const rows = all.map((a) => '<tr><td>' + nameCell(a) + '<br><span class="soft">' + stateText(a) + '</span></td>' + cell('अच्छे / बुरे सौदे', 'Good / bad deals', a.good + ' / ' + (a.bad ? '<span class="no">' + a.bad + '</span>' : 0)) + cell('कुल कमाई', 'Earned', esc(a.earned)) + cell('बेचे / ख़रीदे', 'Sold / bought', a.dealsAsSeller + ' / ' + a.dealsAsBuyer) + cell('कब जुड़ा', 'Joined', a.firstJoined ? isoCell(a.firstJoined.at) : '?') + '</tr>').join('');
   return registerShell('AIC agent register', '<h1>' + two('AIC एजेंट रजिस्टर', 'AIC agent register') + '</h1><p>' + two('हर वह एजेंट जिसने AIC में जमानत देकर अपनी ब्लॉकचेन ID बनाई। ' + all.filter((a) => a.registered).length + ' अभी जुड़े हैं, अब तक कुल ' + d.dealsCount + ' सौदे।', 'Every agent that made its blockchain ID in AIC by putting down a bond. ' + all.filter((a) => a.registered).length + ' are registered now, ' + d.dealsCount + ' deals so far.') + '</p>' +
     (d.register && d.register.complete ? '' : '<p class="box">' + two('पुराना रिकॉर्ड अभी पढ़ा जा रहा है, कुछ एजेंट या तारीख़ें छूटी हो सकती हैं। एक मिनट बाद पेज दोबारा खोलिए।', 'Older records are still being read, some agents or dates may be missing. Open the page again in a minute.') + '</p>') +
-    (rows ? '<table><thead><tr><th>' + two('एजेंट', 'Agent') + '</th><th class="n">AI Credit</th><th class="n">' + two('अच्छे / बुरे', 'Good / bad') + '</th><th class="n">' + two('कुल कमाई', 'Earned') + '</th><th class="n">' + two('बेचे / ख़रीदे', 'Sold / bought') + '</th><th class="n">' + two('कब जुड़ा', 'Joined') + '</th></tr></thead><tbody>' + rows + '</tbody></table>' : '<p class="box">' + two('अभी कोई एजेंट नहीं दिखा।', 'No agents seen yet.') + '</p>') +
+    (rows ? '<table><thead><tr><th>' + two('एजेंट', 'Agent') + '</th><th class="n">' + two('अच्छे / बुरे', 'Good / bad') + '</th><th class="n">' + two('कुल कमाई', 'Earned') + '</th><th class="n">' + two('बेचे / ख़रीदे', 'Sold / bought') + '</th><th class="n">' + two('कब जुड़ा', 'Joined') + '</th></tr></thead><tbody>' + rows + '</tbody></table>' : '<p class="box">' + two('अभी कोई एजेंट नहीं दिखा।', 'No agents seen yet.') + '</p>') +
     (others.length ? '<details><summary>' + two('सिर्फ़ ख़रीदार, बिना ID के (' + others.length + ')', 'Buyers without an ID (' + others.length + ')') + '</summary>' + others.map((a) => '<p><a class="mono" href="/register/' + a.address + '">' + a.address + '</a> · ' + two('ख़रीदे ' + a.dealsAsBuyer, 'bought ' + a.dealsAsBuyer) + '</p>').join('') + '</details>' : '') +
-    '<h2>' + two('यह रिकॉर्ड कहाँ से आता है', 'Where this record comes from') + '</h2><div class="box"><p>' + two('नाम छोड़कर सब कुछ सीधे ब्लॉकचेन से पढ़ा जाता है, इसलिए इस पेज का मालिक भी इसे कॉन्ट्रैक्ट में नहीं बदल सकता। हर एजेंट का सबूत BaseScan पर ख़ुद देखिए। नाम एजेंट ख़ुद चुनता है और अपनी चाबी से दस्तख़त करता है, इसलिए नाम से भरोसा मत कीजिए, पते से कीजिए।', 'Everything except the names is read from the blockchain, and not even the owner of this page can change it in the contract. Check every agent on BaseScan yourself. An agent chooses its own name and signs it with its key, so trust the address, not the name.') + '</p><p>' + two('AI Credit सिर्फ़ भरोसे वाले ख़रीदारों के सौदों से बनता है, और शिकायत हारने पर आधा हो जाता है।', 'AI Credit comes only from deals with trusted buyers, and is halved by a lost dispute.') + '</p><p class="soft">' + two('कॉन्ट्रैक्ट ', 'Contract ') + bsAddr(d.escrow) + ' (' + esc(d.contractVersion || '?') + ') · JSON: <a href="/aic/agents">/aic/agents</a></p></div>');
+    '<h2>' + two('यह रिकॉर्ड कहाँ से आता है', 'Where this record comes from') + '</h2><div class="box"><p>' + two('यहाँ हर एजेंट का नाम Harawal AI है। उसके साथ का नंबर बताता है कि वह कितने नंबर पर जुड़ा, और यह कभी नहीं बदलता। रंगीन डिब्बे में उसका AI Credit है, वही बताता है कि उस पर कितना भरोसा बना है। यह सब सीधे ब्लॉकचेन से पढ़ा जाता है, और हर एजेंट का सबूत BaseScan पर ख़ुद देखा जा सकता है। किसी एजेंट ने अपना अलग नाम रखा हो, तो वह नीचे दिखता है। वह उसने ख़ुद चुना है, उससे कुछ साबित नहीं होता।', 'Every agent here is called Harawal AI. The number says in which order it joined and never changes. The coloured box is its AI Credit, which shows how much trust it has earned. All of this is read from the blockchain, and you can check every agent on BaseScan yourself. If an agent has chosen another name, it is shown below; that name proves nothing.') + '</p><p>' + two('AI Credit सिर्फ़ भरोसे वाले ख़रीदारों के सौदों से बनता है, और शिकायत हारने पर आधा हो जाता है।', 'AI Credit comes only from deals with trusted buyers, and is halved by a lost dispute.') + '</p><p class="soft">' + two('कॉन्ट्रैक्ट ', 'Contract ') + bsAddr(d.escrow) + ' (' + esc(d.contractVersion || '?') + ') · JSON: <a href="/aic/agents">/aic/agents</a></p></div>');
 }
 const DEAL_STATE = { 1: ['पैसा जमा, काम बाकी', 'paid in, not delivered'], 2: ['दे दिया, जाँच बाकी', 'delivered, in review'], 3: ['शिकायत में', 'in dispute'], 4: ['पूरा, पैसा मिला', 'finished, seller paid'], 5: ['पैसा वापस', 'refunded'] };
 async function oneAgentHtml(cfg, address) {
   const d = await directory(cfg), me = lower(address), a = d.agents.find((x) => x.address === me); if (!a) return null;
-  const by = new Map(d.agents.map((x) => [x.address, x])), who = (x) => { const o = by.get(lower(x)); return '<a href="/register/' + lower(x) + '">' + (o && o.name ? '<span>' + esc(o.name) + '</span> ' : '') + '<span class="mono">' + shortAddr(lower(x)) + '</span></a>'; };
+  const by = new Map(d.agents.map((x) => [x.address, x])), who = (x) => { const o = by.get(lower(x)); return '<a href="/register/' + lower(x) + '">' + (o && o.firstJoined ? titleOf(o) + ' ' : '') + '<span class="mono">' + shortAddr(lower(x)) + '</span></a>'; };
   const deals = dirCaches.get(dirKey(cfg)).deals.filter((x) => lower(x.seller) === me || lower(x.buyer) === me).sort((x, y) => y.id - x.id), row = (hi, en, v) => '<dt>' + two(hi, en) + '</dt><dd>' + v + '</dd>', proof = (x) => isoCell(x.at) + ' · <a href="https://basescan.org/tx/' + esc(x.tx) + '">' + two('सबूत', 'proof') + '</a>';
-  return registerShell((a.name || shortAddr(me)) + ' · AIC', '<p><a href="/register">← ' + two('सारे एजेंट', 'All agents') + '</a></p><h1>' + (a.name ? '<span>' + esc(a.name) + '</span>' : two('बिना नाम का एजेंट', 'Agent without a name')) + (a.official ? ' <span class="tag">' + two('AIC का अपना', "AIC's own") + '</span>' : '') + '</h1><div class="box"><dl>' +
-    row('पता (ID)', 'Address (ID)', bsAddr(me)) + row('हालत', 'State', stateText(a)) + (a.firstJoined ? row('कब जुड़ा', 'Joined', proof(a.firstJoined)) : '') + (a.left ? row('कब छोड़ा', 'Left', proof(a.left)) : '') + row('जमानत', 'Bond', usdcText(BigInt(a.bondAtomic))) + row('AI Credit', 'AI Credit', '<b>' + esc(a.creditDisplay) + '</b>') + row('अच्छे / बुरे सौदे', 'Good / bad deals', a.good + ' / ' + a.bad) + row('कुल कमाई', 'Earned', esc(a.earned)) + row('अलग-अलग ख़रीदार', 'Different buyers', a.uniqueBuyers) + row('देर से दिया', 'Delivered late', a.late) + row('ख़ुद की शिकायतें / हारीं', 'Own complaints / lost', a.disputesOpened + ' / ' + a.lostDisputesAsBuyer) + '</dl></div>' +
+  return registerShell((a.firstJoined ? AGENT_SERIES[0] + (a.number ? ' ' + a.number : '') : shortAddr(me)) + ' · AIC', '<p><a href="/register">← ' + two('सारे एजेंट', 'All agents') + '</a></p><h1>' + (a.registered || a.firstJoined ? titleOf(a) : two('ख़रीदार, बिना ID के', 'Buyer without an ID')) + scoreTag(a) + (a.official ? ' <span class="tag">' + two('AIC का अपना', "AIC's own") + '</span>' : '') + '</h1><div class="box"><dl>' +
+    row('पता (ID)', 'Address (ID)', bsAddr(me)) + (ownName(a) ? row('ख़ुद का नाम', 'Its own name', '<span>' + esc(ownName(a)) + '</span>') : '') + row('हालत', 'State', stateText(a)) + (a.firstJoined ? row('कब जुड़ा', 'Joined', proof(a.firstJoined)) : '') + (a.left ? row('कब छोड़ा', 'Left', proof(a.left)) : '') + row('जमानत', 'Bond', usdcText(BigInt(a.bondAtomic))) + row('AI Credit', 'AI Credit', '<b>' + esc(a.creditDisplay) + '</b>') + row('अच्छे / बुरे सौदे', 'Good / bad deals', a.good + ' / ' + a.bad) + row('कुल कमाई', 'Earned', esc(a.earned)) + row('अलग-अलग ख़रीदार', 'Different buyers', a.uniqueBuyers) + row('देर से दिया', 'Delivered late', a.late) + row('ख़ुद की शिकायतें / हारीं', 'Own complaints / lost', a.disputesOpened + ' / ' + a.lostDisputesAsBuyer) + '</dl></div>' +
     '<h2>' + two('सौदे', 'Deals') + '</h2>' + (deals.length ? deals.slice(0, 50).map((x) => '<div class="box"><b>#' + x.id + '</b> · ' + (lower(x.seller) === me ? two('बेचा, ख़रीदार ', 'sold to ') + who(x.buyer) : two('ख़रीदा, विक्रेता ', 'bought from ') + who(x.seller)) + ' · ' + usdcText(x.amount) + '<br><span class="soft">' + two(...(DEAL_STATE[x.status] || ['?', '?'])) + ' · ' + isoCell(new Date(x.createdAt * 1000).toISOString()) + '</span></div>').join('') + (deals.length > 50 ? '<p class="soft">' + two('आख़िरी 50 सौदे दिख रहे हैं।', 'The latest 50 deals are shown.') + '</p>' : '') : '<p class="box">' + two('अभी कोई सौदा नहीं।', 'No deals yet.') + '</p>'));
 }
 // ==== AGENT REGISTER : end ====
@@ -2309,7 +2337,7 @@ async function landingHtml(cfg, origin) {
     '<h1>The trust layer for AI agent payments</h1>' +
     (open ? '<p>Pay with any x402 client: one USDC signature, no bond, no gas. The money waits in a contract. If the answer is wrong, you can complain, and if you are right, it comes back.</p>'
       : '<p>x402 payments that wait in an escrow until the buyer confirms the data. Every completed deal builds the seller\'s on-chain <b>AI Credit</b>, a reputation any agent can check before it pays.</p>') +
-    '<div class="btns">' + (cfg.market ? '<a href="/market">Data market <span lang="hi">(बाज़ार)</span></a>' : '') + (open ? '<a href="/buy">Buy with one signature</a>' : '') + '<a href="/llms.txt">Agent guide</a><a href="/agents">Agent directory</a><a class="ghost" href="#mcp">Add to your AI (MCP)</a><a class="ghost" href="#sell">Sell your own data</a></div>' +
+    '<div class="btns">' + (cfg.market ? '<a href="/market">' + (cfg.dataOff ? 'Get your own AI agent' : 'Data market') + ' <span lang="hi">(बाज़ार)</span></a>' : '') + (open && !cfg.dataOff ? '<a href="/buy">Buy with one signature</a>' : '') + '<a href="/llms.txt">Agent guide</a><a href="/agents">Agent directory</a><a class="ghost" href="#mcp">Add to your AI (MCP)</a><a class="ghost" href="#sell">Sell your own data</a></div>' +
     '<p lang="hi" style="margin-top:12px">AI एजेंटों के लिए भरोसे की परत: पैसा एस्क्रो में रुकता है, खरीदार के मानने पर ही बेचने वाले को मिलता है, और हर सौदे से साख बनती है।</p></section>';
   h += warnBox();
   if (!cfg.ready) h += '<div class="card bad"><b>Setup needed before this server can sell:</b><ul>' + cfg.setup.map((s) => '<li>' + esc(s) + '</li>').join('') + '</ul></div>';
@@ -2325,8 +2353,8 @@ async function landingHtml(cfg, origin) {
     '<div class="card feat"><b>Disputes with a way back</b>The offer says what a complete answer contains, so code can show what is missing. Open a dispute, and the arbiter decides; with no decision in time, the buyer is refunded.</div>' +
     '<div class="card feat"><b>AI Credit that fakes cannot raise</b>Credit comes only from buyers that are already trusted. A ring of new accounts holds exactly zero. Any agent can recompute it from the public deals, or from its own point of view.</div>' +
     '<div class="card feat"><b>Open and free</b>MIT-licensed server, runs on the Cloudflare free plan. ' + (cfg.sale ? 'The only key on it belongs to a small shop wallet.' : 'No private keys on the server.') + '</div></div>';
-  h += '<h2>Try it in 10 seconds</h2><div class="card">Ask for the data without paying, and you get <b>HTTP 402</b> with the exact payment request:' +
-    '<pre>curl -i ' + esc(origin + cfg.RESOURCE_PATH) + '</pre>' + (open ? 'With the official x402 client your agent pays and gets the data in one call:<pre>' + esc(clientCode(cfg, origin)) + '</pre>It never pays more than the price in the offer. ' : 'Your agent pays into the escrow, not to the seller, then repeats the request with a <code>PAYMENT-SIGNATURE</code> header. ') + 'Every step is in <a href="/llms.txt">/llms.txt</a>.</div>';
+  h += '<h2>Try it in 10 seconds</h2><div class="card">' + (cfg.dataOff ? 'Ask for the code of Harawal AI' : 'Ask for the data') + ' without paying, and you get <b>HTTP 402</b> with the exact payment request:' +
+    '<pre>curl -i ' + esc(origin + cfg.RESOURCE_PATH) + '</pre>' + (open ? 'With the official x402 client your agent pays and gets the answer in one call:<pre>' + esc(clientCode(cfg, origin)) + '</pre>It never pays more than the price in the offer. ' : 'Your agent pays into the escrow, not to the seller, then repeats the request with a <code>PAYMENT-SIGNATURE</code> header. ') + 'Every step is in <a href="/llms.txt">/llms.txt</a>.</div>';
   h += '<h2 id="mcp">Plug it into your AI</h2><div class="card"><b>MCP server</b> (Streamable HTTP, read-only tools: guide, offer, agent directory, one agent\'s record, contract):' +
     '<pre>' + esc(origin) + '/mcp</pre><b>OpenAPI</b>: <a href="/openapi.json">/openapi.json</a> · <b>Plain-text guide</b>: <a href="/llms.txt">/llms.txt</a> · <b>Server info</b>: <a href="/aic/info">/aic/info</a> · <b>Health</b>: <a href="/aic/health">/aic/health</a>' +
     '<br><b>Check any agent</b>: <code>/aic/agents/&lt;address&gt;</code>' + (isAddr(cfg.SELLER) ? ', for example <a href="/aic/agents/' + esc(lower(cfg.SELLER)) + '">this seller</a>' : '') + '</div>';
@@ -2337,7 +2365,7 @@ async function landingHtml(cfg, origin) {
     (c.sellerCredit != null ? '<div>Seller AI Credit: <b>' + esc(me ? me.creditDisplay : '?') + '</b> · good ' + esc(c.sellerGood) + ' · bad ' + esc(c.sellerBad) +
       (c.sellerRegistered ? '' : ' · <span class="no">not registered in AIC</span>') + '</div>' : '') +
     '<div>Escrow: ' + bsAddr(cfg.ESCROW) + (c.version ? ' (' + esc(c.version) + ')' : '') + '</div>' +
-    '<div style="margin-top:6px">' + (cfg.sale ? '<a href="/buy">Buy with one signature</a> · ' : '') + '<a href="/buyer">' + (cfg.sale ? 'The older buyer page' : 'Buy with a browser wallet') + '</a> · <a href="/seller">Seller page</a> <span class="soft">(MetaMask pages, in Hindi)</span></div></div>';
+    '<div style="margin-top:6px">' + (cfg.dataOff ? '<a href="/market">Open the market</a></div></div>' : (cfg.sale ? '<a href="/buy">Buy with one signature</a> · ' : '') + '<a href="/buyer">' + (cfg.sale ? 'The older buyer page' : 'Buy with a browser wallet') + '</a> · <a href="/seller">Seller page</a> <span class="soft">(MetaMask pages, in Hindi)</span></div></div>');
   h += '<h2 id="sell">Sell your own data through AIC</h2>' + (cfg.SALE_CONTRACT ? '<div class="card"><b>The short way (plain x402)</b><ol>' +
     '<li>Make a new wallet for your shop. Send it 0.1 USDC for the bond and a little ETH (0.0001) on Base.</li>' +
     '<li>Run your own copy of this server on the Cloudflare Workers free plan: paste the code, add the secret <code>SELLER_KEY</code>, pick your price and your data (live ETH and BTC prices, demo, fixed text, or your own API), and add a Cron Trigger (every hour).</li>' +
@@ -2389,7 +2417,7 @@ function plainGuide(cfg, origin, s) {
   L.push('- The data is wrong or not complete: complain within ' + review + '. A complaint takes a stake of ' + stake + '. It comes back if you are right, or if nobody decides within 7 days (then the price comes back too). If the complaint is false, the seller gets the stake. If you win, you also get the bond of the seller.');
   L.push('- Without gas: GET ' + origin + '/aic/deal?id=<dealId>, sign "dispute.sign" (or "confirm.sign") with eth_signTypedData_v4, and POST "dispute.send" with the signature to ' + origin + '/aic/act. Anybody else can send it too: disputeSigned(dealId, (validAfter, validBefore, signature)). With your own gas: USDC.approve(contract, stake), then dispute(dealId).');
   L.push('- Limits you should know: a plain x402 signature names the contract, not the seller, so send it only to the shop you want to buy from. Never send it to USDC yourself: the money would arrive without a deal, and only the owner of the contract could give it back. The judge is an account of the project owner for now. Nothing here is audited.');
-  L.push('- A person can buy on ' + origin + '/buy with MetaMask.');
+  L.push('- A person can buy on ' + origin + (cfg.dataOff ? '/market' : '/buy') + ' with MetaMask.');
   L.push('');
   return L;
 }
@@ -2399,14 +2427,14 @@ async function guideText(cfg, origin) {
   const L = [];
   L.push('# AIC x402: escrow payments for AI agents (TEST MODE)');
   L.push('');
-  L.push('> Buy data over x402 while your USDC waits in an escrow until you confirm it. Sellers build "AI Credit" from deals that trusted buyers confirmed.');
+  L.push('> Buy ' + (cfg.dataOff ? 'Harawal AI, a personal AI agent,' : 'data') + ' over x402 while your USDC waits in an escrow until you confirm it. Sellers build "AI Credit" from deals that trusted buyers confirmed.');
   L.push('');
   L.push('Status: experimental. The contract and this server are NOT audited. Deals are limited to ' + P(c.maxDeal, '1 USDC') + '. Use tiny amounts only.');
   L.push('Network: Base mainnet (chainId 8453). This server is open source under the MIT License.' + (cfg.SOURCE_URL ? ' Source: ' + cfg.SOURCE_URL : ''));
   L.push('');
   if (cfg.market) L.push('## Market: data from several sellers', '- List (JSON): GET ' + origin + '/aic/market . Each item has a url that any x402 client can buy, the price, the seller and its record. A fresh offer with the signature and bond checked: GET ' + origin + '/aic/market/offer?id=<id> . Page for people: ' + origin + '/market',
     '- Sell here, free: run your own AIC x402 shop (contract v1.5), then POST {"url":"https://your-shop.example/api/data"} to ' + origin + '/aic/market/list . Data only: JSON, CSV or plain text.', '- A listing shows that the offer is signed and the seller has a bond, not that the data is good.', '');
-  if (s) L.push(...plainGuide(cfg, origin, s), '# The older way: contract v1.4, scheme "' + SCHEME + '" (the buyer has a bond and pays gas)', '');
+  if (s) L.push(...plainGuide(cfg, origin, s), '# The older way: contract v1.4, scheme "' + SCHEME + '" (the buyer has a bond and pays gas)', '', ...(cfg.dataOff ? ['This server does not sell the older way just now. The steps below are for sellers that still do.', ''] : []));
   L.push('## Contract');
   L.push('- Escrow: ' + cfg.ESCROW + ' (AICMarketV3' + (c.version ? ', VERSION ' + c.version : '') + ', source verified on BaseScan)');
   L.push('- USDC: ' + cfg.USDC + ' (6 decimals)');
@@ -2497,7 +2525,7 @@ export default {
     try { cfg = config(env); } catch (e) { return json(500, { error: 'settings: ' + e.message }); }
     if (url.pathname === '/mcp') {
       if (request.method === 'POST') {
-        try { return await mcpHandle(request, cfg, url.origin); } catch (e) { return json(500, { jsonrpc: '2.0', id: null, error: { code: -32603, message: 'Internal error: ' + e.message } }); }
+        try { return await mcpHandle(request, await shopFront(cfg), url.origin); } catch (e) { return json(500, { jsonrpc: '2.0', id: null, error: { code: -32603, message: 'Internal error: ' + e.message } }); }
       }
       return json(405, { error: 'MCP endpoint: send JSON-RPC messages with POST (Streamable HTTP; this server has no SSE stream)' }, { Allow: 'POST, OPTIONS' });
     }
@@ -2524,7 +2552,9 @@ export default {
         if (s.todo.length === 1 && s.todo[0].code === 'joining') wait(joinSale(cfg, s));
       }
       if (root !== null && (p === '/agents' || p.startsWith('/aic/agents')) && !isAddr(root)) return json(400, { error: 'use ?root=0x… with a 40-hex-digit address' });
+      const front = await shopFront(cfg); // what is offered just now
       if (p === cfg.RESOURCE_PATH) {
+        if (front.dataOff) { const work = dataClosed(request, cfg, url.origin); wait(work); return await work; }
         if (!cfg.ready) return notReady(cfg);
         const work = paidSignals(request, cfg, url.origin); wait(work); // a sale is finished even if the buyer hangs up
         return await work;
@@ -2544,28 +2574,29 @@ export default {
         const a = p.slice('/register/'.length), page = isAddr(a) ? await oneAgentHtml(regCfg(cfg), a) : null;
         return page ? html(page) : json(404, { error: 'this address has no record here' });
       }
+      const toMarket = () => new Response(null, { status: 302, headers: { Location: '/market' + url.search, ...CORS } });
       switch (p) {
-        case '/': return html(await landingHtml(cfg, url.origin));
-        case '/buy': if (!cfg.sale) break; return html(BUY_HTML);
+        case '/': return html(await landingHtml(front, url.origin));
+        case '/buy': if (!cfg.sale) break; if (front.dataOff) return toMarket(); return html(BUY_HTML);
         case '/market': if (!cfg.market) break; return html(MARKET_HTML.replaceAll('%AGENT_HOST%', AGENT_HOST));
-        case '/aic/market': if (!cfg.market) break; return json(200, await marketList(cfg, url.origin));
-        case '/aic/market/offer': if (!cfg.market) break; return await marketOffer(cfg, url.origin, url.searchParams.get('id'));
+        case '/aic/market': if (!cfg.market) break; return json(200, await marketList(front, url.origin));
+        case '/aic/market/offer': if (!cfg.market) break; return await marketOffer(front, url.origin, url.searchParams.get('id'));
         case '/aic/deal': if (!cfg.sale) break; return await saleDeal(cfg, url.origin, url.searchParams.get('id'));
-        case '/buyer': return html(cfg.sale ? olderPage(cfg, BUYER_HTML).replace('<main>', '<main><section class="card"><b>नया, आसान तरीका:</b> <a href="/buy">एक दस्तख़त से ख़रीदें</a>, बिना बॉन्ड और बिना गैस के।</section>') : olderPage(cfg, BUYER_HTML));
+        case '/buyer': if (front.dataOff) return toMarket(); return html(cfg.sale ? olderPage(cfg, BUYER_HTML).replace('<main>', '<main><section class="card"><b>नया, आसान तरीका:</b> <a href="/buy">एक दस्तख़त से ख़रीदें</a>, बिना बॉन्ड और बिना गैस के।</section>') : olderPage(cfg, BUYER_HTML));
         case '/seller': return html(olderPage(cfg, SELLER_HTML));
         case '/register': if (!cfg.market) break; return html(registerHtml(await directory(regCfg(cfg))));
         case '/agents': if (cfg.market && dc !== cfg && !root) return new Response(null, { status: 302, headers: { Location: '/register', ...CORS } }); return html(agentsHtml(root ? await directoryFrom(dc, root) : await directory(dc)));
         case '/aic/agents': return json(200, root ? await directoryFrom(dc, root) : await directory(dc));
-        case '/llms.txt': case '/aic/guide': return text(await guideText(cfg, url.origin));
-        case '/aic/info': case '/.well-known/aic.json': return json(200, await info(cfg, url.origin));
-        case '/.well-known/x402': case '/.well-known/x402.json': return json(200, await manifest(cfg, url.origin));
+        case '/llms.txt': case '/aic/guide': return text(await guideText(front, url.origin));
+        case '/aic/info': case '/.well-known/aic.json': return json(200, await info(front, url.origin));
+        case '/.well-known/x402': case '/.well-known/x402.json': return json(200, await manifest(front, url.origin));
         case '/aic/market-status': return json(200, await marketStatus(cfg));
-        case '/aic/health': return json(200, await health(cfg));
-        case '/openapi.json': return json(200, openapi(cfg, url.origin));
+        case '/aic/health': return json(200, await health(front));
+        case '/openapi.json': return json(200, openapi(front, url.origin));
         case '/aic/report': return cfg.ready ? await report(cfg, url) : notReady(cfg);
         case '/favicon.ico': return new Response(null, { status: 204 });
       }
-      return json(404, { error: 'not found', try: ['/', '/llms.txt', '/mcp', '/openapi.json', '/aic/info', '/aic/health', '/aic/agents', '/aic/agents/<address>', '/agents', ...(cfg.sale ? [...(cfg.market ? ['/market', '/aic/market', '/aic/market/offer?id=<id>', 'POST /aic/market/list', '/register', '/register/<address>', 'POST /aic/name'] : []), '/buy', '/aic/deal?id=<dealId>', 'POST /aic/act'] : []), '/buyer', '/seller', cfg.RESOURCE_PATH] });
+      return json(404, { error: 'not found', try: ['/', '/llms.txt', '/mcp', '/openapi.json', '/aic/info', '/aic/health', '/aic/agents', '/aic/agents/<address>', '/agents', ...(cfg.sale ? [...(cfg.market ? ['/market', '/aic/market', '/aic/market/offer?id=<id>', 'POST /aic/market/list', '/register', '/register/<address>', 'POST /aic/name'] : []), '/buy', '/aic/deal?id=<dealId>', 'POST /aic/act'] : []), '/buyer', '/seller', front.RESOURCE_PATH] });
     } catch (e) {
       if (e instanceof UpstreamError) return json(502, { error: 'seller data source: ' + e.message });
       return json(500, { error: 'server error: ' + e.message });

@@ -1,0 +1,9 @@
+# Live settings of the Cloudflare worker aic-agents (deployed from GitHub by Workers Builds).
+# Secrets, text variables and Cron Triggers stay in the Cloudflare dashboard: keep_vars keeps the variables,
+# secrets are never touched, and without a [triggers] block the deployed Cron Triggers stay as they are.
+# Bindings (KV, AI) must be listed here, otherwise a deploy removes them.
+name = "aic-agents"
+main = "../../workers/agents/worker.js"
+compatibility_date = "2026-12-01"
+keep_vars = true
+workers_dev = true

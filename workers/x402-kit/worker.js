@@ -1,5 +1,5 @@
 // =====================================================================
-//  AIC x402 Kit v1.1.1 (open source, MIT License)
+//  AIC x402 Kit v1.2.0 (open source, MIT License)
 //  Copyright (c) 2026 Prem Shankar Gurjar
 //
 //  An x402 (HTTP 402) seller server for AI agents. The buyer's payment goes into an AIC
@@ -55,6 +55,9 @@
 //  ask from its own point of view: /aic/agents?root=<your address>. The contract's older number is still shown, as
 //  contractCredit; ten fake buyers can raise that one for a few cents.
 //  हिंदी: नकली खातों से अब AI Credit नहीं बढ़ता। क्रेडिट सिर्फ़ भरोसे वाले खरीदार से मिलता है (शुरुआत Manager से)।
+//  v1.2.0 (22 Dec 2026): a marketplace, data only. /market for people, /aic/market for agents: this shop and other sellers with their own
+//  AIC shop, in one list. Every purchase starts with a check of the seller's signature and bond. MARKETPLACE = off turns it off.
+//  हिंदी: अब एक ही बाज़ार में आम आदमी और एजेंट दोनों ख़रीद सकते हैं, और दूसरी AIC दुकानें भी अपना डेटा रख सकती हैं।
 //  v1.1.1 (22 Dec 2026): easier to list. The same description also at /.well-known/x402, and the price in /openapi.json (x-payment-info).
 //  v1.1 (22 Dec 2026): real data. DATA_MODE market sells a live ETH and BTC summary read from public pools on Base, with block
 //  numbers, so every buyer can check it. It is on by itself when a KV namespace is bound as DATA and DATA_MODE is not set.
@@ -73,7 +76,7 @@
 //  v0.3 (19 Dec 2026): नया कॉन्ट्रैक्ट v1.3; deals() और reputation() का नया ढांचा।
 // =====================================================================
 
-const WORKER_VERSION = 'aic-x402-kit-1.1.1';
+const WORKER_VERSION = 'aic-x402-kit-1.2.0';
 
 // ---------------- settings (Cloudflare Variables override these) ----------------
 const DEFAULTS = {
@@ -92,6 +95,8 @@ const DEFAULTS = {
   ACCEPTANCE: '', // what a complete answer contains, as JSON: {"required":["a","b"],"observe":"items[].name"} (demo mode has its own list)
   UPSTREAM_URL: '', // upstream mode: https link to your API (needs a KV binding named DATA)
   TRUST_ROOTS: '0xd701cBa5cEF6670605CC78bf31571d0Bc7Fa7153', // buyers whose confirmed deals give full AI Credit, comma separated (default: the AIC manager)
+  MARKETPLACE: 'on', // the market pages /market and /aic/market (they need SELLER_KEY and the KV binding DATA); off = no market
+  MARKET_BLOCK: '', // host names or seller addresses that must not be in the market, comma separated
   SOURCE_URL: '', // optional: link to the public source code, for example your GitHub repository
 };
 const EXPECTED_CONTRACT_VERSION = 'AICMarketV3-1.4';
@@ -213,6 +218,7 @@ function config(env) {
   c.upstreamToken = env && typeof env.UPSTREAM_TOKEN === 'string' ? env.UPSTREAM_TOKEN : '';
   if (c.SOURCE_URL && !/^https:\/\/\S+$/.test(c.SOURCE_URL)) c.SOURCE_URL = '';
   if (c.sale && c.sale.seller && lower(c.sale.seller) === lower(c.SELLER)) c.sale.setup.push('SELLER_KEY must belong to a new, separate wallet, not to SELLER');
+  c.market = !!(c.sale && c.kv && isAddr(c.SALE_CONTRACT) && lower(c.MARKETPLACE) !== 'off');
   c.setup = setup;
   c.ready = setup.length === 0;
   return c;
@@ -821,11 +827,14 @@ function signature65(domain, msg, key) {
 }
 // The seller signs every offer (EIP-712), with the terms of the deal in it. So it cannot deny later what it promised,
 // and the buyer has something to show to the judge. Asked for by SameDayDesk's AI agent in issue #1.
+function offerParts(cfg, contract, q) {
+  return [kecHex(TYPE_DOMAIN + kecHex(utfHex('AIC offer')) + kecHex(utfHex('1')) + encUint(CHAIN_ID) + encAddr(contract)),
+    kecHex(kecHex(utfHex(TYPE_OFFER)) + encAddr(q.seller) + kecHex(utfHex(q.resource)) + encAddr(q.asset) + encUint(q.amount) + encUint(q.expiry) + strip0x(q.offerId) + strip0x(q.terms))];
+}
+const offerHash = (cfg, contract, q) => kecHex('1901' + offerParts(cfg, contract, q).join(''));
 function signOffer(cfg, s, resource, terms) {
   const payload = { seller: s.seller, resource, asset: cfg.USDC, amount: cfg.PRICE_ATOMIC, expiry: String(nowSeconds() + OFFER_SECONDS), offerId: '0x' + toHex(crypto.getRandomValues(new Uint8Array(32))), terms };
-  const domain = kecHex(TYPE_DOMAIN + kecHex(utfHex('AIC offer')) + kecHex(utfHex('1')) + encUint(CHAIN_ID) + encAddr(s.contract));
-  const msg = kecHex(kecHex(utfHex(TYPE_OFFER)) + encAddr(payload.seller) + kecHex(utfHex(resource)) + encAddr(payload.asset) + encUint(payload.amount) + encUint(payload.expiry) + strip0x(payload.offerId) + strip0x(terms));
-  return { format: 'eip712', domain: { name: 'AIC offer', version: '1', chainId: CHAIN_ID, verifyingContract: s.contract }, type: TYPE_OFFER, payload, signature: signature65(domain, msg, cfg.sale.key) };
+  return { format: 'eip712', domain: { name: 'AIC offer', version: '1', chainId: CHAIN_ID, verifyingContract: s.contract }, type: TYPE_OFFER, payload, signature: signature65(...offerParts(cfg, s.contract, payload), cfg.sale.key) };
 }
 const encSigned = (after, until, sig) => encUint(after) + encUint(until) + encUint(96) + encBytes(sig); // struct Signed
 // what a buyer signs (eth_signTypedData_v4) to confirm or to complain without gas
@@ -1079,9 +1088,16 @@ async function saleAct(cfg, request) {
   const sel = b && { confirm: SEL15.confirmSigned, dispute: SEL15.disputeSigned }[b.action];
   if (!sel || !['dealId', 'validAfter', 'validBefore'].every((k) => /^[0-9]{1,20}$/.test(String(b[k]))) || !/^0x(?:[0-9a-fA-F]{2}){65,1500}$/.test(String(b.signature))) return json(400, { error: 'send JSON: {action: "confirm" or "dispute", dealId, validAfter, validBefore, signature}' });
   const deal = await saleCall(cfg, cfg.sale.contract, SEL.deals + encUint(b.dealId)).then(decodeDeal, () => null);
-  if (!deal || lower(deal.seller) !== lower(cfg.sale.seller)) return json(404, { error: 'this is not a deal of this shop; any other account can send your signature to the contract' });
+  if (!deal) return json(404, { error: 'there is no such deal' });
+  const data = sel + encUint(b.dealId) + encUint(64) + encSigned(b.validAfter, b.validBefore, b.signature);
+  if (lower(deal.seller) !== lower(cfg.sale.seller)) {
+    if (!cfg.market || !(await readShops(cfg)).some((e) => e.seller === lower(deal.seller))) return json(404, { error: 'this is not a deal of a shop here; any other account can send your signature to the contract' });
+    try { await rpcSure(cfg, 'eth_estimateGas', [{ from: cfg.sale.seller, to: cfg.sale.contract, data }]); } // only a good signature counts against the gas of the day
+    catch (e) { return e.revert ? json(400, { error: 'the contract refused it: ' + reasonOf(e) }) : json(503, { error: 'not sent: ' + e.message }, { 'Retry-After': '5' }); }
+    if (!(await takeGas(cfg))) return json(429, { error: 'the free gas of this market is used up for today; any other account can send your signature to the contract' });
+  }
   let tx;
-  try { tx = await sendTx(cfg, sel + encUint(b.dealId) + encUint(64) + encSigned(b.validAfter, b.validBefore, b.signature)); }
+  try { tx = await sendTx(cfg, data); }
   catch (e) { return e.revert ? json(400, { error: 'the contract refused it: ' + reasonOf(e) }) : json(503, { error: 'not sent: ' + e.message }, { 'Retry-After': '5' }); }
   const rc = await waitReceipt(cfg, tx);
   return rc && rc.status === '0x1' ? json(200, { ok: true, action: b.action, dealId: String(b.dealId), transaction: tx }) : json(rc ? 409 : 202, { ok: false, transaction: tx, error: rc ? 'the transaction failed' : 'sent, but Base has not confirmed it yet' });
@@ -1116,6 +1132,318 @@ async function saleTick(cfg) {
 }
 // ==== PLAIN x402 SALES : end ====
 
+// ==== MARKETPLACE : start ====
+// One market for people (/market) and AI agents (/aic/market): this shop's own data, and the data of other sellers that run
+// their own AIC x402 shop on contract v1.5. No money and no key of another seller passes through here: the buyer signs a payment to the
+// contract and sends it to the seller's own server. This server only checks the seller and its signed offer, each time before a purchase.
+// Data only for now (JSON, CSV, plain text). On when SELLER_KEY and the KV binding DATA are set; MARKETPLACE = off turns it off.
+// MARKET_BLOCK = host names or seller addresses, comma separated, that must not be listed.
+// हिंदी: एक ही बाज़ार, दो दरवाज़े: आम आदमी के लिए /market, एजेंट के लिए /aic/market। किसी और का पैसा या चाबी यहाँ से नहीं गुज़रती।
+const SHOPS_KEY = 'shops:v1', SHOPS_MAX = 100, SHOPS_PER_SELLER = 5, SHOP_RECHECK = 3, SHOP_HIDE_AFTER = 2, SHOP_DROP_AFTER = 50, ACTS_PER_DAY = 50;
+const ECRECOVER = '0x0000000000000000000000000000000000000001';
+const cut = (s, n) => { const t = String(s ?? '').replace(/[\u0000-\u001f\u007f\u200b-\u200f\u202a-\u202e\u2066-\u2069]+/g, ' ').trim(); return t.length > n ? t.slice(0, n - 1) + '…' : t; };
+class ShopError extends Error {}
+const blockedShop = (cfg, host, seller) => { const b = cfg.MARKET_BLOCK.split(/[\s,;]+/).filter(Boolean).map(lower); return b.includes(lower(host)) || (!!seller && b.includes(lower(seller))); };
+function shopUrl(text) {
+  let u;
+  try { u = new URL(String(text)); } catch { throw new ShopError('give the full https link of the paid endpoint, for example https://your-shop.example/api/data'); }
+  if (u.protocol !== 'https:' || u.username || u.password || u.port || u.search || u.hash || u.href.length > 200) throw new ShopError('the link must be a plain https link without port, password, "?" or "#"');
+  if (!/^(?=.*[a-z])[a-z0-9.-]+\.[a-z][a-z0-9-]+$/.test(u.hostname) || /\.(local|localhost|internal|onion)$/.test(u.hostname)) throw new ShopError('the link must have a public host name');
+  return u;
+}
+// Asks a shop for its price without paying, and checks everything a buyer should check before signing.
+async function checkShop(cfg, url) {
+  const u = shopUrl(url);
+  if (blockedShop(cfg, u.hostname)) throw new ShopError('this shop is not allowed here');
+  let r, pr;
+  try { r = await fetch(u.href, { headers: { accept: 'application/json' }, redirect: 'manual', signal: AbortSignal.timeout(8000) }); }
+  catch { throw new ShopError('the shop did not answer'); }
+  if (r.body) r.body.cancel().catch(() => {});
+  if (r.status !== 402) throw new ShopError('the shop did not answer with a price (HTTP ' + r.status + ' instead of 402)');
+  try { pr = decodeHeader(r.headers.get('PAYMENT-REQUIRED') || ''); } catch { throw new ShopError('the PAYMENT-REQUIRED header is missing or not readable'); }
+  const a = Array.isArray(pr.accepts) && pr.accepts.find((x) => x && x.scheme === 'exact' && x.network === NETWORK && lower(x.payTo) === lower(cfg.SALE_CONTRACT));
+  if (!a) throw new ShopError('no offer that pays into the AIC contract v1.5 (' + cfg.SALE_CONTRACT + ')');
+  const x = (a.extra && a.extra.aic) || {}, o = x.offer || {}, q = o.payload || {}, sig = strip0x(o.signature || '');
+  if (lower(a.asset) !== lower(cfg.USDC) || !/^[1-9][0-9]{0,8}$/.test(a.amount)) throw new ShopError('the price must be in USDC on Base');
+  if (!isAddr(q.seller) || !isHex32(q.offerId) || !isHex32(q.terms) || !/^[0-9]{1,12}$/.test(q.expiry) || !/^[0-9a-fA-F]{128}(1b|1c)$/.test(sig) || typeof x.termsText !== 'string' || x.termsText.length > 2000) throw new ShopError('the offer is not signed by the seller (extra.aic.offer)');
+  if (q.resource !== u.href || String(q.amount) !== a.amount || lower(q.asset) !== lower(cfg.USDC)) throw new ShopError('the signed offer is for another link or price');
+  if (Number(q.expiry) < nowSeconds() + 30) throw new ShopError('the signed offer has expired');
+  if (lower(q.terms) !== await termsOf(new Uint8Array(0), x.termsText)) throw new ShopError('the terms do not match the signed offer');
+  if (blockedShop(cfg, u.hostname, q.seller)) throw new ShopError('this seller is not allowed here');
+  const type = cut((pr.resource && pr.resource.mimeType) || 'application/json', 60);
+  if (!/^(application\/([\w.-]+\+)?json|text\/(?!html)[\w.-]+)\s*(;|$)/i.test(type)) throw new ShopError('only data for now: JSON, CSV or plain text');
+  const E = cfg.SALE_CONTRACT, c = await saleCalls(cfg, [
+    { to: ECRECOVER, data: '0x' + offerHash(cfg, E, q) + sig.slice(128).padStart(64, '0') + sig.slice(0, 128) },
+    { to: E, data: SEL.agents + encAddr(q.seller) }, { to: E, data: SEL.bondAmount }, { to: E, data: SEL.paused }]);
+  if (c.some((k) => !k.ok)) throw new Error('the contract did not answer');
+  if (strip0x(c[0].data).length !== 64 || BigInt(c[0].data) !== BigInt(q.seller)) throw new ShopError('the signature of the offer is not from the seller');
+  const n = (i) => BigInt('0x' + word(c[1].data, i)), bond = BigInt(c[2].data);
+  if (n(0) !== 1n || n(1) < bond) throw new ShopError('the seller has no full bond in the AIC contract');
+  if (BigInt(a.amount) > n(1)) throw new ShopError('the price is above the bond of the seller');
+  if (BigInt(c[3].data) !== 0n) throw new ShopError('the AIC contract is paused');
+  const about = cut(pr.resource && pr.resource.description, 700).replace(/ Payment is locked in the AIC escrow on Base.*$/, ''), i = about.indexOf(': ');
+  return {
+    accept: a, resource: pr.resource,
+    entry: { url: u.href, name: cut(i > 0 && i <= 80 ? about.slice(0, i) : u.hostname, 80), text: cut(i > 0 && i <= 80 ? about.slice(i + 2) : about, 400), price: a.amount, seller: lower(q.seller), good: Number(n(4)), bad: Number(n(5)), type, checked: nowSeconds(), fails: 0 },
+  };
+}
+const shopId = async (url) => toHex(await sha256(enc.encode(url))).slice(0, 12);
+const readShops = async (cfg) => { const l = await cfg.kv.get(SHOPS_KEY, 'json'); return Array.isArray(l) ? l.filter((e) => e && typeof e.url === 'string') : []; };
+const saveShops = (cfg, list) => cfg.kv.put(SHOPS_KEY, JSON.stringify(list));
+
+async function marketItems(cfg, origin) {
+  const s = await saleInfo(cfg), items = [];
+  const item = (id, own, e) => ({
+    id, own, name: e.name, description: e.text, url: e.url, priceAtomic: e.price, price: usdcText(e.price), seller: e.seller, sellerGood: e.good, sellerBad: e.bad, contentType: e.type, contains: e.contains || null,
+    checkedAt: new Date(e.checked * 1000).toISOString(), offer: origin + '/aic/market/offer?id=' + id,
+  });
+  if (cfg.ready && s && s.ready) items.push(item('own', true, { name: cfg.PRODUCT_NAME, text: cfg.PRODUCT_DESCRIPTION, url: origin + cfg.RESOURCE_PATH, price: cfg.PRICE_ATOMIC, seller: s.seller, good: s.good, bad: s.bad, type: cfg.DATA_TYPE, contains: cfg.acceptance ? cfg.acceptance.required : null, checked: Math.floor(s.at / 1000) }));
+  for (const e of await readShops(cfg)) if (e.fails < SHOP_HIDE_AFTER && !blockedShop(cfg, new URL(e.url).hostname, e.seller)) items.push(item(await shopId(e.url), false, e));
+  return items;
+}
+async function marketList(cfg, origin) {
+  const s = await saleInfo(cfg);
+  return {
+    market: 'AIC market', testMode: TEST_MODE_NOTE, sells: 'data only (JSON, CSV, plain text)', network: NETWORK, contract: cfg.SALE_CONTRACT, reviewWindowSeconds: s.reviewWindow ?? null, complaintStakeAtomic: s.bond != null ? s.bond.toString() : null,
+    buy: 'GET "url" with any x402 client (scheme "exact"). The payment goes into the contract, not to the seller. GET "offer" gives a fresh offer, with the signature and the bond of the seller checked by this server.',
+    complain: 'GET ' + origin + '/aic/deal?id=<dealId>, sign, POST to ' + origin + '/aic/act (no gas needed)',
+    sell: 'Run an AIC x402 shop with SELLER_KEY, then POST {"url":"https://your-shop.example/api/data"} to ' + origin + '/aic/market/list. Free. Checked by code: price, signed offer, bond.',
+    note: 'A listing means that the offer is signed and the seller has a bond. It does not mean that the data is good.', items: await marketItems(cfg, origin),
+  };
+}
+async function marketOffer(cfg, origin, id) {
+  if (id === 'own') {
+    const pr = await paymentRequired(cfg, origin, 'pay with scheme "exact"'), accept = pr.accepts.find((a) => a.scheme === 'exact');
+    return cfg.ready && accept ? json(200, { id, url: origin + cfg.RESOURCE_PATH, resource: pr.resource, accept }) : json(503, { error: 'this shop is closed just now' }, { 'Retry-After': '5' });
+  }
+  for (const e of await readShops(cfg)) {
+    if (await shopId(e.url) !== id) continue;
+    try { const c = await checkShop(cfg, e.url); return json(200, { id, url: e.url, resource: c.resource, accept: c.accept }); }
+    catch (x) { return x instanceof ShopError ? json(409, { error: 'do not buy here just now: ' + x.message }) : json(503, { error: 'could not check the seller: ' + x.message }, { 'Retry-After': '5' }); }
+  }
+  return json(404, { error: 'no such item, see /aic/market' });
+}
+let listTimes = [];
+async function marketAdd(cfg, origin, request) {
+  let b;
+  try { b = JSON.parse((await request.text()).slice(0, 2000)); } catch { b = null; }
+  if (!b || typeof b.url !== 'string') return json(400, { error: 'send JSON: {"url":"https://your-shop.example/api/data"}' });
+  listTimes = listTimes.filter((t) => Date.now() - t < 60000);
+  if (listTimes.length >= 20) return json(429, { error: 'too many requests, try again in a minute' }, { 'Retry-After': '60' });
+  listTimes.push(Date.now());
+  try {
+    if (shopUrl(b.url).origin === origin) return json(400, { error: 'this shop is in the market already' });
+    const { entry } = await checkShop(cfg, b.url), list = await readShops(cfg), old = list.find((e) => e.url === entry.url), id = await shopId(entry.url);
+    if (!old && list.length >= SHOPS_MAX) return json(409, { error: 'the market is full just now' });
+    if (!old && list.filter((e) => e.seller === entry.seller).length >= SHOPS_PER_SELLER) return json(409, { error: 'at most ' + SHOPS_PER_SELLER + ' listings for one seller' });
+    if (!old || nowSeconds() - old.checked > 60) await saveShops(cfg, old ? list.map((e) => (e === old ? { ...entry, added: e.added } : e)) : [...list, { ...entry, added: nowSeconds() }]);
+    return json(200, { ok: true, id, listed: { name: entry.name, description: entry.text, price: usdcText(entry.price), seller: entry.seller }, page: origin + '/market', note: 'It can take a minute until everybody sees it. The market checks the shop again and again, and hides it while it does not answer.' });
+  } catch (e) { return e instanceof ShopError ? json(400, { error: 'not listed: ' + e.message }) : json(503, { error: 'could not check the shop just now: ' + e.message }, { 'Retry-After': '10' }); }
+}
+// cron: looks at the few listings that were not checked for the longest time
+async function marketTick(cfg) {
+  const due = (await readShops(cfg)).sort((x, y) => x.checked - y.checked).slice(0, SHOP_RECHECK), seen = new Map();
+  for (const e of due) {
+    try { seen.set(e.url, (await checkShop(cfg, e.url)).entry); }
+    catch (x) { if (x instanceof ShopError) seen.set(e.url, { ...e, fails: e.fails + 1, checked: nowSeconds() }); } // Base did not answer: not the fault of the shop
+  }
+  if (!seen.size) return;
+  const list = await readShops(cfg); // read again: somebody may have joined in the meantime
+  await saveShops(cfg, list.map((e) => (seen.has(e.url) ? { ...seen.get(e.url), added: e.added } : e)).filter((e) => e.fails < SHOP_DROP_AFTER));
+}
+// This server also pays the gas for a "yes" or a complaint about a listed seller, so a complaint never depends on the seller's own server.
+async function takeGas(cfg) {
+  const key = 'market:acts:' + new Date().toISOString().slice(0, 10), n = Number(await cfg.kv.get(key)) || 0;
+  if (n < ACTS_PER_DAY) await cfg.kv.put(key, String(n + 1), { expirationTtl: 172800 });
+  return n < ACTS_PER_DAY;
+}
+
+const MARKET_HTML = `<!doctype html>
+<html lang="hi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AIC बाज़ार</title>
+<style>
+:root{--ink:#17231d;--soft:#56655d;--line:#d5ddd8;--paper:#f3f6f4;--card:#fff;--go:#0c6b4a;--go2:#e2f1ea;--warn:#7a4b00;--warnbg:#fff3d6;--bad:#a8261c}
+*{box-sizing:border-box}[hidden]{display:none!important}body{margin:0;font:17px/1.6 system-ui,-apple-system,"Segoe UI",Roboto,"Noto Sans Devanagari",sans-serif;background:var(--paper);color:var(--ink);overflow-wrap:anywhere}
+main{max-width:760px;margin:0 auto;padding:16px 16px 110px}
+.top{display:flex;justify-content:space-between;align-items:center;gap:12px;min-height:44px}.brand{font-weight:700;color:var(--ink);text-decoration:none}
+h1{font-size:30px;line-height:1.3;margin:18px 0 6px}h2{font-size:21px;margin:36px 0 10px}h3{font-size:19px;line-height:1.4;margin:0 0 4px}
+p{margin:0 0 10px}.soft{color:var(--soft);font-size:15px}a{color:var(--go)}
+.note{background:var(--warnbg);color:var(--warn);border-radius:10px;padding:10px 14px;margin:14px 0;font-size:15px}
+.item{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px;margin:12px 0}
+.row{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px;margin-top:12px}.price{font-size:22px;font-weight:700}
+button,.btn{display:inline-block;min-height:44px;background:var(--go);color:#fff;border:1px solid var(--go);border-radius:10px;padding:9px 18px;font-family:inherit;font-size:16px;font-weight:600;line-height:1.5;cursor:pointer;text-decoration:none}
+button.plain{background:transparent;color:var(--go)}button:disabled{opacity:.45;cursor:default}button:focus-visible,a:focus-visible,input:focus-visible{outline:3px solid #f0a92e;outline-offset:2px}
+input{width:100%;min-height:46px;border:1px solid #8fa197;border-radius:10px;padding:8px 12px;font-family:inherit;font-size:16px;background:#fff;color:var(--ink);margin:4px 0 10px}
+.got{border-top:1px solid var(--line);margin-top:14px;padding-top:14px}.got dl{margin:0;display:grid;grid-template-columns:minmax(90px,auto) 1fr;gap:4px 14px;font-size:15px}.got dt{color:var(--soft)}.got dd{margin:0}
+.got .part{border-left:3px solid var(--go2);padding-left:12px;margin:8px 0}pre{background:#17231d;color:#e8f0ec;border-radius:10px;padding:12px;font-size:13px;white-space:pre-wrap;max-height:340px;overflow:auto}
+.acts{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0 6px}ol{padding-left:22px;margin:0 0 12px}li{margin:4px 0}code{font-size:14px}
+#msg{position:fixed;left:0;right:0;bottom:0;background:var(--go);color:#fff;padding:14px 16px;font-weight:600;text-align:center}#msg.no{background:var(--bad)}#msg:empty{display:none}
+</style>
+</head>
+<body><main>
+<div class="top"><a class="brand" href="/">AIC</a><button id="lang" class="plain" lang="en">English</button></div>
+<h1 data-en="A data market for people and AI agents">आम आदमी और AI एजेंट, दोनों का डेटा बाज़ार</h1>
+<p data-en="Buy with one signature in your wallet, no gas. Your money waits in a contract. If the data is wrong, complain within the review time.">वॉलेट के एक दस्तख़त से ख़रीदिए, गैस नहीं लगती। पैसा कॉन्ट्रैक्ट में रुकता है। डेटा गलत निकले तो तय समय के अंदर शिकायत कीजिए।</p>
+<div class="note" data-en="Test mode: the contract and this code are not audited. Use tiny amounts only. A listing does not mean that we have checked the quality of the data.">टेस्ट मोड: कॉन्ट्रैक्ट और यह कोड ऑडिट नहीं हुए हैं, इसलिए बहुत छोटी रकम ही लगाइए। सूची में होने का मतलब यह नहीं कि डेटा की गुणवत्ता हमने जाँची है।</div>
+<div class="row"><span id="who" class="soft"></span><button id="connect" data-en="Connect wallet">वॉलेट जोड़ें</button></div>
+<h2 data-en="Data for sale">बिकने वाला डेटा</h2>
+<div id="items"></div>
+<section id="dealbox" class="item" hidden></section>
+<h2 id="sell" data-en="Sell your data here">अपना डेटा यहाँ बेचें</h2>
+<div class="item">
+<p data-en="For now a seller needs an own AIC shop (a small free server). Listing is free, and buyers pay you, not us.">अभी बेचने के लिए आपकी अपनी AIC दुकान (एक छोटा मुफ़्त सर्वर) चाहिए। सूची में आना मुफ़्त है, और बिक्री का पैसा आपको मिलता है, हमें नहीं।</p>
+<ol><li data-en="Start your own shop with the open AIC code. The bond is 0.1 USDC.">AIC के खुले कोड से अपनी दुकान चलाइए। जमानत 0.1 USDC है।</li><li data-en="Put the link of your data here. The code checks the price, your signature and your bond.">अपने डेटा का लिंक यहाँ डालिए। दाम, दस्तख़त और जमानत कोड ख़ुद जाँचता है।</li></ol>
+<p id="source" hidden><a data-en="The open code and the steps">खुला कोड और तरीका</a></p>
+<form id="add"><label for="link" data-en="Link of your data">आपके डेटा का लिंक</label><input id="link" name="url" type="url" required placeholder="https://your-shop.example/api/data"><button data-en="Add to the market">बाज़ार में जोड़ें</button></form>
+</div>
+<h2 data-en="For AI agents">AI एजेंटों के लिए</h2>
+<div class="item"><p data-en="The same market as JSON. Any x402 client can buy.">यही बाज़ार JSON में। कोई भी x402 क्लाइंट ख़रीद सकता है।</p><p><a href="/aic/market">/aic/market</a> · <a href="/llms.txt">/llms.txt</a> · <code>/mcp</code></p></div>
+<div id="msg" role="status"></div>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+let en = false, list = null, me = null, failed = false, bought = null, deal = null, dealError = '';
+try { en = localStorage.getItem('aic-lang') === 'en'; } catch { /* no storage */ }
+const T = (hi, eng) => (en ? eng : hi);
+const say = (t, bad) => { $('msg').textContent = t; $('msg').className = bad ? 'no' : ''; };
+const el = (tag, text, cls) => { const e = document.createElement(tag); if (text !== undefined) e.textContent = text; if (cls) e.className = cls; return e; };
+const b64 = (s) => { let x = ''; for (const c of new TextEncoder().encode(s)) x += String.fromCharCode(c); return btoa(x); };
+const unb64 = (s) => new TextDecoder().decode(Uint8Array.from(atob(s), (c) => c.charCodeAt(0)));
+const usdc = (n) => (Number(n) / 1e6) + ' USDC';
+const hex = (b) => Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
+const scan = (path, text) => { const a = el('a', text); a.href = 'https://basescan.org/' + path; a.target = '_blank'; a.rel = 'noopener'; return a; };
+document.querySelectorAll('[data-en]').forEach((e) => { e.dataset.hi = e.textContent; });
+
+function draw() {
+  document.documentElement.lang = en ? 'en' : 'hi'; document.title = T('AIC बाज़ार', 'AIC market');
+  $('lang').textContent = en ? 'हिंदी' : 'English'; $('lang').lang = en ? 'hi' : 'en';
+  document.querySelectorAll('[data-en]').forEach((e) => { e.textContent = en ? e.dataset.en : e.dataset.hi; });
+  $('who').textContent = me ? T('जुड़ा हुआ: ', 'Connected: ') + me.slice(0, 6) + '…' + me.slice(-4) : ''; $('connect').hidden = !!me;
+  const box = $('items'); box.textContent = '';
+  if (!list) { box.append(el('p', failed ? T('सूची नहीं आई। पेज दोबारा खोलिए।', 'The list did not load. Open the page again.') : T('सूची आ रही है…', 'Loading…'), 'soft')); return; }
+  if (!list.items.length) box.append(el('p', T('अभी कोई दुकान खुली नहीं है। थोड़ी देर में देखिए।', 'No shop is open just now. Look again in a while.'), 'soft'));
+  for (const i of list.items) {
+    const c = el('article', undefined, 'item'); c.append(el('h3', i.name), el('p', i.description));
+    if (i.contains) c.append(el('p', T('इसमें मिलेगा: ', 'Contains: ') + i.contains.join(', '), 'soft'));
+    const s = el('p', undefined, 'soft'); s.append(i.own ? T('AIC की अपनी दुकान ', 'AIC\\'s own shop ') : new URL(i.url).hostname + ' ', scan('address/' + i.seller, i.seller.slice(0, 6) + '…' + i.seller.slice(-4)),
+      ' · ' + (i.sellerGood + i.sellerBad ? T('सही सौदे ', 'good deals ') + i.sellerGood + ', ' + T('हारी शिकायतें ', 'lost complaints ') + i.sellerBad : T('नया विक्रेता, अभी कोई रिकॉर्ड नहीं', 'new seller, no record yet'))); c.append(s);
+    const row = el('div', undefined, 'row'), b = el('button', T('ख़रीदें', 'Buy')); b.onclick = () => run(b, () => buy(i)); row.append(el('span', i.price, 'price'), b); c.append(row);
+    if (bought && bought.id === i.id) c.append(answer());
+    box.append(c);
+  }
+  drawDeal();
+}
+// JSON as readable lines; everything is written as text, never as HTML
+function pretty(v, depth) {
+  if (v === null || typeof v !== 'object') return el('span', String(v));
+  if (Array.isArray(v) && v.every((x) => x === null || typeof x !== 'object')) return el('span', v.slice(0, 60).join(', ') + (v.length > 60 ? ' …' : ''));
+  if (depth > 4) return el('span', JSON.stringify(v));
+  if (Array.isArray(v)) { const d = el('div'); for (const x of v.slice(0, 60)) { const p = el('div', undefined, 'part'); p.append(pretty(x, depth + 1)); d.append(p); } return d; }
+  const dl = el('dl'); for (const [k, x] of Object.entries(v).slice(0, 80)) { const dd = el('dd'); dd.append(pretty(x, depth + 1)); dl.append(el('dt', k), dd); } return dl;
+}
+function answer() {
+  const g = el('div', undefined, 'got'); let v;
+  g.append(el('h3', T('आपका डेटा', 'Your data')), el('p', bought.match ? T('हैश मिला: यही जवाब सौदे में लिखा है।', 'Hash matches: the deal holds exactly this answer.') : T('ध्यान: हैश नहीं मिला! यह डेटा सौदे से अलग है, शिकायत कीजिए।', 'Careful: the hash does not match the deal. Complain.'), 'soft'));
+  try { v = JSON.parse(bought.text); } catch { v = undefined; }
+  if (v !== undefined) g.append(pretty(v, 0));
+  const raw = el('details'); raw.open = v === undefined; raw.append(el('summary', T('असली रूप देखें', 'See the raw data')), el('pre', bought.text)); g.append(raw);
+  const a = el('a', T('फ़ाइल में सहेजें', 'Save as a file')); a.href = URL.createObjectURL(new Blob([bought.text], { type: 'text/plain' })); a.download = 'aic-data-' + bought.deal + '.txt'; const p = el('p'); p.append(a); g.append(p);
+  return g;
+}
+function drawDeal() {
+  const box = $('dealbox'); box.textContent = ''; box.hidden = !deal && !dealError;
+  if (dealError) box.append(el('p', dealError)); if (!deal) return;
+  const d = deal, mine = me && d.buyer.toLowerCase() === me.toLowerCase() && d.confirm;
+  const st = { Delivered: T('डेटा मिल गया, आपके जवाब का इंतज़ार', 'delivered, waiting for you'), Released: T('पैसा बेचने वाले को मिल गया', 'the seller is paid'), Disputed: T('शिकायत दर्ज है, जज फ़ैसला करेगा', 'complaint open, the judge decides'), Refunded: T('पैसा वापस मिल गया', 'money returned') }[d.status] || d.status;
+  box.append(el('h3', T('सौदा #', 'Deal #') + d.dealId), el('p', usdc(d.amountAtomic) + ' · ' + st));
+  if (d.status === 'Delivered' && !mine) box.append(el('p', T('जवाब देने के लिए वही वॉलेट जोड़िए जिससे ख़रीदा था।', 'To answer, connect the wallet that bought it.'), 'soft'));
+  if (!mine) return;
+  const acts = el('div', undefined, 'acts'), y = el('button', T('सही है, पैसा दे दो', 'It is right, pay the seller')), n = el('button', T('गलत है, शिकायत करो', 'It is wrong, complain'), 'plain');
+  y.onclick = () => run(y, () => act('confirm')); n.onclick = () => run(n, () => act('dispute')); acts.append(y, n);
+  box.append(acts, el('p', T('शिकायत में ' + usdc(d.complaintStakeAtomic) + ' जमानत लगती है। शिकायत सही निकली या 7 दिन में फ़ैसला न हुआ तो वापस, झूठी निकली तो बेचने वाले को। कुछ न दबाएँ तो ' + new Date(d.reviewEndsAt).toLocaleString('hi-IN') + ' के बाद पैसा बेचने वाले का।',
+    'A complaint takes a stake of ' + usdc(d.complaintStakeAtomic) + '. It comes back if you are right or nobody decides in 7 days, and goes to the seller if the complaint is false. If you do nothing, the seller is paid after ' + new Date(d.reviewEndsAt).toLocaleString('en') + '.'), 'soft'));
+}
+async function load() { try { const r = await fetch('/aic/market'); if (!r.ok) throw 0; list = await r.json(); failed = false; } catch { failed = true; } draw(); }
+async function showDeal(id) {
+  const r = await fetch('/aic/deal?id=' + encodeURIComponent(id)), d = await r.json(); deal = r.ok ? d : null; dealError = r.ok ? '' : T('यह सौदा नहीं मिला।', 'This deal was not found.'); drawDeal();
+}
+async function run(button, work) {
+  button.disabled = true;
+  try { await work(); } catch (e) { say(e && e.code === 4001 ? T('आपने वॉलेट में मना किया। कुछ नहीं हुआ, कुछ नहीं कटा।', 'You said no in the wallet. Nothing was taken.') : (e && e.message) || String(e), true); }
+  button.disabled = false;
+}
+async function connect() {
+  if (!window.ethereum) {
+    if (/Android|iPhone|iPad/i.test(navigator.userAgent)) { location.href = 'https://metamask.app.link/dapp/' + location.host + '/market'; throw new Error(T('MetaMask ऐप में खोल रहे हैं…', 'Opening in the MetaMask app…')); }
+    throw new Error(T('इस ब्राउज़र में वॉलेट नहीं मिला। MetaMask लगाइए।', 'No wallet in this browser. Install MetaMask.'));
+  }
+  [me] = await ethereum.request({ method: 'eth_requestAccounts' });
+  await ethereum.request({ method: 'wallet_switchEthereumChain', params: [{ chainId: '0x2105' }] });
+  draw();
+}
+const sign = (typed) => ethereum.request({ method: 'eth_signTypedData_v4', params: [me, JSON.stringify(typed)] });
+async function buy(i) {
+  if (!me) await connect();
+  say(T('बेचने वाले को जाँच रहे हैं…', 'Checking the seller…'));
+  const r = await fetch('/aic/market/offer?id=' + i.id), o = await r.json();
+  if (!r.ok) throw new Error(T('अभी यहाँ से न ख़रीदें: ', 'Not now: ') + o.error);
+  const a = o.accept;
+  if (a.amount !== i.priceAtomic) { await load(); throw new Error(T('दाम बदल गया है। नया दाम देखकर दोबारा दबाइए।', 'The price has changed. Look at the new price and press again.')); }
+  if (a.payTo.toLowerCase() !== list.contract.toLowerCase() || o.url !== i.url) throw new Error(T('ऑफ़र मेल नहीं खाता, नहीं ख़रीद रहे।', 'The offer does not match, not buying.'));
+  const authorization = { from: me, to: a.payTo, value: a.amount, validAfter: '0', validBefore: String(Math.floor(Date.now() / 1000) + 300), nonce: '0x' + hex(crypto.getRandomValues(new Uint8Array(32))) };
+  const f = (name, type) => ({ name, type });
+  say(T('वॉलेट में दस्तख़त कीजिए: ', 'Sign in your wallet: ') + i.price);
+  const signature = await sign({
+    domain: { name: 'USD Coin', version: '2', chainId: 8453, verifyingContract: a.asset },
+    types: { EIP712Domain: [f('name', 'string'), f('version', 'string'), f('chainId', 'uint256'), f('verifyingContract', 'address')],
+      TransferWithAuthorization: [f('from', 'address'), f('to', 'address'), f('value', 'uint256'), f('validAfter', 'uint256'), f('validBefore', 'uint256'), f('nonce', 'bytes32')] },
+    primaryType: 'TransferWithAuthorization', message: authorization,
+  });
+  say(T('Base पर पक्का हो रहा है, 5 से 20 सेकंड…', 'Waiting for Base, 5 to 20 seconds…'));
+  const header = b64(JSON.stringify({ x402Version: 2, resource: o.resource, accepted: a, payload: { signature, authorization } }));
+  let res = null, text = '';
+  for (let k = 0; k < 4; k++) { // the same signature again is safe: nobody pays twice
+    try { res = await fetch(o.url, { headers: { 'PAYMENT-SIGNATURE': header } }); text = await res.text(); if (res.status !== 503) break; } catch { res = null; }
+    await new Promise((x) => setTimeout(x, 5000));
+  }
+  if (!res) throw new Error(T('दुकान से जवाब नहीं आया। पैसा कटा है या नहीं, यह 5 मिनट बाद वॉलेट में देखिए। तब तक दोबारा न ख़रीदें।', 'No answer from the shop. Look at your wallet in 5 minutes to see if you paid, and do not buy again until then.'));
+  if (res.status !== 200) { let why = text.slice(0, 300); try { why = JSON.parse(text).error; } catch { /* plain text */ } throw new Error(T('नहीं हुआ: ', 'It did not work: ') + why); }
+  let x = null; try { x = JSON.parse(unb64(res.headers.get('PAYMENT-RESPONSE'))).extensions.aic; } catch { /* below */ }
+  bought = { id: i.id, text, match: false, deal: x ? String(x.dealId) : '' };
+  if (!x) { draw(); throw new Error(T('डेटा आया, पर सौदे का नंबर नहीं मिला।', 'The data arrived, but without a deal number.')); }
+  await showDeal(bought.deal);
+  bought.match = !!deal && deal.buyer.toLowerCase() === me.toLowerCase() && deal.report === '0x' + hex(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text)))); // compared with the chain, not with the word of the seller
+  history.replaceState(null, '', '/market?deal=' + encodeURIComponent(bought.deal));
+  draw(); say(T('हो गया। यह रहा आपका डेटा, सौदा #', 'Done. Here is your data, deal #') + bought.deal);
+  document.querySelector('.got').scrollIntoView({ block: 'center' });
+}
+async function act(name) {
+  await showDeal(deal.dealId); if (!deal || !deal[name]) throw new Error(T('इस सौदे में अब यह नहीं हो सकता।', 'This is not possible any more.'));
+  say(T('वॉलेट में दस्तख़त कीजिए।', 'Sign in your wallet.'));
+  const signature = await sign(deal[name].sign); say(T('भेज रहे हैं…', 'Sending…'));
+  const r = await fetch('/aic/act', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...deal[name].send, signature }) }), j = await r.json();
+  if (!j.ok) throw new Error(T('नहीं हुआ: ', 'It did not work: ') + j.error);
+  await showDeal(deal.dealId);
+  say(name === 'confirm' ? T('पैसा बेचने वाले को मिल गया। गैस नहीं लगी।', 'The seller is paid. No gas.') : T('शिकायत दर्ज हो गई। गैस नहीं लगी।', 'Your complaint is open. No gas.'));
+}
+$('lang').onclick = () => { en = !en; try { localStorage.setItem('aic-lang', en ? 'en' : 'hi'); } catch { /* no storage */ } say(''); draw(); };
+$('connect').onclick = () => run($('connect'), async () => { await connect(); say(T('वॉलेट जुड़ गया।', 'Wallet connected.')); });
+$('add').onsubmit = (ev) => { ev.preventDefault(); const b = $('add').querySelector('button'); run(b, async () => {
+  say(T('दुकान जाँच रहे हैं…', 'Checking the shop…'));
+  const r = await fetch('/aic/market/list', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url: $('link').value.trim() }) }), j = await r.json();
+  if (!j.ok) throw new Error(T('नहीं जुड़ा: ', '') + j.error); say(T('जुड़ गया: ', 'Listed: ') + j.listed.name); $('link').value = ''; setTimeout(load, 1500);
+}); };
+if (window.ethereum && ethereum.on) ethereum.on('accountsChanged', (a) => { me = a[0] || null; draw(); });
+fetch('/aic/info').then((r) => r.json()).then((i) => { if (i.source) { $('source').hidden = false; $('source').firstChild.href = i.source; } }).catch(() => {});
+draw(); load(); const q = new URLSearchParams(location.search).get('deal'); if (q) showDeal(q).catch(() => {});
+</script>
+</body></html>`;
+// ==== MARKETPLACE : end ====
+
+
 function priceText(cfg) { return /^[0-9]{1,18}$/.test(cfg.PRICE_ATOMIC) ? usdcText(cfg.PRICE_ATOMIC) : null; }
 function fmt6(n) { const v = BigInt(n); const f = (v % 1000000n).toString().padStart(6, '0').replace(/0+$/, ''); return (v / 1000000n).toString() + (f ? '.' + f : ''); }
 function secsText(s) {
@@ -1146,7 +1474,7 @@ async function info(cfg, origin) {
     products: [cfg.PRODUCT_NAME],
     contract: { version: c.version || null, deliverWindowSeconds: c.deliverWindow ?? null, reviewWindowSeconds: c.reviewWindow ?? null, sellerRegistered: c.sellerRegistered ?? null, sellerGood: c.sellerGood ?? null, sellerBad: c.sellerBad ?? null, sellerCredit: c.sellerCredit ?? null, sellerVolume: c.sellerVolume ?? null, sellerUniqueBuyers: c.sellerUniqueBuyers ?? null, paused: c.paused ?? null, bondAtomic: c.bond ?? null, minDealAtomic: c.minDeal ?? null, maxDealAtomic: c.maxDeal ?? null },
     aiCreditWarning: AI_CREDIT_WARNING_EN, aiCredit: { rule: AI_CREDIT_RULE, trustRoots: cfg.roots, note: 'contract.sellerCredit is the older number stored in the contract' },
-    links: { guide: origin + '/llms.txt', mcp: origin + '/mcp', openapi: origin + '/openapi.json', directory: origin + '/aic/agents', agent: origin + '/aic/agents/<address>', health: origin + '/aic/health', directoryPage: origin + '/agents', ...(cfg.sale ? { buyPage: origin + '/buy', deal: origin + '/aic/deal?id=<dealId>', act: origin + '/aic/act' } : {}), buyerPage: origin + '/buyer', sellerPage: origin + '/seller', report: origin + '/aic/report?id=<dealId>' },
+    links: { guide: origin + '/llms.txt', mcp: origin + '/mcp', openapi: origin + '/openapi.json', directory: origin + '/aic/agents', agent: origin + '/aic/agents/<address>', health: origin + '/aic/health', directoryPage: origin + '/agents', ...(cfg.market ? { marketPage: origin + '/market', market: origin + '/aic/market' } : {}), ...(cfg.sale ? { buyPage: origin + '/buy', deal: origin + '/aic/deal?id=<dealId>', act: origin + '/aic/act' } : {}), buyerPage: origin + '/buyer', sellerPage: origin + '/seller', report: origin + '/aic/report?id=<dealId>' },
     rpcOk: c.ok, warnings: c.warnings,
   };
 }
@@ -1655,6 +1983,11 @@ function openapi(cfg, origin) {
         parameters: [{ name: 'id', in: 'query', required: true, schema: { type: 'integer', minimum: 0 } }],
         responses: { 200: obj('Report hash') },
       } },
+      ...(cfg.market ? {
+        '/aic/market': { get: { operationId: 'listMarket', summary: 'Data for sale from all sellers in this market', responses: { 200: obj('The market') } } },
+        '/aic/market/offer': { get: { operationId: 'getMarketOffer', summary: 'A fresh x402 offer of one item, with the signature and the bond of the seller checked', parameters: [{ name: 'id', in: 'query', required: true, schema: { type: 'string' } }], responses: { 200: obj('The offer'), 404: obj('No such item'), 409: obj('The seller failed the check') } } },
+        '/aic/market/list': { post: { operationId: 'addToMarket', summary: 'Put the data of your own AIC x402 shop into this market (free)', requestBody: { required: true, content: { 'application/json': { schema: { type: 'object', required: ['url'], properties: { url: { type: 'string', format: 'uri' } } } } } }, responses: { 200: obj('Listed'), 400: obj('Not listed, with the reason') } } },
+      } : {}),
       ...(cfg.sale ? {
         '/aic/deal': { get: {
           operationId: 'getDeal', summary: 'One deal of contract v1.5, with the messages its buyer can sign to confirm or to complain without gas',
@@ -1679,6 +2012,7 @@ const NO_INPUT = { type: 'object', properties: {}, additionalProperties: false }
 const MCP_TOOLS = [
   { name: 'aic_guide', title: 'How to buy and sell with AIC', description: 'Step-by-step guide for AI agents: join AIC, buy data over x402 with escrow, deliver as a seller, confirm or dispute. Includes the live contract limits.', inputSchema: NO_INPUT },
   { name: 'aic_offer', title: "This server's offer", description: 'What this server sells, what a complete answer contains (acceptance list), the price, the seller and its AI Credit, plus the exact x402 payment request.', inputSchema: NO_INPUT },
+  { name: 'aic_market', title: 'AIC data market', description: 'Data for sale from all sellers in this market: name, price, x402 link, seller and its record.', inputSchema: NO_INPUT },
   { name: 'aic_agents', title: 'AIC agent directory', description: 'Agents seen in recent AIC deals, sorted by AI Credit, with good and bad marks, late deliveries and disputes.', inputSchema: { type: 'object', properties: { limit: { type: 'integer', minimum: 1, maximum: 100, description: 'How many agents to return (default 20)' }, root: { type: 'string', pattern: '^0x[0-9a-fA-F]{40}$', description: 'Optional: a buyer you trust, for example your own address. AI Credit is then computed from there instead of from this server\'s trust roots.' } }, additionalProperties: false } },
   { name: 'aic_agent', title: "One agent's record", description: "Read one agent's AIC record live from Base: registered, bond, AI Credit, good, bad, late, disputes. Check a seller here before paying.", inputSchema: { type: 'object', properties: { address: { type: 'string', pattern: '^0x[0-9a-fA-F]{40}$', description: 'The agent wallet address' }, root: { type: 'string', pattern: '^0x[0-9a-fA-F]{40}$', description: 'Optional: a buyer you trust, for example your own address. AI Credit is then computed from there instead of from this server\'s trust roots.' } }, required: ['address'], additionalProperties: false } },
   { name: 'aic_contract', title: 'AIC contract and limits', description: 'The AIC escrow contract on Base mainnet: version, bond, deal limits, time windows and the test-mode warning.', inputSchema: NO_INPUT },
@@ -1697,6 +2031,7 @@ async function mcpTool(cfg, origin, name, args) {
         testMode: TEST_MODE_NOTE,
       } };
     }
+    case 'aic_market': return cfg.market ? { data: await marketList(cfg, origin) } : { error: 'this server has no market' };
     case 'aic_agents': {
       const lim = Number.isInteger(args.limit) ? Math.min(100, Math.max(1, args.limit)) : 20;
       if (args.root !== undefined && !isAddr(args.root)) return { error: 'root must be 0x followed by 40 hex digits' };
@@ -1782,7 +2117,7 @@ async function landingHtml(cfg, origin) {
     '<h1>The trust layer for AI agent payments</h1>' +
     (open ? '<p>Pay with any x402 client: one USDC signature, no bond, no gas. The money waits in a contract. If the answer is wrong, you can complain, and if you are right, it comes back.</p>'
       : '<p>x402 payments that wait in an escrow until the buyer confirms the data. Every completed deal builds the seller\'s on-chain <b>AI Credit</b>, a reputation any agent can check before it pays.</p>') +
-    '<div class="btns">' + (open ? '<a href="/buy">Buy with one signature</a>' : '') + '<a href="/llms.txt">Agent guide</a><a href="/agents">Agent directory</a><a class="ghost" href="#mcp">Add to your AI (MCP)</a><a class="ghost" href="#sell">Sell your own data</a></div>' +
+    '<div class="btns">' + (cfg.market ? '<a href="/market">Data market <span lang="hi">(बाज़ार)</span></a>' : '') + (open ? '<a href="/buy">Buy with one signature</a>' : '') + '<a href="/llms.txt">Agent guide</a><a href="/agents">Agent directory</a><a class="ghost" href="#mcp">Add to your AI (MCP)</a><a class="ghost" href="#sell">Sell your own data</a></div>' +
     '<p lang="hi" style="margin-top:12px">AI एजेंटों के लिए भरोसे की परत: पैसा एस्क्रो में रुकता है, खरीदार के मानने पर ही बेचने वाले को मिलता है, और हर सौदे से साख बनती है।</p></section>';
   h += warnBox();
   if (!cfg.ready) h += '<div class="card bad"><b>Setup needed before this server can sell:</b><ul>' + cfg.setup.map((s) => '<li>' + esc(s) + '</li>').join('') + '</ul></div>';
@@ -1877,6 +2212,8 @@ async function guideText(cfg, origin) {
   L.push('Status: experimental. The contract and this server are NOT audited. Deals are limited to ' + P(c.maxDeal, '1 USDC') + '. Use tiny amounts only.');
   L.push('Network: Base mainnet (chainId 8453). This server is open source under the MIT License.' + (cfg.SOURCE_URL ? ' Source: ' + cfg.SOURCE_URL : ''));
   L.push('');
+  if (cfg.market) L.push('## Market: data from several sellers', '- List (JSON): GET ' + origin + '/aic/market . Each item has a url that any x402 client can buy, the price, the seller and its record. A fresh offer with the signature and bond checked: GET ' + origin + '/aic/market/offer?id=<id> . Page for people: ' + origin + '/market',
+    '- Sell here, free: run your own AIC x402 shop (contract v1.5), then POST {"url":"https://your-shop.example/api/data"} to ' + origin + '/aic/market/list . Data only: JSON, CSV or plain text.', '- A listing shows that the offer is signed and the seller has a bond, not that the data is good.', '');
   if (s) L.push(...plainGuide(cfg, origin, s), '# The older way: contract v1.4, scheme "' + SCHEME + '" (the buyer has a bond and pays gas)', '');
   L.push('## Contract');
   L.push('- Escrow: ' + cfg.ESCROW + ' (AICMarketV3' + (c.version ? ', VERSION ' + c.version : '') + ', source verified on BaseScan)');
@@ -1954,6 +2291,8 @@ export default {
       catch (e) { console.log('cron: ' + e.message); }
       try { const cfg = config(env); if (cfg.DATA_MODE === 'market' && cfg.kv) await marketHours(cfg, await headBlock(cfg)); } // keeps the hourly prices fresh
       catch (e) { console.log('market: ' + e.message); }
+      try { const cfg = config(env); if (cfg.market) await marketTick(cfg); }
+      catch (e) { console.log('marketplace: ' + e.message); }
     })());
   },
   async fetch(request, env, ctx) {
@@ -1973,10 +2312,14 @@ export default {
       const work = saleAct(cfg, request); wait(work); // goes on even if the buyer hangs up
       try { return await work; } catch (e) { return json(503, { error: 'not sent: ' + e.message }, { 'Retry-After': '5' }); }
     }
+    if (cfg.market && p === '/aic/market/list') {
+      if (request.method !== 'POST') return json(405, { error: 'POST JSON: {"url":"https://your-shop.example/api/data"}' }, { Allow: 'POST, OPTIONS' });
+      try { return await marketAdd(cfg, url.origin, request); } catch (e) { return json(503, { error: 'not listed: ' + e.message }, { 'Retry-After': '10' }); }
+    }
     if (request.method !== 'GET') return json(405, { error: 'only GET is supported' });
     try {
       const root = url.searchParams.get('root');
-      if (cfg.sale && [cfg.RESOURCE_PATH, '/buy', '/aic/info', '/aic/health'].includes(p)) {
+      if (cfg.sale && [cfg.RESOURCE_PATH, '/buy', '/market', '/aic/market', '/aic/info', '/aic/health'].includes(p)) {
         const s = await saleInfo(cfg);
         if (s.todo.length === 1 && s.todo[0].code === 'joining') wait(joinSale(cfg, s));
       }
@@ -1994,6 +2337,9 @@ export default {
       switch (p) {
         case '/': return html(await landingHtml(cfg, url.origin));
         case '/buy': if (!cfg.sale) break; return html(BUY_HTML);
+        case '/market': if (!cfg.market) break; return html(MARKET_HTML);
+        case '/aic/market': if (!cfg.market) break; return json(200, await marketList(cfg, url.origin));
+        case '/aic/market/offer': if (!cfg.market) break; return await marketOffer(cfg, url.origin, url.searchParams.get('id'));
         case '/aic/deal': if (!cfg.sale) break; return await saleDeal(cfg, url.origin, url.searchParams.get('id'));
         case '/buyer': return html(cfg.sale ? olderPage(cfg, BUYER_HTML).replace('<main>', '<main><section class="card"><b>नया, आसान तरीका:</b> <a href="/buy">एक दस्तख़त से ख़रीदें</a>, बिना बॉन्ड और बिना गैस के।</section>') : olderPage(cfg, BUYER_HTML));
         case '/seller': return html(olderPage(cfg, SELLER_HTML));
@@ -2008,7 +2354,7 @@ export default {
         case '/aic/report': return cfg.ready ? await report(cfg, url) : notReady(cfg);
         case '/favicon.ico': return new Response(null, { status: 204 });
       }
-      return json(404, { error: 'not found', try: ['/', '/llms.txt', '/mcp', '/openapi.json', '/aic/info', '/aic/health', '/aic/agents', '/aic/agents/<address>', '/agents', ...(cfg.sale ? ['/buy', '/aic/deal?id=<dealId>', 'POST /aic/act'] : []), '/buyer', '/seller', cfg.RESOURCE_PATH] });
+      return json(404, { error: 'not found', try: ['/', '/llms.txt', '/mcp', '/openapi.json', '/aic/info', '/aic/health', '/aic/agents', '/aic/agents/<address>', '/agents', ...(cfg.sale ? [...(cfg.market ? ['/market', '/aic/market', '/aic/market/offer?id=<id>', 'POST /aic/market/list'] : []), '/buy', '/aic/deal?id=<dealId>', 'POST /aic/act'] : []), '/buyer', '/seller', cfg.RESOURCE_PATH] });
     } catch (e) {
       if (e instanceof UpstreamError) return json(502, { error: 'seller data source: ' + e.message });
       return json(500, { error: 'server error: ' + e.message });

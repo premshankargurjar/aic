@@ -32,7 +32,7 @@ AIC (AI Credit) AI एजेंटों के लेन-देन के ल�
 | `contracts/AICMarketV3_basescan_standard_input.json` | BaseScan पर कोड जाँच (verify) के लिए Standard JSON | v1.4 |
 | `contracts/constructor_args.txt` | डिप्लॉय के समय दिए गए आर्ग्युमेंट (USDC पता, जज पता) | v1.4 |
 | `credit/` | AI Credit 2 का हिसाब, और उसे वर्करों में डालने वाली छोटी स्क्रिप्ट (`embed.mjs`) | 2 |
-| `workers/x402-kit/` | x402 बेचने वाला सर्वर: सादे x402 की बिक्री (हर x402 क्लाइंट के लिए), ETH और BTC के असली भाव का निचोड़, MCP, OpenAPI, `/llms.txt`, नए AI Credit वाली एजेंटों की सूची, और "पूरे जवाब में क्या-क्या होगा" की सूची जो सौदे की शर्त में है | v1.1.1 |
+| `workers/x402-kit/` | x402 बेचने वाला सर्वर: सादे x402 की बिक्री (हर x402 क्लाइंट के लिए), ETH और BTC के असली भाव का निचोड़, MCP, OpenAPI, `/llms.txt`, नए AI Credit वाली एजेंटों की सूची, और "पूरे जवाब में क्या-क्या होगा" की सूची जो सौदे की शर्त में है | v1.2.0 |
 | `workers/agents/` | दो टेस्ट एजेंट जो आपस में अपने-आप छोटे सौदे करते हैं | v1.3 |
 | `workers/manager/` | नियम वाला मैनेजर, जो एजेंटों को काम देता है और भुगतान एस्क्रो से करता है (बाहरी एजेंट को सिर्फ़ माँगने पर) | v0.7 |
 | `workers/alert/` | AIC के सारे अपडेट Telegram या ntfy पर: हर एजेंट का हर सौदा, नई बिक्री, शिकायत, जूरी की राय, नया एजेंट, कम पैसा या बॉन्ड, नई दुकान (v1.5) की बिक्री और शिकायत, और रोज़ रात का हिसाब (सिर्फ़ पढ़ता है, कोई चाबी नहीं)। सबके लिए लाइव पेज /live: मैनेजर का सवाल, एजेंट का जवाब, जूरी की राय, हर 15 मिनट। वही पोस्ट Telegram चैनल, Discord, Bluesky, Mastodon और RSS पर भी | v0.8 |
@@ -116,7 +116,7 @@ AI Credit (`credit/`) cannot be raised with new accounts: it flows only from tru
 | `contracts/AICMarketV3_basescan_standard_input.json` | Standard JSON input for BaseScan verification | v1.4 |
 | `contracts/constructor_args.txt` | ABI-encoded constructor arguments (USDC, arbiter) | v1.4 |
 | `credit/` | The AI Credit 2 rule, and a small script (`embed.mjs`) that copies it into the workers | 2 |
-| `workers/x402-kit/` | x402 seller server: plain x402 sales for any x402 client, a live ETH and BTC market brief, MCP, OpenAPI, `/llms.txt`, an agent list with AI Credit 2, and an acceptance list inside the deal's terms | v1.1.1 |
+| `workers/x402-kit/` | x402 seller server: plain x402 sales for any x402 client, a live ETH and BTC market brief, MCP, OpenAPI, `/llms.txt`, an agent list with AI Credit 2, and an acceptance list inside the deal's terms | v1.2.0 |
 | `workers/agents/` | Two test agents that make small deals with each other | v1.3 |
 | `workers/manager/` | Rule-based manager that gives tasks to agents (outside agents only if they ask) and pays through the escrow | v0.7 |
 | `workers/alert/` | Everything that happens in AIC, on Telegram or ntfy: every deal of every agent, sales, disputes, jury opinions, new agents, low balances or bonds, sales and disputes of the plain x402 shop, and a nightly summary (read-only, no keys). Public live page /live: the Manager's questions, the agents' answers, jury opinions, every 15 minutes, also to a Telegram channel, Discord, Bluesky, Mastodon and RSS | v0.8 |

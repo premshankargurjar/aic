@@ -122,7 +122,7 @@ const sig = { VERSION: 'VERSION()', dealsCount: 'dealsCount()', deals: 'deals(ui
 ok(Object.keys(SEL).length === Object.keys(sig).length && Object.entries(sig).every(([k, s]) => textHash(s).slice(0, 10) === SEL[k]), 'function selectors match keccak256');
 const mgrSrc = fs.readFileSync('workers/manager/worker.js', 'utf8');
 const at = mgrSrc.indexOf('const TASK_LIST = ['), TASKS = new Function(mgrSrc.slice(at, mgrSrc.indexOf('];', at) + 2) + 'return TASK_LIST')();
-ok(TASKS.length === 10 && TASKS.every((t) => CHECKLISTS[t.title] && textHash(taskText(t)).slice(0, 10) === CHECKLISTS[t.title].h), 'every manager task has a question list made for exactly that text');
+ok(TASKS.length === 30 && TASKS.filter((t) => CHECKLISTS[t.title]).length === 3 && TASKS.every((t) => !CHECKLISTS[t.title] || textHash(taskText(t)).slice(0, 10) === CHECKLISTS[t.title].h), 'older tasks that stay keep their question lists; newer ones use the general questions');
 ok(Object.values(CHECKLISTS).every((l) => { const keys = l.q.map((q) => q.key), basic = l.q.filter((q) => !q.strictOf); return new Set(keys).size === keys.length && basic.length >= 4 && l.q.every((q) => !q.strictOf || basic.some((b) => b.key === q.strictOf)) && (!l.q.some((q) => q.strictOf) || l.word); }), 'question lists are well formed');
 ok([...real.values()].every((d) => checkRules(d.result, d.rules).ok && !ORDER_SIGNS.some((re) => re.test(d.result))), 'real answers keep the rules and none looks like an order to the judge');
 
@@ -371,7 +371,7 @@ kv.set(BOOK_KEY, JSON.stringify({ ...book, escrow: '0x' + '12'.repeat(20) })); o
 { const hi = 'बेचने वाला बॉन्ड जमा करता है और खरीदार एक दस्तख़त से भुगतान करता है। पैसा कॉन्ट्रैक्ट में रुकता है और एक दिन तक शिकायत हो सकती है। दोनों जोड़ियाँ मौजूद हों तो जवाब पूरा माना जाता है। अंत में रकम उसी पक्ष को मिलती है जिसकी बात सही निकले। '.repeat(3).trim();
   const en = 'Any x402 client can buy from the shop with one signature on Base. The money waits in a contract for one day. Nothing here is audited yet, so please use tiny amounts only. '.repeat(2).trim();
   let id = 60, good = true, bad = true; const basic = (l) => l.q.filter((q) => !q.strictOf);
-  for (const t of TASKS) {
+  for (const t of TASKS.filter((x) => CHECKLISTS[x.title])) {
     const lang = t.lang || 'hi', result = lang === 'en' ? en : lang === 'both' ? hi.slice(0, 220) + '\n\n' + en.slice(0, 220) : hi, rules = { lang, maxWords: t.maxWords || 350 }, l = CHECKLISTS[t.title];
     for (const yes of [true, false]) {
       newDay(); reset(); id++; addJob(id, { ...real.get(22), title: t.title, task: t.task, rules, result });

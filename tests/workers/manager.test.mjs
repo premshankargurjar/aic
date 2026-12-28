@@ -6,7 +6,7 @@ const KM = k(0x1111n), KA = k(0x2222n), KB = k(0x3333n);
 const M = addressOf(parseKey(KM)), A = addressOf(parseKey(KA)), B = addressOf(parseKey(KB));
 const X = '0x' + 'ab'.repeat(20), Y = '0x' + 'cd'.repeat(20), O = '0x' + '01'.repeat(20), J = '0x' + '02'.repeat(20);
 const JD = '0xd5c7' + '53'.repeat(16) + '16e0', ACC1 = '0xee21ce7b6b7f123a2241eb17216afec89e8c9f48'; // JD: judge fixed when the deal was made
-const ESC = '0x6611f74ccc619555c7e5f1249919d30b3d3889db', USDC = '0x833589fcd6edb6e08f4c7c32d4f71b54bda02913', MC = '0xca11bde05977b3631167028862be2a173976ca11';
+const ESC = '0xfc00fdb8d2fa5632a7c1adbb341ec5ee8ecc2918', U16 = 1600000, USDC = '0x833589fcd6edb6e08f4c7c32d4f71b54bda02913', MC = '0xca11bde05977b3631167028862be2a173976ca11';
 const W = (x) => BigInt(x).toString(16).padStart(64, '0');
 const Aw = (a) => a.slice(2).padStart(64, '0');
 const strEnc = (s) => { const h = Buffer.from(s).toString('hex'); return '0x' + W(32) + W(s.length) + h.padEnd(64, '0'); };
@@ -17,7 +17,8 @@ const setAg = (a, o) => { agents[a] = Object.assign({ registered: 1, bond: 10000
 [M, A, B, X, Y].forEach((a) => setAg(a, {})); agents[Y].bad = 2; agents[A].credit = 1234; agents[A].good = 3;
 const regLogs = [M, A, B, X, Y].map((a, i) => ({ topics: ['0x6f3bf3fa84e4763a43b3d23f9d79be242d6d5c834941ff4c1111b67469e1150c', '0x' + Aw(a)], blockNumber: '0x' + (LATEST - 5000 + i).toString(16) }));
 let deals = [];
-const OLD14 = '0x0eb23b8c8248d578b3cee7acafb5d0b0d5f4c391'; let oldBond = 0, oldOpen = 0, usdcM = 500000, allowM = 10 ** 6;
+const OLD14 = '0x0eb23b8c8248d578b3cee7acafb5d0b0d5f4c391', OLD15 = '0x6611f74ccc619555c7e5f1249919d30b3d3889db'; let usdcM = 500000, allowM = 10 ** 6, allowOld = 0, oldDeals = []; const oldAg = {};
+const confirmed = (list, b, s) => list.filter((d) => d.buyer === b && d.seller === s && d.status === 4 && !d.resolveBy).length;
 let trDown = false, trPage = 1000, logsDown = false; // switches for the fake services
 const calls = { getLogs: [], est: [], sent: 0 };
 const dealHex = (d) => '0x' + Aw(d.buyer) + Aw(d.seller) + W(d.amount) + d.terms.slice(2) + d.report.slice(2) + W(d.createdAt) + W(d.deliverBy) + W(d.reviewBy) + W(d.resolveBy) + W(86400) + W(86400) + W(d.status);
@@ -34,17 +35,27 @@ function ethCall(to, data) {
       for (const t of tuples) { head += W(off); body += t; off += t.length / 2; }
       return '0x' + W(32) + W(n) + head + body; }
     return '0x'; }
-  if (to === USDC) { if (sel === SEL.balanceOf) return '0x' + W(addr === M ? usdcM : 500000); if (sel === SEL.allowance) return '0x' + W(addr === M ? allowM : 10n ** 6n); }
-  if (to === OLD14) { if (sel === SEL.agents) return '0x' + W(oldBond ? 1 : 0) + W(oldBond) + W(0).repeat(4) + W(oldOpen) + W(0).repeat(2); throw new Error('only agents() is read on v1.4'); }
+  if (to === USDC) { if (sel === SEL.balanceOf) return '0x' + W(addr === M ? usdcM : 500000); if (sel === SEL.allowance) return '0x' + W(addr === M ? (arg.endsWith(OLD15.slice(2)) ? allowOld : allowM) : agents[addr] && agents[addr].allow !== undefined ? agents[addr].allow : 10n ** 6n); }
+  if (to === OLD15) { // the older contract, with its own deals and records
+    if (sel === SEL.dealsCount) return '0x' + W(oldDeals.length);
+    if (sel === SEL.agents) { const g = oldAg[addr] || {}; return '0x' + [g.registered || 0, g.bond || 0, 0, g.volume || 0, g.good || 0, g.bad || 0, g.open || 0, 0, g.buyers || 0].map(W).join(''); }
+    if (sel === SEL.agentExtra) { const g = oldAg[addr] || {}; return '0x' + W(0) + W(g.late || 0) + W(0); }
+    if (sel === SEL.dealArbiter) return '0x' + Aw(JD); if (sel === SEL.stakeFor) return '0x' + W(100000);
+    if (sel === '0x201aa6b5') return '0x' + W(confirmed(oldDeals, addr, '0x' + arg.slice(88, 128)));
+    if (sel === SEL.deals) { const d = oldDeals[Number(BigInt('0x' + arg))]; if (!d) throw Object.assign(new Error('no deal'), { revert: true }); return dealHex(d); }
+    throw new Error('not read on v1.5: ' + sel);
+  }
   if (to === ESC) {
-    if (sel === SEL.VERSION) return strEnc('AICMarketV3-1.5');
+    if (sel === SEL.VERSION) return strEnc('AICMarketV3-1.6');
+    if (sel === '0x201aa6b5') return '0x' + W(confirmed(deals, addr, '0x' + arg.slice(88, 128)));
+    if (sel === SEL.stakeFor) return '0x' + W(Math.max(1, Math.floor(deals[Number(BigInt('0x' + arg))].amount / 10)));
     if (sel === SEL.owner) return '0x' + Aw(O); if (sel === SEL.arbiter) return '0x' + Aw(J);
     if (sel === SEL.paused) return '0x' + W(0); if (sel === SEL.dealsCount) return '0x' + W(deals.length);
     if (sel === SEL.bondAmount) return '0x' + W(100000); if (sel === SEL.deliverWindow || sel === SEL.reviewWindow) return '0x' + W(86400);
     if (sel === SEL.agents) { const g = agents[addr] || { registered: 0, bond: 0, credit: 0, volume: 0, good: 0, bad: 0, open: 0, lost: 0, buyers: 0 }; return '0x' + [g.registered, g.bond, g.credit, g.volume, g.good, g.bad, g.open, g.lost, g.buyers].map(W).join(''); }
     if (sel === SEL.dealArbiter) return '0x' + Aw(JD);
     if (sel === SEL.agentExtra) { const e = extra[addr] || { disputes: 0, late: 0, ls: 0 }; return '0x' + W(e.disputes) + W(e.late) + W(e.ls); }
-    if (sel === SEL.deals) { const d = deals[Number(BigInt('0x' + arg))]; return d ? dealHex(d) : '0x'; }
+    if (sel === SEL.deals) { const d = deals[Number(BigInt('0x' + arg))]; if (!d) throw Object.assign(new Error('no deal'), { revert: true }); return dealHex(d); }
   }
   throw new Error('unknown call ' + to + ' ' + sel);
 }
@@ -60,7 +71,7 @@ globalThis.fetch = async (url, opt) => {
       if (trDown) return new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, error: { code: 429, message: 'monthly capacity limit exceeded' } }), { status: 429 });
       const all = regLogs.map((l) => ({ from: '0x' + l.topics[1].slice(26), to: ESC, blockNum: l.blockNumber })).filter((t) => parseInt(t.blockNum, 16) >= calls.trFrom);
       const at = p[0].pageKey ? Number(p[0].pageKey) : 0; res = { transfers: all.slice(at, at + trPage) }; if (at + trPage < all.length) res.pageKey = String(at + trPage); break; }
-    case 'eth_call': res = ethCall(p[0].to, p[0].data); break;
+    case 'eth_call': try { res = ethCall(p[0].to, p[0].data); } catch (e) { if (!e.revert) throw e; return Response.json({ jsonrpc: '2.0', id: 1, error: { code: 3, message: 'execution reverted: ' + e.message } }); } break;
     case 'eth_getBalance': res = '0x' + (10n ** 15n).toString(16); break;
     case 'eth_getTransactionCount': res = '0x5'; break;
     case 'eth_getLogs': { calls.getLogs.push(p[0]); if (logsDown) return new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, error: { code: -32001, message: "You've reached the usage limit for your current plan. To continue, please upgrade" } }), { status: 200 }); if (String(url).includes('alchemy')) return new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, error: { code: 35, message: 'Under the Free tier plan, you can make eth_getLogs requests with up to a 10 block range' } })); const f = parseInt(p[0].fromBlock, 16), t = parseInt(p[0].toBlock, 16);
@@ -94,10 +105,10 @@ ok(!kv.has('v15:registry') && !calls.put && !calls.tr && !calls.getLogs.length, 
 await scan();
 ok(calls.getLogs.length === 0 && calls.tr === 1, 'transfers are enough, events are not read');
 html = await (await get('/')).text();
-ok(html.includes('aic-manager-1.2'), 'footer version');
+ok(html.includes('aic-manager-1.3'), 'footer version');
 ok(html.includes('एस्क्रो में जमा बॉन्ड') && !html.includes('मुफ़्त सेवा'), 'page says where the list comes from, no error note');
 ok(html.includes('कैसे जुड़ें / How to join') && html.includes('0.1 USDC बॉन्ड'), 'how to join section');
-ok(html.includes('रजिस्टर्ड सभी एजेंट (5)'), 'agents count 5');
+ok(html.includes('AIC के सभी एजेंट (5)'), 'agents count 5');
 ok(html.includes(checksum(X)) && html.includes(checksum(Y)), 'outside full addresses');
 ok(html.includes('शिकायतें हार चुका'), 'Y skipped reason shown');
 ok(html.includes('यह ख़ुद मैनेजर है'), 'manager no work');
@@ -136,7 +147,7 @@ deals.push({ buyer: M, seller: X, amount: 5000, terms: pend.taskHash, report: '0
 const nEst = calls.est.length;
 html = await (await worker.fetch(new Request('https://m.example/run', { method: 'POST' }), env, ctx)).text();
 ok(html.includes('बाहरी एजेंट') && calls.est.length === nEst, 'waits for outside, no tx');
-ok(kv.has('v15:job:1'), 'job bound');
+ok(kv.has('v15:job:1600001') && !kv.has('v15:job:1'), 'job bound, under a number that no deal of v1.5 has');
 const jt = await (await get('/api/tasks')).json();
 const t1 = jt.tasks.find((t) => t.dealId === 1);
 ok(t1 && t1.termsMatch === true && t1.rules.maxWords > 0, 'api tasks termsMatch');
@@ -154,13 +165,13 @@ ok(s.ok === false, 'bad json');
 // 6) review -> confirm (rules of task 1? depends) 
 html = await (await worker.fetch(new Request('https://m.example/run', { method: 'POST' }), env, ctx)).text();
 const e2 = calls.est[calls.est.length - 1];
-const job1 = JSON.parse(kv.get('v15:job:1'));
+const job1 = JSON.parse(kv.get('v15:job:1600001'));
 console.log('plan after submit:', html.match(/अगला ट्रांजैक्शन:<\/b>[^<]*|रुके हैं:<\/b>[^<]*/)?.[0]?.slice(0, 200), 'rules', JSON.stringify(job1.rules), 'verdict', JSON.stringify(job1.verdict));
 ok(e2.from === M && (e2.data.startsWith(SEL.confirm) || e2.data.startsWith(SEL.dispute)), 'manager confirm/dispute after submit');
 // 7) no text near end -> dispute
 deals.push({ buyer: M, seller: X, amount: 5000, terms: pend.taskHash, report: '0x' + '33'.repeat(32), createdAt: NOW - 86000, deliverBy: NOW - 100, reviewBy: NOW + 600, resolveBy: 0, status: 2 });
 deals[1].status = 4;
-kv.set('v15:job:2', JSON.stringify({ dealId: 2, title: 't', task: 'x', taskHash: pend.taskHash, worker: X, txs: [] }));
+kv.set('v15:job:1600002', JSON.stringify({ dealId: 1600002, title: 't', task: 'x', taskHash: pend.taskHash, worker: X, txs: [] }));
 await worker.fetch(new Request('https://m.example/run', { method: 'POST' }), env, ctx);
 const e3 = calls.est[calls.est.length - 1];
 ok(e3.data.startsWith(SEL.dispute) && e3.data.endsWith(W(2)), 'dispute when text missing');
@@ -235,8 +246,54 @@ logsDown = false;
 // 10d) nothing saved yet and every service down -> still works with own agents
 kv.delete('v15:registry'); kv.delete('v15:pending'); trDown = true; logsDown = true;
 html = await (await get('/')).text();
-ok(html.includes('रजिस्टर्ड सभी एजेंट') && html.includes(checksum(A)), 'fallback list from roles/deals');
+ok(html.includes('AIC के सभी एजेंट') && html.includes(checksum(A)), 'fallback list from roles/deals');
 trDown = false; logsDown = false;
+{ // ---------- v1.3: the move from v1.5 to v1.6 ----------
+  const keep = { deals, agents: structuredClone(agents), kv: new Map(kv) }; kv.clear(); deals = []; oldDeals = []; NOW_SHIFT(); NOW += 90000; trDown = false; logsDown = false; usdcM = 500000; allowM = 10 ** 6; allowOld = 0;
+  const run1 = async (e = {}) => { const n = calls.est.length; await cron({ ...env, OUTSIDE_WORKERS: '', ...e }); return calls.est.slice(n); }, page = async (path = '/') => (await get(path)).text(), J = (k) => JSON.parse(kv.get(k) || 'null');
+  const old = (seller, o = {}) => oldDeals.push({ buyer: M, seller, amount: 5000, terms: '0x' + '11'.repeat(32), report: '0x' + '22'.repeat(32), createdAt: NOW - 90000, deliverBy: NOW - 3000, reviewBy: NOW - 2000, resolveBy: 0, status: 4, ...o }) - 1;
+  // as on 28 Dec: A and B still have their bond on v1.5, the manager has an open complaint there about its last deal
+  for (const a of [A, B]) { setAg(a, { registered: 0, bond: 0, allow: 0 }); oldAg[a] = { registered: 1, bond: 100000, good: 3, volume: 15000 }; } setAg(X, {}); oldAg[X] = { registered: 0, bond: 0, good: 2, bad: 1, late: 1 };
+  for (const s of [A, X, X, B]) old(s); const hot = old(X, { status: 3, reviewBy: NOW - 1000, resolveBy: NOW + 300000 });
+  let e; const steps = [], apply = (t) => { const a = t.from; if (t.to === OLD15 && t.data === SEL.unregister) oldAg[a] = { ...oldAg[a], registered: 0, bond: 0 }; else if (t.to === USDC) agents[a].allow = Number(BigInt('0x' + t.data.slice(74))); else if (t.data === SEL.register) Object.assign(agents[a], { registered: 1, bond: 100000, allow: 0 }); };
+  for (let i = 0; i < 6; i++) { e = await run1({ OUTSIDE_WORKERS: X }); if (e.length !== 1) break; steps.push((e[0].from === A ? 'A' : e[0].from === B ? 'B' : '?') + (e[0].to === OLD15 ? '-out' : e[0].to === USDC ? '-ok' + Number(BigInt('0x' + e[0].data.slice(74))) + (e[0].data.includes(ESC.slice(2)) ? '' : '!') : '-in')); apply(e[0]); }
+  ok(steps.join(' ') === 'A-out B-out A-ok100000 A-in B-ok100000 B-in', 'both workers leave v1.5 and join v1.6, one step a turn, with permission for exactly the bond: ' + steps.join(' '));
+  e = await run1({ OUTSIDE_WORKERS: X }); ok(e.length === 1 && e[0].to === ESC && e[0].data.startsWith(SEL.createDeal), 'a complaint on v1.5 does not stop the work on v1.6');
+  ok((await (await get('/api/jobs')).json()).escrow === ESC && (await page()).includes('0x6611f74ccc619555c7e5f1249919d30b3d3889db'), 'both contracts are named');
+  // the same numbers in both contracts: the texts never meet
+  const p = J('v15:pending'); while (deals.length < hot) deals.push({ buyer: '0x' + '77'.repeat(20), seller: Y, amount: 5000, terms: '0x' + '00'.repeat(32), report: '0x' + '00'.repeat(32), createdAt: NOW - 100, deliverBy: NOW + 80000, reviewBy: NOW + 80000, resolveBy: 0, status: 4 });
+  kv.set('v15:job:' + hot, JSON.stringify({ dealId: hot, title: 'पुराना काम', task: 'x', worker: X, txs: [], result: 'पुराना जवाब' }));
+  deals.push({ buyer: M, seller: p.worker, amount: 5000, terms: p.taskHash, report: '0x' + '00'.repeat(32), createdAt: NOW, deliverBy: NOW + 86000, reviewBy: 0, resolveBy: 0, status: 1 });
+  await scan({ ...env, OUTSIDE_WORKERS: X }); ok(J('v15:job:' + (U16 + hot)).title === p.title && J('v15:job:' + hot).title === 'पुराना काम', 'deal ' + hot + ' of v1.6 does not touch deal ' + hot + ' of v1.5');
+  let html = await page(); ok(html.includes('काम #' + hot + ': ' + p.title) && html.includes('काम #' + hot + ' (पुराना v1.5): पुराना काम'), 'the page shows the real number and says which contract');
+  const tasks = (await (await get('/api/tasks')).json()).tasks; ok(tasks.length === 1 && tasks[0].dealId === hot && tasks[0].escrow === ESC, 'the task names its contract');
+  // nobody decides: after 7 days the money comes back from v1.5, by its real number there
+  deals[hot].status = 4; oldDeals[hot].resolveBy = NOW - 10; e = await run1(); ok(e.length === 1 && e[0].to === OLD15 && e[0].from === M && e[0].data === SEL.refundAfterNoDecision + W(hot), 'the judge stayed silent: refund on v1.5'); oldDeals[hot].status = 5;
+  // an answer that was still open on v1.5 is reviewed and paid there; /api/submit finds the right contract by the hash
+  const text = 'एआईसी में पैसा कॉन्ट्रैक्ट में रुकता है और काम सही होने पर ही मिलता है। '.repeat(5), late = old(X, { status: 2, report: textHash(text), createdAt: NOW - 100, reviewBy: NOW + 80000 });
+  kv.set('v15:job:' + late, JSON.stringify({ dealId: late, title: 'अधूरा काम', task: 'x', taskHash: '0x' + '11'.repeat(32), worker: X, rules: { lang: 'hi', maxWords: 300 }, txs: [] }));
+  while (deals.length <= late) deals.push({ buyer: M, seller: X, amount: 5000, terms: '0x' + '00'.repeat(32), report: '0x' + '44'.repeat(32), createdAt: NOW - 100, deliverBy: NOW + 80000, reviewBy: NOW + 80000, resolveBy: 0, status: 4 });
+  ok((await (await post('/api/submit', { dealId: late, text, escrow: ESC })).json()).ok === false, 'the contract given is the one that counts');
+  let s = await (await post('/api/submit', { dealId: late, text })).json(); ok(s.ok === true && J('v15:job:' + late).result === text, 'an older agent without "escrow": found by the hash ' + JSON.stringify(s));
+  e = await run1(); ok(e.length === 1 && e[0].to === OLD15 && e[0].data === SEL.confirm + W(late), 'paid on v1.5'); oldDeals[late].status = 4;
+  // a complaint about an old deal needs the old stake, and permission for the old contract only
+  const wrong = old(B, { status: 2, reviewBy: NOW + 80000 }); allowOld = 0; e = await run1(); ok(e.length === 1 && e[0].to === USDC && e[0].data === SEL.approve + Aw(OLD15) + W(100000), 'stake of v1.5: exactly 0.1, for that contract');
+  allowOld = 100000; e = await run1(); ok(e.length === 1 && e[0].to === OLD15 && e[0].data === SEL.dispute + W(wrong), 'then the complaint there'); oldDeals[wrong].status = 4;
+  // one record: marks and credit of both contracts
+  const ag = async () => (await (await get('/api/agents')).json()).agents.find((a) => a.address === checksum(X)); setAg(X, { bad: 0, good: 1 });
+  let x = await ag(); ok(x.good === 3 && x.bad === 1 && x.late === 1, 'good, bad and late of both contracts: ' + [x.good, x.bad, x.late]);
+  // v1.5: two good jobs (5000 + 2500), a lost complaint halves that, a third good job (1666). v1.6: the fourth with the same buyer counts a quarter (1250)
+  const counted = [oldDeals, deals].map((l) => l.filter((d) => d.buyer === M && d.seller === X && d.status === 4).length);
+  ok(counted.join() === '3,1' && Number(x.credit) === Math.floor(7500 / 2) + 1666 + 1250, 'AI Credit goes on from v1.5: ' + x.credit);
+  setAg(X, { bad: 1 }); x = await ag(); ok(x.bad === 2 && x.getsTasks === false && /2 शिकायतें हार चुका/.test(x.reason), 'moving does not wash off a bad mark');
+  // who is still on v1.5 only gets no work and the page says why; a price above the bond is never sent
+  setAg(X, { registered: 0, bond: 0 }); oldAg[X] = { registered: 1, bond: 100000 }; x = await (await worker.fetch(new Request('https://m.example/api/agents'), { ...env, OUTSIDE_WORKERS: X }, ctx)).json(); ok(/अभी पुराने v1.5 में है/.test(x.agents.find((a) => a.address === checksum(X)).reason), 'not moved yet');
+  kv.delete('v15:pending'); NOW += 90000; e = await run1({ JOB_AMOUNT: '200000' }); ok(e.length === 0, 'no job above the bond of the agents');
+  // the list of agents known from v1.5 is kept
+  kv.set('v15:registry', JSON.stringify({ v: 2, escrow: OLD15, list: [M, A, B, X, Q], at: NOW, logFrom: 1, logTo: 2, span: 9000, tfTo: 5, src: ['transfers'], err: null, logMore: false })); await scan(); const rg = J('v15:registry');
+  ok(rg.escrow === ESC && rg.list.includes(Q) && calls.trFrom === 0, 'the register starts on the new contract and forgets nobody');
+  deals = keep.deals; oldDeals = []; for (const k of Object.keys(oldAg)) delete oldAg[k]; for (const [a, g] of Object.entries(keep.agents)) agents[a] = g; kv.clear(); for (const [k, v] of keep.kv) kv.set(k, v);
+}
 console.log('pass', pass, 'fail', fail);
 const all = (await (await get('/')).text()) + JSON.stringify(await (await get('/api/agents')).json()) + JSON.stringify(await (await get('/api/tasks')).json()) + JSON.stringify(await (await get('/api/jobs')).json());
 ok(![KM, KA, KB].some((x) => all.includes(x.slice(2))), 'no keys in output');
@@ -264,19 +321,19 @@ q = await planAt(2450, { MAX_JOBS_PER_DAY: '36', DAILY_BUDGET_CENTS: '1' }); ok(
 deals = [{ buyer: M, seller: A, amount: 5000, terms: '0x' + '33'.repeat(32), report: '0x' + '00'.repeat(32), createdAt: NOW - 60, deliverBy: NOW + 86340, reviewBy: 0, resolveBy: 0, status: 1 }];
 let pl = (await (await get('/api/jobs')).json()).plan; ok(pl.type === 'wait' && pl.note.includes('अभी-अभी बना है') && !pl.note.includes('नहीं मिला'), 'new deal: says that the text is on its way');
 deals[0].createdAt = NOW - 700; pl = (await (await get('/api/jobs')).json()).plan; ok(pl.note.includes('KV में नहीं मिला'), 'ten minutes later: says that the text is missing');
-// ---------- v0.7: contract v1.5 ----------
+// ---------- joining and complaints ----------
 {
   const run1 = async (e = {}) => { const n = calls.est.length; await cron({ ...env, OUTSIDE_WORKERS: '', ...e }); return calls.est.slice(n); };
   trDown = false; logsDown = false; deals.forEach((d) => { if (d.status < 4) d.status = 4; }); kv.delete('v15:pending'); NOW_SHIFT(); NOW += 90000;
-  agents[M].registered = 0; agents[M].bond = 0; oldBond = 100000; oldOpen = 1;
+  agents[M].registered = 0; agents[M].bond = 0; oldAg[M] = { registered: 1, bond: 100000, open: 1 };
   let e = await run1(); ok(e.length === 1 && e[0].to === ESC && e[0].data.startsWith(SEL.createDeal), 'the manager buys without being registered');
-  kv.delete('v15:pending'); oldOpen = 0; e = await run1(); ok(e.length === 1 && e[0].from === M && e[0].to === OLD14 && e[0].data === SEL.unregister, 'its bond on v1.4 comes back once nothing is open there');
-  oldBond = 0; agents[B].registered = 0; e = await run1(); ok(e.length === 1 && e[0].from === B && e[0].data === SEL.register, 'a worker joins v1.5 by itself'); agents[B].registered = 1;
-  e = await run1({ ESCROW: OLD14 }); ok(e.length === 1 && e[0].to === ESC, 'the old address in the settings is not used'); kv.delete('v15:pending');
+  kv.delete('v15:pending'); oldAg[M].open = 0; e = await run1(); ok(e.length === 1 && e[0].from === M && e[0].to === OLD15 && e[0].data === SEL.unregister, 'its bond on v1.5 comes back once nothing is open there');
+  delete oldAg[M]; agents[B].registered = 0; e = await run1(); ok(e.length === 1 && e[0].from === B && e[0].to === ESC && e[0].data === SEL.register, 'a worker joins v1.6 by itself'); agents[B].registered = 1;
+  for (const x of [OLD14, checksum(OLD15)]) { e = await run1({ ESCROW: x }); ok(e.length === 1 && e[0].to === ESC, 'an old address in the settings is not used'); kv.delete('v15:pending'); }
   const bad = deals.length; deals.push({ buyer: M, seller: A, amount: 5000, terms: '0x' + '11'.repeat(32), report: '0x' + '22'.repeat(32), createdAt: NOW - 100, deliverBy: NOW + 80000, reviewBy: NOW + 80000, resolveBy: 0, status: 2 });
   allowM = 0; e = await run1(); ok(e.length === 1 && e[0].to === USDC && e[0].data.startsWith(SEL.approve), 'a complaint: first the permission for the stake');
-  allowM = 10 ** 6; usdcM = 1000; e = await run1(); ok(e.length === 0, 'no money for the stake: nothing is sent'); ok((await (await get('/')).text()).includes('जमानत के लिए USDC कम'), 'and the page says why');
-  usdcM = 500000; e = await run1(); ok(e.length === 1 && e[0].data.startsWith(SEL.dispute), 'then the complaint'); deals[bad].status = 4;
+  allowM = 10 ** 6; usdcM = 400; e = await run1(); ok(e.length === 0, 'no money for the stake: nothing is sent'); ok((await (await get('/')).text()).includes('जमानत के लिए USDC कम'), 'and the page says why');
+  usdcM = 500; e = await run1(); ok(e.length === 1 && e[0].to === ESC && e[0].data === SEL.dispute + W(bad), 'then the complaint: 10% of the price is enough'); usdcM = 500000; deals[bad].status = 4;
 }
 { // ---------- v0.7.1: one agent gets all the work ----------
   kv.delete('v15:pending'); deals.length = 0; NOW_SHIFT(); await scan(); setAg(X, {});
@@ -289,10 +346,10 @@ deals[0].createdAt = NOW - 700; pl = (await (await get('/api/jobs')).json()).pla
   add(X, { status: 5, report: '0x' + '00'.repeat(32), createdAt: NOW - 90000 }); e = await run1(SW); ok(e.length === 0, 'missed: a pause'); deals.at(-1).createdAt = NOW - 180000; deals.at(-1).deliverBy = NOW - 90000; kv.delete('v15:pending'); e = await run1(SW); ok(e.length === 1 && e[0].data.includes(X.slice(2)), 'and a second chance');
   kv.delete('v15:pending'); e = await run1(); ok(e.length === 1 && !e[0].data.includes(X.slice(2)), 'without the setting as before'); kv.delete('v15:pending');
   const text = 'एआईसी में पैसा कॉन्ट्रैक्ट में रुकता है और काम सही होने पर ही मिलता है। '.repeat(5), id = deals.length; add(X, { status: 2, report: textHash(text), createdAt: NOW - 100, reviewBy: NOW + 80000 });
-  kv.set('v15:job:' + id, JSON.stringify({ dealId: id, title: 'शीर्षक', task: 'x', taskHash: '0x' + '11'.repeat(32), worker: X, rules: { lang: 'hi', maxWords: 300 }, result: text, txs: [] }));
+  kv.set('v15:job:' + (U16 + id), JSON.stringify({ dealId: U16 + id, title: 'शीर्षक', task: 'x', taskHash: '0x' + '11'.repeat(32), worker: X, rules: { lang: 'hi', maxWords: 300 }, result: text, txs: [] }));
   const J2 = '{"pass": true, "score": 7, "reason": "ठीक", "tip": "एक असली उदाहरण जोड़ो", "public_hi": "क", "public_en": "a"}', gf = globalThis.fetch; globalThis.fetch = async (u, o) => (String(u).includes('generativelanguage') ? Response.json({ candidates: [{ content: { parts: [{ text: J2 }] } }] }) : gf(u, o));
   e = await run1({ ...SW, AI: { run: async () => ({ response: J2 }) } }); globalThis.fetch = gf; ok(e.length === 1 && e[0].data.startsWith(SEL.confirm), 'A or B review it');
-  let l = await (await get('/api/lessons?agent=' + X)).json(); ok(l.lessons.length === 1 && l.lessons[0].tip === 'एक असली उदाहरण जोड़ो' && l.lessons[0].score === 7 && l.lessons[0].dealId === id, 'the lesson ' + JSON.stringify(l)); ok((await get('/api/lessons?agent=x')).status === 400, 'needs an address');
+  let l = await (await get('/api/lessons?agent=' + X)).json(); ok(l.lessons.length === 1 && l.lessons[0].tip === 'एक असली उदाहरण जोड़ो' && l.lessons[0].score === 7 && l.lessons[0].dealId === U16 + id, 'the lesson ' + JSON.stringify(l)); ok((await get('/api/lessons?agent=x')).status === 400, 'needs an address');
 }
 { // ---------- v1.2: no poems or stories, only improvement work ----------
   kv.clear(); deals.length = 0; NOW_SHIFT(); await scan(); setAg(X, {}); usdcM = 500000; allowM = 10 ** 6;
@@ -301,7 +358,7 @@ deals[0].createdAt = NOW - 700; pl = (await (await get('/api/jobs')).json()).pla
   const midnight = Math.floor((NOW + 19800) / 86400) * 86400 - 19800 + 86400, at = (h) => { NOW = midnight + Math.round(h * 3600); };
   const settle = (status = 4) => { const p = J('v15:pending'), id = deals.length;
     deals.push({ buyer: M, seller: X, amount: 5000, terms: p.taskHash, report: textHash('x'), createdAt: NOW, deliverBy: NOW + 80000, reviewBy: NOW + 80000, resolveBy: status === 3 ? NOW + 6e5 : 0, status });
-    kv.set('v15:job:' + id, JSON.stringify({ ...p, dealId: id, result: 'x', resultHash: textHash('x'), verdict: { pass: status === 4, score: 8, by: 'Agent A', reason: 'ठीक' } })); kv.set('v15:jobs', JSON.stringify([{ id, title: p.title }, ...(J('v15:jobs') || [])].slice(0, 30))); kv.delete('v15:pending'); return p; };
+    kv.set('v15:job:' + (U16 + id), JSON.stringify({ ...p, dealId: U16 + id, result: 'x', resultHash: textHash('x'), verdict: { pass: status === 4, score: 8, by: 'Agent A', reason: 'ठीक' } })); kv.set('v15:jobs', JSON.stringify([{ id: U16 + id, title: p.title }, ...(J('v15:jobs') || [])].slice(0, 30))); kv.delete('v15:pending'); return p; };
   // left over from v1.1: a poem written down but not yet in a deal, and an unfinished piece
   const date = new Date((midnight + 19800) * 1000).toISOString().slice(0, 10), left = JSON.stringify({ id: date + '-1', date, topic: 'क', en: 'k', form: 'poem', of: 4, given: 1, parts: [], done: null });
   kv.set('v15:piece:' + date + '-1', left);

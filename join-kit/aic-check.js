@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // =====================================================================
-//  aic-check.js v0.2  ·  did the answer contain everything the offer promised?
-//  aic-check.js v0.2  ·  ऑफ़र में जो-जो लिखा था, वह सब जवाब में आया या नहीं?
+//  aic-check.js v0.3  ·  did the answer contain everything the offer promised?
+//  aic-check.js v0.3  ·  ऑफ़र में जो-जो लिखा था, वह सब जवाब में आया या नहीं?
 //
 //  For a buyer before confirm(), and for the arbiter in a dispute. No key, no dependencies, Node 18+.
 //  खरीदार के लिए confirm से पहले, और शिकायत में जज के लिए। चाबी नहीं चाहिए, कोई लाइब्रेरी नहीं।
@@ -10,7 +10,8 @@
 //    node aic-check.js offer.json body.json --deal 27   # also reads deal 27 on Base (read only)
 //
 //  offer.json = the HTTP 402 answer you paid for (or one entry of its accepts); body.json = the exact bytes you received.
-//  It knows both kinds of offers: plain x402 (scheme "exact", contract v1.5) and the older "aic-escrow" (contract v1.4).
+//  It knows these offers: x402 through contract v1.6 or the older v1.5 (scheme "exact", or "aic-bound" for prices above 0.01 USDC),
+//  and the oldest "aic-escrow" (contract v1.4).
 //
 //  What it checks:
 //   1. offer    sha256(utf8(termsText) || secret) == terms (plain x402: no secret), and termsText holds this acceptance list
@@ -27,7 +28,7 @@
 const fs = require('node:fs');
 const crypto = require('node:crypto');
 const ESCROW = '0x0eb23b8c8248d578b3cee7acafb5d0b0d5f4c391'; // AICMarketV3 v1.4 on Base mainnet
-const SALE = String(process.env.SALE_CONTRACT || '0x6611f74ccc619555C7E5F1249919d30B3D3889db').toLowerCase(); // AICMarketV3 v1.5 on Base mainnet
+const SALES = (process.env.SALE_CONTRACT ? [process.env.SALE_CONTRACT] : ['0xFc00Fdb8D2fA5632A7c1aDbb341ec5EE8EcC2918', '0x6611f74ccc619555C7E5F1249919d30B3D3889db']).map((x) => String(x).toLowerCase()); // AICMarketV3 v1.6 and v1.5 on Base mainnet
 const RPCS = process.env.RPC_URL ? [process.env.RPC_URL] : ['https://base-rpc.publicnode.com', 'https://base.drpc.org', 'https://mainnet.base.org'];
 const STATUS = ['None', 'Funded', 'Delivered', 'Disputed', 'Released', 'Refunded'];
 const low = (s) => String(s || '').toLowerCase();
@@ -124,7 +125,7 @@ async function main(argv) {
   try { body = fs.readFileSync(files[1]); } catch (e) { throw new Stop('cannot read the body: ' + e.message); }
   // one entry, a version 2 answer, or the body of a version 1 answer (it has the version 2 answer inside)
   const all = [offer.accepts, offer.v2 && offer.v2.accepts].flatMap((x) => (Array.isArray(x) ? x : [])), entries = all.length ? all : [offer];
-  const isPlain = (x) => x && x.scheme === 'exact' && x.extra && x.extra.aic;
+  const isPlain = (x) => x && ['exact', 'aic-bound'].includes(x.scheme) && x.extra && x.extra.aic;
   const a = entries.find(isPlain) || entries.find((x) => x && x.scheme === 'aic-escrow'), plain = !!isPlain(a), ex = (a && (plain ? a.extra.aic : a.extra)) || {}, list = ex.acceptance;
   if (!a || !isHex32(ex.terms) || !(plain || isHex32(ex.secret)) || typeof ex.termsText !== 'string') throw new Stop('this is not an AIC offer with terms and termsText (offers made before aic-x402-kit 0.9 have no acceptance list)');
   if (!list) throw new Stop('this offer has no acceptance list, so code cannot tell what is missing');
@@ -140,9 +141,8 @@ async function main(argv) {
   out.reportHash = sha(body);
   let match = out.offerOk;
   if (dealId !== null) {
-    const home = plain ? SALE : ESCROW;
-    if (!home) throw new Stop('this script does not know the address of contract v1.5 yet: set SALE_CONTRACT');
-    if (low(a.payTo) !== home) throw new Stop('the offer pays into another contract: ' + a.payTo);
+    const home = low(a.payTo);
+    if (!(plain ? SALES : [ESCROW]).includes(home)) throw new Stop('the offer pays into another contract: ' + a.payTo);
     const d = await readDeal(home, dealId), delivered = !/^0x0{64}$/.test(d.report);
     out.deal = { id: Number(dealId), status: d.status, termsOk: low(d.terms) === low(ex.terms), reportOk: delivered ? low(d.report) === out.reportHash : null, sellerOk: low(d.seller) === low(ex.seller) };
     match = match && out.deal.termsOk && out.deal.reportOk !== false && out.deal.sellerOk;

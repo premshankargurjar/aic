@@ -11,15 +11,16 @@ const real = new Map(JSON.parse(fs.readFileSync('tests/workers/real-deals.json',
 const A1 = '0xee21ce7b6b7f123a2241eb17216afec89e8c9f48', AGA = '0xf19c3cba7daef06b3ff4169e0735a639fc1e9ee1', AGB = '0x121c1135724a0259a4c560ccbd2a0af3a1e8f89f', MGR = '0xd701cba5cef6670605cc78bf31571d0bc7fa7153';
 const JUDGE = '0xd5c753c29c19486afb1ee5c9b5b6fef9682416e0', OWNER = '0xd9411652322375dde69db8b5e38e62da1758f886';
 const out = (n) => '0x' + String(n).repeat(40).slice(0, 40); // outside agents
-const ESC = '0x6611f74ccc619555c7e5f1249919d30b3d3889db', MC = '0xca11bde05977b3631167028862be2a173976ca11';
+// the real deals below are of the older contract; E16 is the new one, with its own deals and records
+const ESC = '0x6611f74ccc619555c7e5f1249919d30b3d3889db', E16 = '0xfc00fdb8d2fa5632a7c1adbb341ec5ee8ecc2918', U16 = 1600000, MC = '0xca11bde05977b3631167028862be2a173976ca11';
 const W = (x) => BigInt(x).toString(16).padStart(64, '0');
 const A = (a) => a.slice(2).padStart(64, '0');
 const strEnc = (s) => '0x' + W(32) + W(s.length) + Buffer.from(s).toString('hex').padEnd(64, '0');
 let NOW = 1797900000; Date.now = () => NOW * 1000;
 globalThis.setTimeout = ((orig) => (fn, ms) => orig(fn, ms > 5000 ? 200 : 0))(setTimeout); // long waits become 0.2 s
 const D = 86400;
-let version = 'AICMarketV3-1.5';
-const deals = [], agents = {}, methods = new Set(), tg = [];
+let version = 'AICMarketV3-1.6';
+const deals = [], deals16 = [], agents16 = {}, agents = {}, methods = new Set(), tg = [];
 const setAgent = (a, o) => { agents[a] = { reg: 1, bond: 100000, credit: 0, good: 0, bad: 0, lost: 0, buyers: 0, ...o }; };
 const dealHex = (d) => '0x' + A(d.buyer) + A(d.seller) + W(d.amount) + d.terms.slice(2) + d.report.slice(2) + W(NOW) + W(NOW + D) + W(NOW + 2 * D) + W(d.resolveBy) + W(D) + W(7 * D) + W(d.status);
 function ethCall(to, data) {
@@ -35,15 +36,17 @@ function ethCall(to, data) {
     for (const o of outs) { const L = o.length / 2, t = W(1) + W(64) + W(L) + o.padEnd(Math.ceil(L / 32) * 64, '0'); head += W(off); body += t; off += t.length / 2; }
     return '0x' + W(32) + W(n) + head + body;
   }
-  if (to !== ESC) throw new Error('unknown target ' + to);
+  if (to !== ESC && to !== E16) throw new Error('unknown target ' + to);
+  if (to === ESC && [SEL.VERSION, SEL.owner, SEL.arbiter, SEL.bondAmount].includes(sel)) throw new Error('the settings are those of v1.6');
+  const list = to === E16 ? deals16 : deals, book = to === E16 ? agents16 : agents;
   if (sel === SEL.VERSION) return strEnc(version);
-  if (sel === SEL.dealsCount) return '0x' + W(deals.length);
+  if (sel === SEL.dealsCount) return '0x' + W(list.length);
   if (sel === SEL.owner) return '0x' + A(OWNER);
   if (sel === SEL.arbiter || sel === SEL.dealArbiter) return '0x' + A(JUDGE);
   if (sel === SEL.bondAmount) return '0x' + W(100000);
-  if (sel === SEL.deals) return dealHex(deals[Number(BigInt('0x' + arg))]);
-  if (sel === SEL.agents) { const g = agents['0x' + arg.slice(24, 64)] || {}; return '0x' + [g.reg, g.bond, g.credit, 0, g.good, g.bad, 0, g.lost, g.buyers].map((x) => W(x || 0)).join(''); }
-  if (sel === CREDIT_SEL.pairDeals) { const b = '0x' + arg.slice(24, 64), t = '0x' + arg.slice(88, 128); return '0x' + W(deals.filter((d) => d.buyer === b && d.seller === t && d.status === 4 && !d.resolveBy).length); }
+  if (sel === SEL.deals) return dealHex(list[Number(BigInt('0x' + arg))]);
+  if (sel === SEL.agents) { const g = book['0x' + arg.slice(24, 64)] || {}; return '0x' + [g.reg, g.bond, g.credit, 0, g.good, g.bad, 0, g.lost, g.buyers].map((x) => W(x || 0)).join(''); }
+  if (sel === CREDIT_SEL.pairDeals) { const b = '0x' + arg.slice(24, 64), t = '0x' + arg.slice(88, 128); return '0x' + W(list.filter((d) => d.buyer === b && d.seller === t && d.status === 4 && !d.resolveBy).length); }
   throw new Error('unknown call ' + sel);
 }
 globalThis.fetch = async (url, opt) => {
@@ -122,7 +125,7 @@ const sig = { VERSION: 'VERSION()', dealsCount: 'dealsCount()', deals: 'deals(ui
 ok(Object.keys(SEL).length === Object.keys(sig).length && Object.entries(sig).every(([k, s]) => textHash(s).slice(0, 10) === SEL[k]), 'function selectors match keccak256');
 const mgrSrc = fs.readFileSync('workers/manager/worker.js', 'utf8');
 const at = mgrSrc.indexOf('const TASK_LIST = ['), TASKS = new Function(mgrSrc.slice(at, mgrSrc.indexOf('];', at) + 2) + 'return TASK_LIST')();
-ok(TASKS.length === 30 && TASKS.filter((t) => CHECKLISTS[t.title]).length === 3 && TASKS.every((t) => !CHECKLISTS[t.title] || textHash(taskText(t)).slice(0, 10) === CHECKLISTS[t.title].h), 'older tasks that stay keep their question lists; newer ones use the general questions');
+ok(TASKS.length === 30 && TASKS.filter((t) => CHECKLISTS[t.title]).length === 3 && TASKS.every((t) => !CHECKLISTS[t.title] || textHash(taskText(t)).slice(0, 10) === [].concat(CHECKLISTS[t.title].h).at(-1)), 'older tasks that stay keep their question lists; newer ones use the general questions');
 ok(Object.values(CHECKLISTS).every((l) => { const keys = l.q.map((q) => q.key), basic = l.q.filter((q) => !q.strictOf); return new Set(keys).size === keys.length && basic.length >= 4 && l.q.every((q) => !q.strictOf || basic.some((b) => b.key === q.strictOf)) && (!l.q.some((q) => q.strictOf) || l.word); }), 'question lists are well formed');
 ok([...real.values()].every((d) => checkRules(d.result, d.rules).ok && !ORDER_SIGNS.some((re) => re.test(d.result))), 'real answers keep the rules and none looks like an order to the judge');
 
@@ -174,7 +177,7 @@ for (const [k, v] of [['pairDeals', 'pairDeals(address,address)'], ['deals', 'de
 
 // ---------- 5) deal 22: full run ----------
 let r = await get('/');
-ok(r.status === 200 && r.text.includes('सौदा #22') && r.text.includes('जूरी की राय लें') && r.text.includes('aic-judge-0.4') && r.text.includes('Agent B'), 'home page shows the open dispute, the button and the ranking');
+ok(r.status === 200 && r.text.includes('सौदा #22') && r.text.includes('जूरी की राय लें') && r.text.includes('aic-judge-0.5') && r.text.includes('Agent B'), 'home page shows the open dispute, the button and the ranking');
 r = await run(22);
 ok(r.status === 200 && r.text.includes('जूरी बैठ गई है') && r.text.includes('location.replace("/case?id=22")') && r.text.endsWith('</html>'), 'the button opens a waiting page that moves on to the case page');
 let c = kvj('judge15:case:22');
@@ -183,7 +186,7 @@ ok(c.first.good === 12 && c.first.total === 12 && c.first.opinion === 'seller', 
 ok(c.first.strictGood === 5 && c.first.unclear === true, 'by the strict meaning it would fail, so the case is marked unclear');
 r = await get('/case?id=22');
 ok(r.text.includes('बेचने वाला (Agent B) सही') && r.text.includes('12 में से 12 शर्तें पूरी हैं (100%)') && r.text.includes('शर्त का शब्द &quot;ठोस&quot; साफ़ नहीं था') && r.text.includes('12 में से 5'), 'case page: opinion, count and the unclear word');
-ok(r.text.includes('खरीदार का जमा बॉन्ड बेचने वाले को जाता है') && r.text.includes('resolve(22, true)') && r.text.includes('3/10, फ़ेल') && r.text.includes('जूरी को यह नहीं बताया गया'), 'case page: what the judge would send, and the earlier review');
+ok(r.text.includes('खरीदार की शिकायत की जमानत बेचने वाले को जाती है') && r.text.includes('address/0x6611f74ccc619555C7E5F1249919d30B3D3889db#writeContract') && r.text.includes('resolve(22, true)') && r.text.includes('3/10, फ़ेल') && r.text.includes('जूरी को यह नहीं बताया गया'), 'case page: what the judge would send, and the earlier review');
 ok(r.text.includes('इसी सौदे का बेचने वाला') && r.text.includes('इसी सौदे का खरीदार') && r.text.includes('सौदे के एक पक्ष और इसका मालिक एक ही है'), 'case page: why no registered agent could judge');
 const prompt = seen[0].input.messages.map((m) => m.content).join('\n');
 ok(!/Agent|0\.005|3\/10|सामान्य और अस्पष्ट|0x/.test(prompt.replace(real.get(22).result, '').replace(real.get(22).task, '')), 'judges are not told the sides, the amount or the earlier score');
@@ -275,7 +278,7 @@ const english = { ...real.get(22), result: 'Go to Facebook, Twitter and LinkedIn
 addJob(23, english); seen = [];
 await run(23); c = kvj('judge15:case:23');
 ok(c.first.proof === 'code' && c.first.opinion === 'buyer' && seen.length === 0, 'wrong language: proven by code, no AI asked');
-r = await get('/case?id=23'); ok(r.text.includes('कोड से सिद्ध') && r.text.includes('बेचने वाले का जमा बॉन्ड खरीदार को जाता है') && r.text.includes('resolve(23, false)') && r.text.includes('हिंदी में नहीं'), 'the page says so');
+r = await get('/case?id=23'); ok(r.text.includes('कोड से सिद्ध') && r.text.includes('बेचने वाले का बॉन्ड खरीदार को जाता है') && r.text.includes('resolve(23, false)') && r.text.includes('हिंदी में नहीं'), 'the page says so');
 addJob(24, real.get(22)); deals[24].report = '0x' + '99'.repeat(32);
 r = await run(24); ok(r.text.includes('हैश ऑन-चेन हैश से नहीं मिला') && !kv.has('judge15:case:24') && seen.length === 0, 'text that does not match the chain gets no opinion');
 addJob(25, real.get(22)); deals[25].terms = '0x' + '88'.repeat(32);
@@ -298,7 +301,7 @@ addJob(26, { ...real.get(22), title: 'नया काम' });
   reset(); }
 addDeal({ status: 3, resolveBy: NOW + D }); r = await run(27); ok(r.text.includes('मैनेजर की याददाश्त में नहीं'), 'a deal of strangers: no text to read yet');
 addDeal({ status: 1 }); r = await run(28); ok(r.text.includes('कोई शिकायत नहीं'), 'no dispute, not finished: nothing to judge');
-r = await run(99); ok(r.text.includes('सौदा #99 नहीं मिला'), 'unknown deal');
+r = await run(99); ok(r.text.includes('सौदा #99 (पुराना v1.5) नहीं मिला'), 'unknown deal');
 [24, 25, 26, 27, 28].forEach((i) => { deals[i].status = 4; });
 
 // ---------- 10) hidden orders and hostile text ----------
@@ -324,7 +327,7 @@ r = await get('/'); ok(r.text.includes('आज जूरी 6 बार बै�
 newDay(); fresh(22); kv.set('judge15:day', JSON.stringify({ d: new Date(NOW * 1000).toISOString().slice(0, 10), runs: 8, trials: 0, neurons: 0 }));
 r = await run(22); ok(r.text.includes('आज की सीमा पूरी हो गई (कुल 8)') && !kv.has('judge15:case:22'), 'eight runs a day in all');
 newDay(); fresh(22); kv.set('judge15:lock', JSON.stringify({ id: 12, at: NOW - 60 }));
-r = await run(22); ok(r.text.includes('जूरी अभी सौदा #12 देख रही है') && !kv.has('judge15:case:22'), 'one case at a time');
+r = await run(22); ok(r.text.includes('जूरी अभी सौदा #12 (पुराना v1.5) देख रही है') && !kv.has('judge15:case:22'), 'one case at a time');
 kv.set('judge15:lock', JSON.stringify({ id: 12, at: NOW - 600 })); logs.length = 0; seen = [];
 await cron(); ok(kvj('judge15:case:22').first && seen.length === 3 && logs[0].opinion === 'seller', 'the timer finds a new dispute by itself (an old lock does not stop it)');
 fresh(22); newDay(); seen = []; logs.length = 0; deals[21].status = 3; deals[21].report = '0x' + '77'.repeat(32); deals[21].resolveBy = NOW + D; await cron();
@@ -346,7 +349,7 @@ await run(22); ok(kvj('judge15:case:22').first.mine === 1 && kvj('judge15:case:2
 fresh(22); newDay(); reset();
 const token = ['987654321', 'Z'.repeat(35)].join(':');
 await run(22, { ...env, TELEGRAM_TOKEN: token });
-ok(tg.length === 1 && tg[0].chat_id == 777 && tg[0].text.includes('सौदा #22: जूरी की राय') && tg[0].text.includes('यह सिर्फ़ सलाह है') && tg[0].text.includes('/case?id=22') && tg[0].text.includes('तीन सीटों पर बैठे: 1. OpenAI'), 'one Telegram message for a dispute, with the names of the judges');
+ok(tg.length === 1 && tg[0].chat_id == 777 && tg[0].text.includes('सौदा #22 (पुराना v1.5): जूरी की राय') && tg[0].text.includes('यह सिर्फ़ सलाह है') && tg[0].text.includes('/case?id=22') && tg[0].text.includes('तीन सीटों पर बैठे: 1. OpenAI'), 'one Telegram message for a dispute, with the names of the judges');
 await run(12, { ...env, TELEGRAM_TOKEN: token }); ok(tg.length === 1, 'no message for a trial');
 r = await get('/', { ...env, TELEGRAM_TOKEN: token }); ok(!r.text.includes(token) && !JSON.stringify([...kv]).includes(token), 'the token is never shown or stored');
 r = await get('/', {}); ok(r.status === 200 && r.text.includes('KV नहीं जुड़ा') && r.text.includes('Workers AI नहीं जुड़ा'), 'without bindings the page says what to add');
@@ -354,7 +357,7 @@ r = await run(22, { TASKS: KV }); ok(r.text.includes('Workers AI नहीं �
 r = await run(22, { AI }); ok(r.text.includes('KV नहीं जुड़ा'), 'without KV: a clear message');
 ok((await run('abc')).status === 400 && (await get('/run')).status === 303 && (await get('/case?id=9999')).status === 404 && (await get('/case?id=<script>')).text.includes('<script>') === false && (await get('/api/case?id=x')).status === 404 && (await get('/zzz')).status === 404, 'bad addresses and numbers');
 r = await get('/api/cases'); ok(JSON.parse(r.text).cases.length > 0 && JSON.parse(r.text).ai === true, 'list of cases as JSON');
-version = 'AICMarketV3-9.9'; r = await get('/'); ok(r.text.includes('AICMarketV3-9.9') && !r.text.includes('जूरी की राय लें'), 'another contract version: refuses to work'); version = 'AICMarketV3-1.5';
+version = 'AICMarketV3-9.9'; r = await get('/'); ok(r.text.includes('AICMarketV3-9.9') && !r.text.includes('जूरी की राय लें'), 'another contract version: refuses to work'); version = 'AICMarketV3-1.6';
 
 // ---------- 13) the worker only reads the chain and only writes its own keys ----------
 ok([...methods].join() === 'eth_call', 'only eth_call is ever sent to the chain');
@@ -374,7 +377,7 @@ ok(t.good === 2 && t.pass === false && t.opinion === 'buyer' && t.near === true,
 for (const d of deals) if (d.status === 3) d.status = 4;
 while (deals.length < 40) addDeal();
 kv.delete(BOOK_KEY); putKeys.length = 0; await get('/'); ok(!putKeys.includes(BOOK_KEY), 'a page view does not write the book');
-await cron(); const book = kvj(BOOK_KEY); ok(putKeys.filter((k) => k === BOOK_KEY).length === 1 && book.n === 40 && book.from === 0 && book.escrow === ESC && book.d.length === 40, 'the timer writes the book: ' + JSON.stringify(book).slice(0, 120));
+await cron(); const book = kvj(BOOK_KEY); ok(putKeys.filter((k) => k === BOOK_KEY).length === 1 && book.n === 40 && book.m === 0 && book.from === 0 && book.escrow === E16 && book.d.length === 40, 'the timer writes the book: ' + JSON.stringify(book).slice(0, 120));
 await cron(); ok(putKeys.filter((k) => k === BOOK_KEY).length === 1, 'nothing new: no second write');
 const score = async () => { const h = (await get('/')).text; return (h.split('<tr>').find((x) => x.includes('Agent B')) || '').match(/<td>([0-9.]+)<\/td>/)[1]; };
 const s15 = await score(); kv.set(BOOK_KEY, 'broken'); ok(await score() === s15 && Number(s15) > 0.01, 'a broken book changes no score: ' + s15);
@@ -396,5 +399,27 @@ kv.set(BOOK_KEY, JSON.stringify({ ...book, escrow: '0x' + '12'.repeat(20) })); o
     }
   }
   ok(good, 'an answer that meets every condition gets them all, for each new task'); ok(bad, 'an answer that meets none gets none'); }
+// ---------- v0.5: the same work on contract v1.6, next to v1.5 ----------
+{ kv.delete(BOOK_KEY); reset(); newDay(); for (const d of deals) if (d.status === 3) d.status = 4;
+  const S16 = '0xa6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6', N = 22, uid = U16 + N, j = real.get(22), rules = rulesOf({ lang: 'hi' }, j);
+  while (deals16.length <= N) deals16.push({ buyer: MGR, seller: S16, amount: 5000, terms: ZERO, report: ZERO, resolveBy: 0, status: 4 });
+  Object.assign(deals16[N], { terms: textHash(taskTextV5(j, rules)), report: textHash(j.result), status: 3, resolveBy: NOW + 6 * D });
+  kv.set('v15:job:' + uid, JSON.stringify({ dealId: uid, title: j.title, task: j.task, rules: j.rules, result: j.result, workBrain: 'cfai', verdict: j.verdict, worker: S16 }));
+  Object.assign(deals[60], { status: 3, resolveBy: NOW + 4 * D }); // the complaint that is still open on v1.5
+  agents16[S16] = { reg: 1, bond: 100000, good: 21, bad: 1 }; setAgent(S16, { reg: 0, bond: 0, bad: 1 });
+  const before = kv.get('judge15:case:22');
+  let h = (await get('/')).text; ok(h.includes('सौदा #22</b>') && h.includes('सौदा #60 (पुराना v1.5)</b>'), 'the page lists the open complaints of both contracts');
+  await run(uid); const o = kvj('judge15:case:' + uid); ok(o.first && o.first.opinion === 'seller' && kv.get('judge15:case:22') === before, 'an opinion on deal 22 of v1.6; the one on deal 22 of v1.5 stays');
+  h = (await get('/case?id=' + uid)).text; ok(h.includes('सौदा #22 पर राय') && h.includes('resolve(22, true)') && h.includes('address/0xFc00Fdb8D2fA5632A7c1aDbb341ec5EE8EcC2918#writeContract') && !h.includes(String(uid) + ','), 'the number and the link of v1.6 for the judge');
+  const a = JSON.parse((await get('/api/case?id=' + uid)).text); ok(a.dealId === 22 && a.contract.toLowerCase() === E16, 'the JSON names contract and number');
+  deals16[N].status = 5; h = (await get('/case?id=' + uid)).text; ok(h.includes('खरीदार को लौटा') && h.includes('से उल्टा है'), 'the outcome is read from v1.6'); deals16[N].status = 3;
+  // the timer: the case that has no opinion yet is the old one; it has no text here, so nothing is invented
+  kv.delete('judge15:case:60'); kv.delete('v15:job:60'); logs.length = 0; await cron(); ok(logs.at(-1).open === 2 && logs.at(-1).skipped.length === 1 && logs.at(-1).skipped[0].id === 60, 'the timer looks at both: ' + JSON.stringify(logs.at(-1)).slice(0, 160));
+  const bk = kvj(BOOK_KEY); ok(bk && bk.d.some((r) => r[0] < U16) && bk.d.some((r) => r[0] >= U16) && bk.o.includes(60) && bk.o.includes(uid), 'one book for both contracts');
+  // one record: a lost complaint on each contract is two lost complaints, and the credit goes on
+  const row = (await get('/')).text.split('<tr>').find((x) => x.startsWith('<td>0xa6a6')) || ''; ok(/2 शिकायतें हार चुका/.test(row), 'marks of both contracts count: ' + row.slice(0, 200));
+  agents16[S16].bad = 0; const c16 = (await get('/')).text.split('<tr>').find((x) => x.startsWith('<td>0xa6a6')); ok(Number(c16.match(/<td>([0-9.]+)<\/td>/)[1]) > 0.01, 'credit earned on v1.6 counts for a seat');
+  setAgent(AGB, { reg: 1, bond: 100000 }); ok(!agents16[AGB] && (await get('/')).text.includes('Agent B</td>'), 'an agent that has not moved yet is still in the list');
+}
 console.log(`judge15: ${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

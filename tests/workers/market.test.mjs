@@ -8,7 +8,7 @@ const T0=Math.floor(Date.now()/1000), H0=73501416, R=0.2; const tsOf=b=>T0-Math.
 const ethAt=t=>1575*(1+0.01*Math.sin(t/20000)), btcAt=t=>71000*(1+0.012*Math.sin(t/25000));
 const S={cross:1,archive:true,calls:0,batches:0,twap:true,swapTok:false,used:new Set(),deals:[],txs:{},down:false,registered:1};
 const Q=x=>BigInt(Math.round(Math.sqrt(x)*2**60))<<36n;
-const E='0xd0b53d9277642d899df5c87a3966a349a798f224',B='0xfbb6eed8e7aa03b138556eedaf5d271a5e1e43ef',X='0x70acdf2ad0bf2402c957154f944c19ef4e1cbae1',MC='0xca11bde05977b3631167028862be2a173976ca11',U='0x833589fcd6edb6e08f4c7c32d4f71b54bda02913',W='0x4200000000000000000000000000000000000006',C='0xcbb7c0000ab88b473b1f5afd9ef808440eed33bf',K='0x6611f74ccc619555c7e5f1249919d30b3d3889db',V4='0x0eb23b8c8248d578b3cee7acafb5d0b0d5f4c391';
+const E='0xd0b53d9277642d899df5c87a3966a349a798f224',B='0xfbb6eed8e7aa03b138556eedaf5d271a5e1e43ef',X='0x70acdf2ad0bf2402c957154f944c19ef4e1cbae1',MC='0xca11bde05977b3631167028862be2a173976ca11',U='0x833589fcd6edb6e08f4c7c32d4f71b54bda02913',W='0x4200000000000000000000000000000000000006',C='0xcbb7c0000ab88b473b1f5afd9ef808440eed33bf',K='0xfc00fdb8d2fa5632a7c1adbb341ec5ee8ecc2918',K5='0x6611f74ccc619555c7e5f1249919d30b3d3889db',V4='0x0eb23b8c8248d578b3cee7acafb5d0b0d5f4c391';
 const str=s=>{const h=Buffer.from(s).toString('hex');return u(32)+u(h.length/2)+h.padEnd(64,'0')};
 function one(to,data,b){const t=tsOf(b),sel=data.slice(0,10),e=ethAt(t),c=btcAt(t);
  if(to===MC&&sel==='0x0f28c97d')return u(t);
@@ -17,7 +17,8 @@ function one(to,data,b){const t=tsOf(b),sel=data.slice(0,10),e=ethAt(t),c=btcAt(
   if(sel==='0x0dfe1681')return ad({[E]:S.swapTok?C:W,[B]:U,[X]:W}[to]); if(sel==='0xd21220a7')return ad({[E]:U,[B]:C,[X]:C}[to]);
   if(sel==='0x883bdbfd'){if(!S.twap)return null;const tick=Math.round(Math.log(raw)/Math.log(1.0001));return u(64)+u(160)+u(2)+u(-5000000)+u(-5000000+tick*1800)+u(2)+u(0)+u(0);}}
  if(to===U){if(sel==='0x70a08231')return u(905000);if(sel==='0xe94a0102')return u(S.used.has(data.slice(-64))?1:0)}
- if(to===K||to===V4){const d={'0xffa1ad74':str(to===K?'AICMarketV3-1.5':'AICMarketV3-1.4'),'0x3e413bee':ad(U),'0x5c975abb':u(0),'0x80f323a7':u(100000),'0xd79b7e81':u(1000),'0x1a672307':u(1000000),'0x9ca4218f':u(86400),'0xcd89c3e1':u(86400),'0x3bf251b9':u(S.deals.length),'0xfd66091e':u(1)+u(100000)+u(0).repeat(7)}[sel];
+ if(to===K5)return sel==='0xfd66091e'?u(0).repeat(9):sel==='0x3bf251b9'?u(0):null; // nothing is left in v1.5
+ if(to===K||to===V4){const d={...(to===K?{'0x60b48036':u(10000),'0x98f6d913':u(0),'0x34a6cdc5':u(10)}:{}),'0xffa1ad74':str(to===K?'AICMarketV3-1.6':'AICMarketV3-1.4'),'0x3e413bee':ad(U),'0x5c975abb':u(0),'0x80f323a7':u(100000),'0xd79b7e81':u(1000),'0x1a672307':u(1000000),'0x9ca4218f':u(86400),'0xcd89c3e1':u(86400),'0x3bf251b9':u(S.deals.length),'0xfd66091e':u(1)+u(100000)+u(0).repeat(7)}[sel];
   if(d)return d; if(sel==='0x03988f84'){const i=Number(BigInt('0x'+data.slice(10)));return S.deals[i]||null}}
  return null}
 function multi(data,b){const h=data.slice(10),w=p=>h.slice(p*2,p*2+64),N=x=>Number(BigInt('0x'+x));const cnt=N(w(32)),base=64;let head='',body='',off=cnt*32;
@@ -28,7 +29,7 @@ function call({method,params}){S.calls++;if(S.down)throw Error('down');const b=x
  if(method==='eth_getBlockByNumber'){const x=b(params[0]);return{number:'0x'+x.toString(16),timestamp:'0x'+tsOf(x).toString(16),baseFeePerGas:'0x4c4b40'}}
  if(method==='eth_getBalance')return'0x38d7ea4c68000';if(method==='eth_estimateGas'){const nn=params[0].data.slice(10).slice(0);if(S.used.size&&[...S.used].some(z=>nn.includes(z))){throw Object.assign(Error('execution reverted: FiatTokenV2: authorization is used or canceled'),{rv:1})}return'0x55730'}
  if(method==='eth_maxPriorityFeePerGas')return'0xf4240';if(method==='eth_getTransactionCount')return'0x1';if(method==='eth_getLogs')return[];
- if(method==='eth_sendRawTransaction'){S.raw=params[0];const p=S.pend;S.used.add(p.nonce);const i=params[0].indexOf('6eb6ed57')+8;const report=params[0].slice(i+128,i+192),terms=params[0].slice(i+64,i+128);S.report=report;S.deals.push(ad(p.from)+ad(p.seller)+u(5000)+terms+report+u(T0)+u(T0+86400)+u(T0+86400)+u(0)+u(86400)+u(604800)+u(2)+u(1));return'0x1'}
+ if(method==='eth_sendRawTransaction'){S.raw=params[0];const p=S.pend;S.used.add(p.nonce);const i=params[0].indexOf('060a8d84')+8;const report=params[0].slice(i+128,i+192),terms=params[0].slice(i+64,i+128);S.report=report;S.deals.push(ad(p.from)+ad(p.seller)+u(5000)+terms+report+u(T0)+u(T0+86400)+u(T0+86400)+u(0)+u(86400)+u(604800)+u(2)+u(1));return'0x1'}
  if(method==='eth_getTransactionReceipt')return{status:'0x1',logs:[{address:K,topics:['0x3d9035c2255c241e25d0659d4eed25f8b48a620084667404eb4000b6036b4b34','0x'+u(S.deals.length-1),'0x'+ad(S.pend.from)],data:'0x'+S.pend.nonce+u(0)}]};
  if(method==='eth_call'){const bb=b(params[1]);if(!S.archive&&bb<H0-1000)throw Error('missing trie node');const{to,data}=params[0];return to.toLowerCase()===MC&&data.startsWith('0x82ad56cb')?multi(data,bb):(()=>{const r=one(to.toLowerCase(),data,bb);if(r===null)throw Error('revert');return'0x'+r})()}
  throw Error('?'+method)}

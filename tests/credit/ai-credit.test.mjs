@@ -88,12 +88,13 @@ m = aiCredit(seq({ buyer: M, seller: A, amount: 5000n }, { buyer: M, seller: A, 
 ok(m.get(A).credit === 5000 && m.get(A).good === 1, 'only confirmed deals count, the small one when in doubt');
 ok(GIVE_DIV === 4, 'share');
 // ---- 7) reading the chain: a fake contract, the book of finished deals, KV ----
-import { creditBook, creditScores, BOOK_KEY, CREDIT_SEL } from '../../credit/ai-credit.mjs';
+import { creditBook, creditScores, BOOK_KEY, CREDIT_SEL, ERA } from '../../credit/ai-credit.mjs';
 {
   const W = (v) => BigInt(v).toString(16).padStart(64, '0'), ad = (a) => a.slice(2).padStart(64, '0'), ESC = '0x0EB23b8c8248d578b3cee7acafb5d0b0d5f4c391';
   const list = real.map((d) => ({ ...d })), quiet = new Set(); let calls = 0, reads = 0; // quiet = paid without the buyer confirming
   const hex = (d) => '0x' + ad(d.buyer) + ad(d.seller) + W(d.amount) + W(7) + W(8) + W(1) + W(2) + W(3) + W(d.disputed ? 99 : 0) + W(5) + W(6) + W(d.status);
-  const read = async (datas) => { calls++; reads += datas.length; return datas.map((x) => {
+  const read = async (datas) => { calls++; reads += datas.length; return datas.map(({ old, data: x }) => {
+    if (!old) throw new Error('only v1.5 here');
     const sel = x.slice(0, 10), a = '0x' + x.slice(34, 74), b = '0x' + x.slice(98, 138);
     if (sel === CREDIT_SEL.deals) return hex(list[Number(BigInt('0x' + x.slice(10)))]);
     if (sel === CREDIT_SEL.pairDeals) return '0x' + W(list.filter((d) => d.buyer === a && d.seller === b && d.status === 4 && !d.disputed && !quiet.has(d.id)).length);
@@ -101,33 +102,57 @@ import { creditBook, creditScores, BOOK_KEY, CREDIT_SEL } from '../../credit/ai-
     throw new Error('call ' + sel); }); };
   const kv = new Map(); let puts = 0; const KV = { get: async (k) => kv.get(k) ?? null, put: async (k, v) => { puts++; kv.set(k, v); } };
   const score = async (book, roots = [M]) => (await creditScores(read, book, roots));
-  let bk = await creditBook(read, list.length, { escrow: ESC }); let sc = await score(bk);
+  let bk = await creditBook(read, [list.length, 0], { escrow: ESC }); let sc = await score(bk);
   ok(sc.get(B).credit === now.get(B).credit && sc.get(A).credit === now.get(A).credit && calls === 2, 'from the chain: the same numbers, in ' + calls + ' requests');
-  calls = reads = 0; bk = await creditBook(read, list.length, { escrow: ESC, prev: bk }); ok(calls === 0, 'finished deals are not read again');
-  list.push({ id: 26, buyer: M, seller: A, amount: 5000n, status: 1 }, { id: 27, buyer: M, seller: B, amount: 5000n, status: 4 }); bk = await creditBook(read, list.length, { escrow: ESC, prev: bk });
+  calls = reads = 0; bk = await creditBook(read, [list.length, 0], { escrow: ESC, prev: bk }); ok(calls === 0, 'finished deals are not read again');
+  list.push({ id: 26, buyer: M, seller: A, amount: 5000n, status: 1 }, { id: 27, buyer: M, seller: B, amount: 5000n, status: 4 }); bk = await creditBook(read, [list.length, 0], { escrow: ESC, prev: bk });
   ok(reads === 2 && bk.o.join() === '26' && bk.n === 28, 'only the new ones are read; the open one is remembered');
-  list[26].status = 4; reads = 0; bk = await creditBook(read, list.length, { escrow: ESC, prev: bk }); sc = await score(bk);
+  list[26].status = 4; reads = 0; bk = await creditBook(read, [list.length, 0], { escrow: ESC, prev: bk }); sc = await score(bk);
   ok(bk.o.length === 0 && sc.get(A).credit === aiCredit(list, { roots: [M] }).get(A).credit, 'it counts once it is finished');
-  bk = await creditBook(read, list.length, { escrow: ESC, kv: KV }); ok(puts === 0, 'a reader never writes');
-  bk = await creditBook(read, list.length, { escrow: ESC, kv: KV, save: true }); ok(puts === 1 && kv.has(BOOK_KEY), 'the keeper writes the first 25');
-  calls = 0; bk = await creditBook(read, list.length, { escrow: ESC, kv: KV, save: true }); ok(calls === 0 && puts === 1, 'then it reads from KV and does not write again');
-  for (let i = 0; i < 24; i++) list.push({ id: list.length, buyer: M, seller: B, amount: 5000n, status: 4 }); await creditBook(read, list.length, { escrow: ESC, kv: KV, save: true }); ok(puts === 1, '24 more: no write');
-  list.push({ id: list.length, buyer: M, seller: B, amount: 5000n, status: 4 }); bk = await creditBook(read, list.length, { escrow: ESC, kv: KV, save: true }); ok(puts === 2, '25 more: one write');
+  bk = await creditBook(read, [list.length, 0], { escrow: ESC, kv: KV }); ok(puts === 0, 'a reader never writes');
+  bk = await creditBook(read, [list.length, 0], { escrow: ESC, kv: KV, save: true }); ok(puts === 1 && kv.has(BOOK_KEY), 'the keeper writes the first 25');
+  calls = 0; bk = await creditBook(read, [list.length, 0], { escrow: ESC, kv: KV, save: true }); ok(calls === 0 && puts === 1, 'then it reads from KV and does not write again');
+  for (let i = 0; i < 24; i++) list.push({ id: list.length, buyer: M, seller: B, amount: 5000n, status: 4 }); await creditBook(read, [list.length, 0], { escrow: ESC, kv: KV, save: true }); ok(puts === 1, '24 more: no write');
+  list.push({ id: list.length, buyer: M, seller: B, amount: 5000n, status: 4 }); bk = await creditBook(read, [list.length, 0], { escrow: ESC, kv: KV, save: true }); ok(puts === 2, '25 more: one write');
   ok((await score(bk)).get(B).credit === aiCredit(list, { roots: [M] }).get(B).credit, 'book and direct sum agree');
-  bk = await creditBook(read, list.length, { escrow: OTHER2, kv: KV }); ok(bk.from === 0 && bk.d.length > 0 && bk.escrow === OTHER2, 'another contract does not use this book');
-  kv.set(BOOK_KEY, '{broken'); ok((await creditBook(read, list.length, { escrow: ESC, kv: KV })).d.length === bk.d.length, 'a broken book is rebuilt');
-  bk = await creditBook(read, list.length, { escrow: ESC }); ok((await creditBook(read, 20, { escrow: ESC, prev: bk })).n === list.length, 'an old answer from the RPC does not cut the book');
+  bk = await creditBook(read, [list.length, 0], { escrow: OTHER2, kv: KV }); ok(bk.from === 0 && bk.d.length > 0 && bk.escrow === OTHER2, 'another contract does not use this book');
+  kv.set(BOOK_KEY, '{broken'); ok((await creditBook(read, [list.length, 0], { escrow: ESC, kv: KV })).d.length === bk.d.length, 'a broken book is rebuilt');
+  bk = await creditBook(read, [list.length, 0], { escrow: ESC }); ok((await creditBook(read, [20, 0], { escrow: ESC, prev: bk })).n === list.length, 'an old answer from the RPC does not cut the book');
   quiet.add(24); sc = await score(bk); ok(sc.get(A).good === list.filter((d) => d.seller === A && d.status === 4 && !d.disputed).length - 1, 'money taken after silence is not a confirmation');
-  let threw = false; try { await creditBook(async () => { throw new Error('rpc'); }, list.length + 1, { escrow: ESC, prev: bk }); } catch { threw = true; } ok(threw && bk.n === list.length, 'a failed read leaves the book as it was');
+  let threw = false; try { await creditBook(async () => { throw new Error('rpc'); }, [list.length + 1, 0], { escrow: ESC, prev: bk }); } catch { threw = true; } ok(threw && bk.n === list.length, 'a failed read leaves the book as it was');
   // speed: 2500 deals from the chain, and 10000 from KV
   const many = Array.from({ length: 10000 }, (_, id) => ({ id, buyer: id % 9 ? M : A, seller: id % 9 ? (id % 3 ? B : A) : who(id % 50), amount: 5000n, status: 4, disputed: false })), hx = many.map(hex);
-  const fast = async (datas) => datas.map((x) => (x.startsWith(CREDIT_SEL.deals) ? hx[Number(BigInt('0x' + x.slice(10)))] : '0x' + W(1e6)));
+  const fast = async (datas) => datas.map(({ data: x }) => (x.startsWith(CREDIT_SEL.deals) ? hx[Number(BigInt('0x' + x.slice(10)))] : '0x' + W(1e6)));
   const t = async (f) => { const c = process.cpuUsage(); const r = await f(); const u = process.cpuUsage(c); return [((u.user + u.system) / 1000).toFixed(1), r]; };
-  for (let w = 0; w < 3; w++) await creditScores(fast, await creditBook(fast, 2500, { escrow: ESC }), [M]);
-  const [t1] = await t(async () => creditScores(fast, await creditBook(fast, 2500, { escrow: ESC }), [M]));
-  let big = null; { const b0 = await creditBook(fast, 2500, { escrow: ESC }); b0.from = 0; big = await creditBook(fast, 10000, { escrow: ESC, prev: b0 }); } const text = JSON.stringify(big);
-  const [t2] = await t(async () => creditScores(fast, await creditBook(fast, 10000, { escrow: ESC, kv: { get: async () => text } }), [M]));
+  for (let w = 0; w < 3; w++) await creditScores(fast, await creditBook(fast, [2500, 0], { escrow: ESC }), [M]);
+  const [t1] = await t(async () => creditScores(fast, await creditBook(fast, [2500, 0], { escrow: ESC }), [M]));
+  let big = null; { const b0 = await creditBook(fast, [2500, 0], { escrow: ESC }); b0.from = 0; big = await creditBook(fast, [10000, 0], { escrow: ESC, prev: b0 }); } const text = JSON.stringify(big);
+  const [t2] = await t(async () => creditScores(fast, await creditBook(fast, [10000, 0], { escrow: ESC, kv: { get: async () => text } }), [M]));
   console.log(`time (warm, node): 2500 deals from the chain ${t1} ms, 10000 deals from KV ${t2} ms (${(text.length / 1024).toFixed(0)} KB)`);
+}
+// ---- 8) two contracts, one record: the deals of v1.5 first, then those of v1.6 ----
+{
+  const W = (v) => BigInt(v).toString(16).padStart(64, '0'), ad = (a) => a.slice(2).padStart(64, '0'), C = who(900), D = who(901);
+  const hex = (d) => '0x' + ad(d.buyer) + ad(d.seller) + W(d.amount) + W(7) + W(8) + W(1) + W(2) + W(3) + W(d.disputed ? 99 : 0) + W(5) + W(6) + W(d.status);
+  const deal = (buyer, seller, o = {}) => ({ buyer, seller, amount: 6000n, status: 4, disputed: false, ...o });
+  const L = { old: [deal(M, C), deal(M, C), deal(M, C, { status: 1 }), deal(D, C)], new: [deal(M, C), deal(M, D), deal(D, C, { amount: 4000n })] };
+  const asked = [], silent = new Set(), read = async (list) => { asked.push(list.length); return list.map(({ old, data: x }) => {
+    const all = L[old ? 'old' : 'new'], sel = x.slice(0, 10), a = '0x' + x.slice(34, 74), b = '0x' + x.slice(98, 138);
+    if (sel === CREDIT_SEL.deals) { const d = all[Number(BigInt('0x' + x.slice(10)))]; if (!d) throw new Error('no deal'); return hex(d); }
+    if (sel === CREDIT_SEL.pairDeals) return '0x' + W(all.filter((d) => d.buyer === a && d.seller === b && d.status === 4 && !d.disputed && !silent.has(d)).length);
+    if (sel === CREDIT_SEL.agents) return '0x' + W(1).repeat(5) + W(all.filter((d) => d.seller === a && d.status === 5 && d.disputed && !d.silent).length) + W(0) + W(all.filter((d) => d.buyer === a && d.status === 4 && d.disputed && !d.silent).length) + W(0);
+    throw new Error('call'); }); };
+  const cnt = () => [L.old.length, L.new.length], get = async (prev) => { const book = await creditBook(read, cnt(), { escrow: 'x', prev }); return [book, await creditScores(read, book, [M])]; };
+  let [bk, sc] = await get();
+  // C: 6000 + 3000 on v1.5, then 6000/3 on v1.6: the third deal with the same buyer, whatever contract it was in. D: 6000, may pass on a quarter: 1500 of 4000
+  ok(sc.get(C).credit === 6000 + 3000 + 2000 + 1500 && sc.get(D).credit === 6000 && sc.get(C).good === 5, 'one record over both contracts: ' + sc.get(C).credit);
+  ok(bk.n === 4 && bk.m === 3 && bk.o.join() === '2' && bk.d.map((r) => r[0]).join() === [0, 1, 3, ERA, ERA + 1, ERA + 2].join(), 'the numbers never meet');
+  L.old[2] = deal(M, C, { status: 5, disputed: true }); [bk, sc] = await get(bk); // an old complaint ends after the move
+  ok(sc.get(C).lostAsSeller === 1 && sc.get(C).credit === Math.floor(9000 / 2) + 2000 + 1500, 'the old deal takes its old place: ' + sc.get(C).credit);
+  silent.add(L.new[0]); [bk, sc] = await get(bk); ok(sc.get(C).credit === 4500 + 1500, 'silence is looked up in the right contract: ' + sc.get(C).credit); silent.clear();
+  L.new.push(deal(D, C, { status: 4, disputed: true }), deal(D, C, { status: 4, disputed: true, silent: true })); [bk, sc] = await get(bk);
+  ok(sc.get(D).lostAsBuyer === 1 && sc.get(D).credit === 3000, 'v1.6: money paid after a passed check and a silent judge is not a lost complaint: ' + sc.get(D).credit);
+  const only = await creditBook(read, [0, L.new.length], { escrow: 'y' }); ok(only.d.every((r) => r[0] >= ERA) && only.from === 0, 'one contract alone still works');
 }
 console.log('pass', pass, 'fail', fail);
 if (fail) process.exitCode = 1;

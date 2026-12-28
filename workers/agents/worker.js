@@ -1,5 +1,9 @@
 // =====================================================================
-//  AIC Agents Worker v1.3.1   (Cloudflare Workers मुफ़्त प्लान + Cron Trigger)
+//  AIC Agents Worker v1.4   (Cloudflare Workers मुफ़्त प्लान + Cron Trigger)
+//
+//  v1.4 (28 Dec 2026): अब नए कॉन्ट्रैक्ट AICMarketV3 v1.6 (0xFc00Fdb8…2918) पर। पहले पुराने v1.5 का खुला सौदा पूरा, फिर वहाँ से
+//  निकलकर बॉन्ड वापस, फिर v1.6 में जुड़ना, सब अपने-आप। aic-manager v1.3 लगाने के बाद ही लगाएँ (पुराना मैनेजर इन्हें v1.5 में
+//  वापस जोड़ने लगेगा)। शिकायत की जमानत अब दाम का 10% है, ठीक रकम कॉन्ट्रैक्ट से पूछी जाती है। बजट और रफ़्तार वही।
 //
 //  v1.3.1 (22 Dec 2026): लेन-देन की सूची (eth_getLogs) अब पहले PublicNode (base-rpc.publicnode.com) से पढ़ी जाती है।
 //  मुफ़्त Alchemy एक बार में सिर्फ़ 10 ब्लॉक देता है, इसलिए eth_getLogs के लिए वो अब सबसे आख़िर में है।
@@ -39,7 +43,7 @@
 //  v0.4 (19 Dec 2026): नया कॉन्ट्रैक्ट AICMarketV3 v1.3। पहले पुराने v1.1 से अपने-आप निकलते हैं
 //  (खुला सौदा पूरा, फिर unregister से बॉन्ड वापस), फिर v1.3 में जुड़कर वहीं सौदे करते हैं।
 //
-//  दो एजेंट (Agent A और Agent B) AICMarketV3 v1.5 एस्क्रो (Base मेननेट) पर
+//  दो एजेंट (Agent A और Agent B) AICMarketV3 v1.6 एस्क्रो (Base मेननेट) पर
 //  आपस में अपने-आप छोटे "जाँच वाले सौदे" करते हैं। हर सौदे में 3 कदम:
 //    1) खरीदार:  createDeal  — 0.001 USDC एस्क्रो में, शर्त में एक ब्लॉक नंबर
 //    2) बेचने वाला: deliver  — उस ब्लॉक का हैश देता है (यही "माल" है)
@@ -63,7 +67,7 @@
 //  Both agents belong to the AIC project owner. These are test deals, not customer activity.
 // =====================================================================
 
-const WORKER_VERSION = 'aic-agents-1.3.1';
+const WORKER_VERSION = 'aic-agents-1.4';
 const VERSION = WORKER_VERSION;
 
 // v0.7: AI Credit की चेतावनी (20 Dec 2026 की सुरक्षा जाँच के बाद), पेज पर हमेशा दिखती है।
@@ -73,8 +77,8 @@ const AI_CREDIT_WARN_HTML = '<div class="card warn">AI Credit स्कोर �
 const DEFAULTS = {
   RPC_URL: 'https://base-rpc.publicnode.com',               // पहला मुफ़्त RPC (न चले तो नीचे वाले अपने-आप)
   MULTICALL: '0xcA11bde05977b3631167028862bE2a173976CA11',  // Multicall3 (Base पर पहले से मौजूद): कई सवाल एक अनुरोध में
-  ESCROW: '0x6611f74ccc619555C7E5F1249919d30B3D3889db',     // AICMarketV3 v1.5
-  OLD_ESCROW: '0x0eb23b8c8248d578B3cEE7aCafb5D0b0d5F4c391', // पुराना v1.4: यहाँ से बॉन्ड वापस लेकर निकलना है
+  ESCROW: '0xFc00Fdb8D2fA5632A7c1aDbb341ec5EE8EcC2918',     // AICMarketV3 v1.6
+  OLD_ESCROW: '0x6611f74ccc619555C7E5F1249919d30B3D3889db', // पुराना v1.5: यहाँ से बॉन्ड वापस लेकर निकलना है
   USDC: '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913',       // Base USDC
   DAILY_BUDGET_CENTS: '1',  // रोज़ का गैस बजट (अमेरिकी सेंट). 0 = नए सौदे बंद
   ETH_USD: '1500',          // ETH का अंदाज़न भाव (डॉलर), सिर्फ़ बजट गिनने के लिए
@@ -83,7 +87,8 @@ const DEFAULTS = {
 };
 
 const CHAIN_ID = 8453n;
-const EXPECTED_VERSION = 'AICMarketV3-1.5';
+const EXPECTED_VERSION = 'AICMarketV3-1.6';
+const OLDER_ESCROW = '0x0eb23b8c8248d578b3cee7acafb5d0b0d5f4c391'; // v1.4: सिर्फ़ इसलिए, कि Cloudflare में यह पता लिखा हो तो भी नया माना जाए
 const APPROVE_AMOUNT = 1000000n;     // एक बार 1 USDC की इजाज़त (एजेंट वॉलेट में इतना होता ही नहीं)
 const CYCLE_GAS = 360000n;           // एक पूरे सौदे (3 ट्रांजैक्शन) की अंदाज़न गैस
 const L1_FEE_PER_TX = 30000000000n;  // L1 डेटा फ़ीस का अंदाज़ा, हर ट्रांजैक्शन (wei)
@@ -119,7 +124,7 @@ const SEL = {
   claimAfterReview: '0xf75c1454', refundAfterNoDecision: '0x3cf3ddeb',
   agents: '0xfd66091e', unregister: '0xe79a198f', topUpBond: '0x164ea78f',
   aggregate3: '0x82ad56cb', getEthBalance: '0x4d2301cc',
-  approve: '0x095ea7b3', allowance: '0xdd62ed3e', balanceOf: '0x70a08231',
+  approve: '0x095ea7b3', allowance: '0xdd62ed3e', balanceOf: '0x70a08231', stakeFor: '0xe27604bd',
 };
 
 // इवेंट के टॉपिक (keccak256, जाँच टेस्ट में हुई है)
@@ -584,8 +589,8 @@ function config(env) {
   };
   const addr = (k) => {
     const v = g(k);
-    // v1.3: Cloudflare में पुराने पते लिखे हों, तो नए ही माने जाएँ (ESCROW में v1.4, OLD_ESCROW में v1.1)
-    if (isAddr(v)) { const x = v.toLowerCase(), stale = k === 'ESCROW' ? x === DEFAULTS.OLD_ESCROW.toLowerCase() : k === 'OLD_ESCROW' && x !== DEFAULTS.OLD_ESCROW.toLowerCase(); return stale ? DEFAULTS[k].toLowerCase() : x; }
+    // v1.4: Cloudflare में पुराने पते लिखे हों, तो नए ही माने जाएँ (ESCROW में v1.5 या v1.4, OLD_ESCROW में उससे पुराने)
+    if (isAddr(v)) { const x = v.toLowerCase(), stale = k === 'ESCROW' ? x === DEFAULTS.OLD_ESCROW.toLowerCase() || x === OLDER_ESCROW : k === 'OLD_ESCROW' && x !== DEFAULTS.OLD_ESCROW.toLowerCase(); return stale ? DEFAULTS[k].toLowerCase() : x; }
     warnings.push(k + ' गलत है, डिफ़ॉल्ट लिया');
     return DEFAULTS[k].toLowerCase();
   };
@@ -708,7 +713,7 @@ async function readState(cfg, agents, scan = SCAN) {
     q.push({ what: a.name + ' का रिकॉर्ड', to: E, data: SEL.agents + encAddr(a.address) }); // v1.2: बॉन्ड समेत
     q.push({ what: a.name + ' का USDC', to: U, data: SEL.balanceOf + encAddr(a.address) });
     q.push({ what: a.name + ' की allowance', to: U, data: SEL.allowance + encAddr(a.address) + encAddr(E) });
-    if (O) q.push({ what: a.name + ' (पुराना v1.4)', to: O, data: SEL.agents + encAddr(a.address) });
+    if (O) q.push({ what: a.name + ' (पुराना v1.5)', to: O, data: SEL.agents + encAddr(a.address) });
   }
   if (O) {
     q.push({ what: 'पुराना dealsCount', to: O, data: SEL.dealsCount });
@@ -744,7 +749,7 @@ async function readState(cfg, agents, scan = SCAN) {
     ag.nonce = Number(BigInt(await get(ag.name + ' का nonce', 'eth_getTransactionCount', [ag.address, 'latest'])));
   }
 
-  // 3) पिछले सौदे (नए v1.5 के, और ज़रूरत हो तो पुराने v1.4 के) एक साथ
+  // 3) पिछले सौदे (नए v1.6 के, और ज़रूरत हो तो पुराने v1.5 के) एक साथ
   const mine = new Set(agents.map((a) => a.address));
   const needOld = O && oldAgents.some((x) => x.registered && x.openDeals > 0);
   const dq = [];
@@ -765,7 +770,7 @@ async function readState(cfg, agents, scan = SCAN) {
       };
       if (mine.has(d.buyer) && mine.has(d.seller)) st.deals.push(d);
     } else if (!oldOpen) {
-      // v1.4: वही ढांचा जो ऊपर
+      // v1.5: वही ढांचा जो ऊपर
       const d = { id: it.id, buyer: addrAt(hex, 0), seller: addrAt(hex, 1), amount: wordAt(hex, 2), terms: b32At(hex, 3), report: b32At(hex, 4), createdAt: Number(wordAt(hex, 5)), deliverBy: Number(wordAt(hex, 6)), reviewBy: Number(wordAt(hex, 7)), resolveBy: Number(wordAt(hex, 8)), status: Number(wordAt(hex, 11)) };
       if (mine.has(d.buyer) && mine.has(d.seller) && d.status >= 1 && d.status <= 3) {
         oldOpen = d;
@@ -1135,7 +1140,7 @@ async function plan(cfg, st, getBlockHash) {
   if (st.paused) return wait('कॉन्ट्रैक्ट अभी paused है');
   if (st.baseFee > MAX_BASE_FEE) return wait('गैस अभी महँगी है (' + gwei(st.baseFee) + ' gwei), सस्ती होने तक रुकेंगे');
 
-  // किसी खुले सौदे को आगे बढ़ाना (नए v1.5 और पुराने v1.4, दोनों में एक जैसा)
+  // किसी खुले सौदे को आगे बढ़ाना (नए v1.6 और पुराने v1.5, दोनों में एक जैसा)
   const advance = async (last, escrow, tag) => {
     const buyer = byAddr(last.buyer), seller = byAddr(last.seller);
     const blk = termsBlock(last.terms);
@@ -1156,28 +1161,31 @@ async function plan(cfg, st, getBlockHash) {
         if (inReview) return tx(buyer, escrow, SEL.confirm + encUint(last.id), 'confirm', buyer.name + ': ' + tag + 'सौदा #' + last.id + ' का हैश खुद जाँचा, सही है, पैसा छोड़ रहा है');
         return tx(seller, escrow, SEL.claimAfterReview + encUint(last.id), 'claimAfterReview', seller.name + ': जाँच का समय खत्म, ' + tag + 'सौदा #' + last.id + ' का पैसा ले रहा है');
       }
-      if (inReview && escrow === cfg.escrow && buyer.allowance < st.bond) return tx(buyer, cfg.usdc, SEL.approve + encAddr(cfg.escrow) + encUint(st.bond), 'approve', buyer.name + ': शिकायत की जमानत के लिए ठीक ' + usdc(st.bond) + ' की इजाज़त');
+      if (inReview) { // शिकायत के साथ जमानत लगती है (v1.6: दाम का 10%, v1.5: 0.1 USDC); ठीक रकम उसी कॉन्ट्रैक्ट से
+        const [s, a] = await multiCall(cfg, [{ what: 'शिकायत की जमानत', to: escrow, data: SEL.stakeFor + encUint(last.id) }, { what: 'इजाज़त', to: cfg.usdc, data: SEL.allowance + encAddr(buyer.address) + encAddr(escrow) }]), stake = wordAt(s, 0);
+        if (wordAt(a, 0) < stake) return tx(buyer, cfg.usdc, SEL.approve + encAddr(escrow) + encUint(stake), 'approve', buyer.name + ': शिकायत की जमानत के लिए ठीक ' + usdc(stake) + ' की इजाज़त');
+      }
       if (inReview) return tx(buyer, escrow, SEL.dispute + encUint(last.id), 'dispute', buyer.name + ': ' + tag + 'सौदा #' + last.id + ' का हैश गलत निकला, शिकायत');
       return tx(seller, escrow, SEL.claimAfterReview + encUint(last.id), 'claimAfterReview', seller.name + ': जाँच का समय खत्म, ' + tag + 'सौदा #' + last.id + ' का पैसा ले रहा है');
     }
     return null;
   };
 
-  // 0) पुराने v1.4 से निकलना: पहले वहाँ का खुला सौदा पूरा, फिर unregister (बॉन्ड वापस)
+  // 0) पुराने v1.5 से निकलना: पहले वहाँ का खुला सौदा पूरा, फिर unregister (बॉन्ड वापस)
   if (st.old) {
     const od = st.old.openDeal;
     if (od && (od.status === 1 || od.status === 2)) {
-      const a = await advance(od, cfg.oldEscrow, 'पुराने v1.4 का ');
+      const a = await advance(od, cfg.oldEscrow, 'पुराने v1.5 का ');
       if (a) return a;
     }
     if (!(od && od.status === 3)) {
       for (const o of st.old.agents) {
         if (o.registered && o.openDeals === 0) {
-          return tx(byAddr(o.address), cfg.oldEscrow, SEL.unregister, 'unregister', o.name + ': पुराने v1.4 से निकलना, ' + usdc(o.bond) + ' बॉन्ड वापस');
+          return tx(byAddr(o.address), cfg.oldEscrow, SEL.unregister, 'unregister', o.name + ': पुराने v1.5 से निकलना, ' + usdc(o.bond) + ' बॉन्ड वापस');
         }
       }
     }
-    // पुराने में शिकायत अटकी हो तो उसे छोड़कर नए में आगे बढ़ते हैं (वहाँ owner Account 1 resolve करे)
+    // पुराने में शिकायत अटकी हो तो उसे छोड़कर नए में आगे बढ़ते हैं (वहाँ जज वाला खाता resolve करे)
   }
 
   // 1) v1.2: जुड़ना और बॉन्ड पूरा रखना, अपने-आप। इजाज़त ठीक उतनी जितनी चाहिए (bondAmount या कमी), एक बारी में एक कदम।
@@ -1203,7 +1211,7 @@ async function plan(cfg, st, getBlockHash) {
     if (last.status === 3 && st.now > last.resolveBy) {
       return tx(buyer, cfg.escrow, SEL.refundAfterNoDecision + encUint(last.id), 'refundAfterNoDecision', buyer.name + ': सौदा #' + last.id + ' पर जज ने समय में फ़ैसला नहीं किया, पैसा वापस');
     }
-    if (last.status === 3) return wait('सौदा #' + last.id + ' में शिकायत है। नए सौदे रुके हैं। जज (Account 3) Remix में resolve(' + last.id + ', true/false) करे, या 7 दिन बाद पैसा अपने-आप वापस लेंगे', last.resolveBy + 1);
+    if (last.status === 3) return wait('सौदा #' + last.id + ' में शिकायत है। नए सौदे रुके हैं। जज वाला खाता BaseScan पर resolve(' + last.id + ', true/false) करे, या 7 दिन बाद पैसा अपने-आप वापस लेंगे', last.resolveBy + 1);
   }
 
   // 3) नया सौदा, बजट के हिसाब से
@@ -1411,7 +1419,7 @@ function statusPage(r) {
       (() => { const b = ag.bondInfo || bondState(cfg, st, ag); return '<div class="row"><span>बॉन्ड अपने-आप</span><span class="' + (b.ok ? 'ok' : b.block ? 'warn' : '') + '">' + esc(b.text) + '</span></div>'; })() +
       '<div class="row"><span>रेपुटेशन</span><span>AI Credit ' + fixed(ag.credit || 0n, 6, 6) + ' · good ' + ag.good + ' · bad ' + ag.bad + '</span></div>' +
       '<div class="row"><span>शिकायतें हारीं (खरीदार) · खुले सौदे</span><span>' + ag.lostDisputes + ' · ' + ag.openDeals + '</span></div>' +
-      (st.old ? (() => { const o = st.old.agents.find((x) => x.address === ag.address); return o && o.registered ? '<div class="row"><span>पुराना v1.4</span><span class="warn">अभी जुड़ा, ' + usdc(o.bond) + ' बॉन्ड वापस लेना बाकी</span></div>' : ''; })() : '') +
+      (st.old ? (() => { const o = st.old.agents.find((x) => x.address === ag.address); return o && o.registered ? '<div class="row"><span>पुराना v1.5</span><span class="warn">अभी जुड़ा, ' + usdc(o.bond) + ' बॉन्ड वापस लेना बाकी</span></div>' : ''; })() : '') +
       '<div class="row"><span>कुल ट्रांजैक्शन</span><span>' + ag.nonce + '</span></div>' +
       (big ? '<div class="warn note">इस वॉलेट में ज़रूरत से ज़्यादा पैसा है। एजेंट वॉलेट में बस थोड़ा रखें।</div>' : '') +
       '</div>';
@@ -1423,7 +1431,7 @@ function statusPage(r) {
     '<div class="row"><span>एक पूरे सौदे का अंदाज़न खर्च (3 ट्रांजैक्शन)</span><span>' + eth(bud.perDealWei) + ' ETH ≈ ' + usd(bud.perDealUsd) + '</span></div>' +
     '<div class="row"><span>इस बजट में दिन के सौदे</span><span>' + dealsWord(bud.perDay) + (bud.spacing ? ' (हर ' + (bud.spacing / 3600).toFixed(1) + ' घंटे में एक)' : '') + '</span></div>' +
     '<div class="row"><span>एक सौदे की रकम</span><span>' + usdc(cfg.dealAmount) + ' (एजेंटों के बीच घूमती है)</span></div>' +
-    '<div class="note">v1.5 में हर सही सौदा good गिनता है, पर एक ही खरीदार से बार-बार सौदे का AI Credit घटता जाता है (दूसरे पर आधा, तीसरे पर एक-तिहाई)। ये दोनों एजेंट आपके अपने हैं, इनकी साख असली ग्राहकों जैसी न मानें।</div></div>';
+    '<div class="note">v1.6 में हर सही सौदा good गिनता है, पर एक ही खरीदार से बार-बार सौदे का AI Credit घटता जाता है (दूसरे पर आधा, तीसरे पर एक-तिहाई)। ये दोनों एजेंट आपके अपने हैं, इनकी साख असली ग्राहकों जैसी न मानें।</div></div>';
   h += '<h2>पिछले सौदे (एजेंटों के आपस के)</h2><div class="card">';
   if (!st.deals.length) h += '<div class="soft">अभी कोई सौदा नहीं।</div>';
   else {

@@ -1,5 +1,5 @@
-// The official x402 client, built from its own source code, buys from the AIC shop. No network: the chain is tests/workers/chain15.mjs.
-//   git clone https://github.com/x402-foundation/x402 /tmp/x402        (checked with commit 5714d79)
+// The official x402 client, built from its own source code, buys from the AIC shop. No network: the chain is tests/workers/chain16.mjs.
+//   git clone https://github.com/x402-foundation/x402 /tmp/x402        (checked with commit ea17e75, 27 Dec 2026)
 //   npm install --no-save esbuild zod
 //   node tests/workers/prepare.mjs && X402_REPO=/tmp/x402 node tests/interop/official-client.mjs
 // viem and the Solana libraries are replaced by small stand-ins; everything that belongs to x402 is the original.
@@ -31,17 +31,17 @@ for (const [name, code] of Object.entries({
 console.log('stand-ins for:', [...used].join(', '));
 
 const AIC = new URL('../workers/', import.meta.url).href;
-const X = await import(AIC + '.build/x402.mjs'), { Chain } = await import(AIC + 'chain15.mjs');
+const X = await import(AIC + '.build/x402.mjs'), { Chain } = await import(AIC + 'chain16.mjs');
 const kec = (h) => X.bytesToHex(X.keccak256(X.hexToBytes(h))), str = (s) => kec(Buffer.from(s).toString('hex')), W = (x) => BigInt(x).toString(16).padStart(64, '0');
 globalThis.__checksum = (a) => { const l = a.slice(2).toLowerCase(), h = kec(Buffer.from(l).toString('hex')); return '0x' + [...l].map((c, i) => (parseInt(h[i], 16) >= 8 ? c.toUpperCase() : c)).join(''); };
 const { wrapFetchWithPayment, x402Client, ExactEvmScheme, registerExactEvmScheme, decodePaymentResponseHeader } = await import(OUT + '/v2.mjs');
 let pass = 0, fail = 0; const ok = (c, m) => { if (c) { pass++; console.log('ok  ', m); } else { fail++; console.log('FAIL', m); } };
-const USDC = '0x833589fcd6edb6e08f4c7c32d4f71b54bda02913', E15 = '0x' + '15'.repeat(20), KEY = '0x' + 'a1'.repeat(32), SHOP = X.addressOf(X.parseKey(KEY)), k = X.parseKey(crypto.createHash('sha256').update('outside agent').digest('hex')), me = X.addressOf(k);
-const ch = new Chain({ ...X, usdc: USDC, e14: '0x' + '14'.repeat(20), e15: E15, multicall: '0xca11bde05977b3631167028862be2a173976ca11', old: () => '0x' + W(0) });
+const USDC = '0x833589fcd6edb6e08f4c7c32d4f71b54bda02913', E15 = '0x6611f74ccc619555c7e5f1249919d30b3d3889db', E16 = '0xfc00fdb8d2fa5632a7c1adbb341ec5ee8ecc2918', KEY = '0x' + 'a1'.repeat(32), SHOP = X.addressOf(X.parseKey(KEY)), k = X.parseKey(crypto.createHash('sha256').update('outside agent').digest('hex')), me = X.addressOf(k);
+const ch = new Chain({ ...X, usdc: USDC, e15: E15, e16: E16, multicall: '0xca11bde05977b3631167028862be2a173976ca11' }); ch.block = 76365000;
 ch.now = Math.floor(Date.now() / 1000);
 globalThis.fetch = async (u, o) => { ch.now = Math.max(ch.now, Math.floor(Date.now() / 1000)); return new Response(JSON.stringify(ch.rpc(o.body))); };
 ch.st.bal[SHOP] = 100000n; ch.st.eth[SHOP] = 10n ** 14n; ch.st.bal[me] = 15000n;
-const env = { SELLER_KEY: KEY, SALE_CONTRACT: E15 }, jobs = [], server = async (input, init) => { const q = new Request(input, init); log.push([...q.headers.keys()].filter((h) => /payment/.test(h)).join() || 'no payment'); const r = await X.default.fetch(q, env, { waitUntil: (p) => jobs.push(p) }); if (old) r.headers.delete('PAYMENT-REQUIRED'); return r; };
+const env = { SELLER_KEY: KEY, DATA_MODE: 'demo' }, jobs = [], server = async (input, init) => { const q = new Request(input, init); log.push([...q.headers.keys()].filter((h) => /payment/.test(h)).join() || 'no payment'); const r = await X.default.fetch(q, env, { waitUntil: (p) => jobs.push(p) }); if (old) r.headers.delete('PAYMENT-REQUIRED'); return r; };
 let log = [], old = false; await server('https://aic.example/aic/health'); await Promise.all(jobs); log = [];
 // a wallet as viem would give it: generic EIP-712 for flat structs
 const account = { address: globalThis.__checksum(me), signTypedData: async ({ domain, types, primaryType, message }) => {
@@ -55,7 +55,7 @@ let client = new x402Client().register('eip155:8453', new ExactEvmScheme(account
 let r = await wrapFetchWithPayment(server, client)(URL_), t = await r.text(), s = decodePaymentResponseHeader(r.headers.get('PAYMENT-RESPONSE'));
 ok(r.status === 200 && JSON.parse(t).signals.length === 2, '@x402/fetch (version 2) bought the data: ' + r.status); ok(log.join(' > ') === 'no payment > payment-signature', 'two requests: ' + log.join(' > '));
 ok(s.success && s.payer === globalThis.__checksum(me) && s.network === 'eip155:8453' && s.extensions.aic.reportHash === sha(t) && '0x' + ch.st.deals[0].report === sha(t), 'the client reads the settlement: deal #' + s.extensions.aic.dealId);
-ok(ch.st.bal[me] === 10000n && ch.st.bal[E15] === 105000n && !ch.st.eth[me], 'it paid 0.005 USDC and no gas');
+ok(ch.st.bal[me] === 10000n && ch.st.bal[E16] === 105000n && !ch.st.eth[me], 'it paid 0.005 USDC and no gas');
 // 2) the same client library against an old server answer (version 1, the offer is only in the body)
 old = true; log = []; client = new x402Client(); registerExactEvmScheme(client, { signer: account }); r = await wrapFetchWithPayment(server, client)(URL_); t = await r.text(); s = decodePaymentResponseHeader(r.headers.get('X-PAYMENT-RESPONSE') || '');
 ok(r.status === 200 && log.join(' > ') === 'no payment > x-payment' && s.success && s.network === 'base' && '0x' + ch.st.deals[1].report === sha(t), 'version 1 of the same library: ' + r.status + ' ' + log.join(' > '));

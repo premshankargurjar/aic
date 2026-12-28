@@ -5,7 +5,7 @@ let pass = 0, fail = 0;
 const ok = (c, m) => { if (c) pass++; else { fail++; console.log('FAIL:', m); } };
 const SHOP = '0xee21ce7b6b7f123a2241eb17216afec89e8c9f48', AGB = '0x121c1135724a0259a4c560ccbd2a0af3a1e8f89f', MGR = '0xd701cba5cef6670605cc78bf31571d0bc7fa7153';
 const JUDGE = '0xd5c753c29c19486afb1ee5c9b5b6fef9682416e0', BUYER = '0x' + 'be'.repeat(20), OTHER = '0x' + '77'.repeat(20);
-const ESC = '0x6611f74ccc619555c7e5f1249919d30b3d3889db', MC = '0xca11bde05977b3631167028862be2a173976ca11';
+const V15 = '0x6611f74ccc619555c7e5f1249919d30b3d3889db', ESC = '0xfc00fdb8d2fa5632a7c1adbb341ec5ee8ecc2918', U = 1600000, MC = '0xca11bde05977b3631167028862be2a173976ca11';
 const TOKEN = '123456789:' + 'A'.repeat(35); // made up, so secret scanners do not mistake it for a real token
 const W = (x) => BigInt(x).toString(16).padStart(64, '0');
 const A = (a) => a.slice(2).padStart(64, '0');
@@ -14,7 +14,7 @@ let NOW = 1797900000;
 Date.now = () => NOW * 1000;
 globalThis.setTimeout = ((orig) => (fn) => orig(fn, 0))(setTimeout);
 const H = 3600, D = 86400;
-let deals = [], tg = [], tgDown = false;
+let deals = [], old = [], tg = [], tgDown = false; // deals: v1.6, old: v1.5
 const mk = (seller, buyer, status, o = {}) => ({ buyer, seller, amount: 5000, createdAt: NOW, deliverBy: NOW + D, reviewBy: 0, resolveBy: 0, status, ...o });
 const dealHex = (d) => '0x' + A(d.buyer) + A(d.seller) + W(d.amount) + '11'.repeat(32) + '22'.repeat(32) + W(d.createdAt) + W(d.deliverBy) + W(d.reviewBy) + W(d.resolveBy) + W(D) + W(7 * D) + W(d.status);
 function ethCall(to, data) {
@@ -30,10 +30,11 @@ function ethCall(to, data) {
     for (const o of outs) { const L = o.length / 2, t = W(1) + W(64) + W(L) + o.padEnd(Math.ceil(L / 32) * 64, '0'); head += W(off); body += t; off += t.length / 2; }
     return '0x' + W(32) + W(n) + head + body;
   }
-  if (to.toLowerCase() !== ESC) throw new Error('unknown target ' + to);
-  if (sel === SEL.VERSION) return strEnc('AICMarketV3-1.5');
-  if (sel === SEL.dealsCount) return '0x' + W(deals.length);
-  if (sel === SEL.deals) return dealHex(deals[Number(BigInt('0x' + arg))]);
+  const list = { [ESC]: deals, [V15]: old }[to.toLowerCase()];
+  if (!list) throw new Error('unknown target ' + to);
+  if (sel === SEL.VERSION) return strEnc(list === deals ? 'AICMarketV3-1.6' : 'AICMarketV3-1.5');
+  if (sel === SEL.dealsCount) return '0x' + W(list.length);
+  if (sel === SEL.deals) return dealHex(list[Number(BigInt('0x' + arg))]);
   if (sel === SEL.dealArbiter) return '0x' + A(JUDGE);
   throw new Error('unknown call ' + sel);
 }
@@ -57,14 +58,15 @@ const sales = async () => (await cron()).filter((x) => !x.includes('शिका
 const page = async (path = '/', e = env) => (await worker.fetch(new Request('https://a.example' + path), e, {})).text();
 console.log = ((orig) => (...a) => { if (typeof a[0] === 'string' && a[0].startsWith('{"worker"')) return; orig(...a); })(console.log);
 
-// 1) upgrade from v0.1: 22 old deals (one of them an old, finished shop deal), a known dispute on #22, #23 finished
-for (let i = 0; i < 22; i++) deals.push(mk(i === 5 ? SHOP : AGB, MGR, 4, { createdAt: NOW - 3 * D, deliverBy: NOW - 2 * D }));
-deals.push(mk(AGB, MGR, 3, { createdAt: NOW - 10 * H, deliverBy: NOW + 14 * H, reviewBy: NOW + 14 * H, resolveBy: NOW + 6 * D }));
-deals.push(mk(AGB, OTHER, 4, { createdAt: NOW - 9 * H }));
+// 1) the move from v1.5: 22 old deals there (one of them an old, finished shop deal), a known dispute on #22, #23 finished; 24 finished ones on v1.6
+for (let i = 0; i < 24; i++) deals.push(mk(AGB, MGR, 4, { createdAt: NOW - H }));
+for (let i = 0; i < 22; i++) old.push(mk(i === 5 ? SHOP : AGB, MGR, 4, { createdAt: NOW - 3 * D, deliverBy: NOW - 2 * D }));
+old.push(mk(AGB, MGR, 3, { createdAt: NOW - 10 * H, deliverBy: NOW + 14 * H, reviewBy: NOW + 14 * H, resolveBy: NOW + 6 * D }));
+old.push(mk(AGB, OTHER, 4, { createdAt: NOW - 9 * H }));
 kv.set('state', JSON.stringify({ v: 1, escrow: '0x6611f74ccc619555C7E5F1249919d30B3D3889db', scanFrom: 0, disputes: { 22: { first: NOW - 9 * H, last: NOW - 9 * H, resolveBy: NOW + 6 * D, lastDay: false, expired: false } }, tgChat: null, lastRun: null, lastCron: NOW - 900, savedAt: 0, testAt: 0, runAt: 0 }));
 let m = await cron();
 ok(m.length === 0, 'upgrade: no repeat of the known dispute, nothing for old finished deals: ' + JSON.stringify(m));
-ok(state().saleFrom === 24 && state().scanFrom === 22 && state().disputes['22'], 'upgrade: saleFrom set, dispute remembered');
+ok(state().saleFrom === U + 24 && state().scanFrom === U + 24 && state().scanOld === 22 && state().disputes['22'] && state().escrow.toLowerCase() === ESC, 'upgrade: saleFrom set, dispute of the old contract remembered ' + JSON.stringify(state()));
 
 // 2) a new sale -> one message, not repeated; the page only looks
 deals.push(mk(SHOP, BUYER, 1));
@@ -110,23 +112,23 @@ deals[28].status = 5; NOW += 900; m = await sales(); ok(m.length === 1 && /श�
 NOW += 900; ok((await sales()).length === 0, 'nothing more for #28');
 
 // 8) Telegram down: the message is not lost, even if the deal ends meanwhile
-deals.push(mk(SHOP, BUYER, 1)); tgDown = true; ok((await sales()).length === 0 && !state().sales['29'], 'Telegram down: not marked as sent');
+deals.push(mk(SHOP, BUYER, 1)); tgDown = true; ok((await sales()).length === 0 && !state().sales[U + 29], 'Telegram down: not marked as sent');
 deals[29].status = 4; NOW += 900; await sales(); NOW += 3600; tgDown = false;
 m = await sales(); ok(m.length === 1 && /#29/.test(m[0]), 'sent later when Telegram is back');
 
 // 9) old dispute flow unchanged: reminder after 24 h, last-day reminder
-deals[22].resolveBy = NOW + 3 * D; const st9 = state(); st9.disputes['22'].last = NOW - D - 10; kv.set('state', JSON.stringify(st9));
-m = await cron(); ok(m.length === 1 && /शिकायत #22 का फ़ैसला बाकी/.test(m[0]), 'daily dispute reminder still works');
-deals[22].status = 5; NOW += 900; m = await cron(); ok(m.length === 1 && /शिकायत #22 निपट गई/.test(m[0]), 'dispute #22 closing message');
+old[22].resolveBy = NOW + 3 * D; const st9 = state(); st9.disputes['22'].last = NOW - D - 10; kv.set('state', JSON.stringify(st9));
+m = await cron(); ok(m.length === 1 && /शिकायत #22 \(पुराना v1\.5\) का फ़ैसला बाकी/.test(m[0]) && m[0].includes('resolve(22, true या false)') && m[0].toLowerCase().includes(V15 + '#writecontract'), 'daily dispute reminder still works');
+old[22].status = 5; NOW += 900; m = await cron(); ok(m.length === 1 && /शिकायत #22 \(पुराना v1\.5\) निपट गई/.test(m[0]), 'dispute #22 closing message');
 NOW += 900; await cron(); NOW += 900; await cron();
-ok(Object.keys(state().sales).length === 0 && state().scanFrom === deals.length, 'finished sales are dropped from memory: ' + JSON.stringify(state().sales) + ' ' + state().scanFrom);
+ok(Object.keys(state().sales).length === 0 && state().scanFrom === U + deals.length && state().scanOld === old.length, 'finished sales are dropped from memory: ' + JSON.stringify(state().sales) + ' ' + state().scanFrom);
 
 // 10) SELLER setting: another account, bad address, no shop link of ours for someone else's shop
 const env2 = { ...env, SELLER: OTHER.toUpperCase().replace('0X', '0x'), STATE: { get: async () => null, put: async () => {} } };
 deals = [mk(OTHER, BUYER, 1), mk(SHOP, BUYER, 1)];
 m = await cron(env2); ok(m.length === 1 && /#0/.test(m[0]) && !m[0].includes('prem-s-gurjar'), 'SELLER picks the shop; no foreign link');
 html = await page('/', { ...env2, SELLER: '0x123' }); ok(html.includes('SELLER में कोई पता ठीक नहीं') && html.includes('Account 1'), 'bad SELLER is reported, default used');
-const js = JSON.parse(await page('/api/status', env2)); ok(js.worker === 'aic-alert-1.4' && js.sales.length === 1 && js.sales[0].status === 'Funded', 'api/status lists sales');
+const js = JSON.parse(await page('/api/status', env2)); ok(js.worker === 'aic-alert-1.5' && js.sales.length === 1 && js.sales[0].status === 'Funded' && js.sales[0].id === 0 && js.sales[0].contract === 'v1.6', 'api/status lists sales');
 ok(![await page(), await page('/api/status')].some((x) => x.includes(TOKEN)), 'token never shown');
 console.log('pass', pass, 'fail', fail);
 if (fail) process.exitCode = 1;

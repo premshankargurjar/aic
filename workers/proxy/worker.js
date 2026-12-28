@@ -1,9 +1,9 @@
 // =====================================================================
-//  AIC Proxy v0.1.2 (open source, MIT License)
+//  AIC Proxy v0.2.0 (open source, MIT License)
 //  Copyright (c) 2026 Prem Shankar Gurjar
 //
 //  A seller gives the address of an API. This server gives back a new address that any x402 client can buy from.
-//  The payment waits in the AIC contract v1.5 on Base; the answer comes from the seller's own API. The seller changes no code.
+//  The payment waits in the AIC contract v1.6 on Base; the answer comes from the seller's own API. The seller changes no code.
 //
 //  Every seller has an own wallet here, made from MASTER_KEY and the id of the seller, with an own bond and an own record in the
 //  contract (sell() can only be called by the wallet that holds the bond). The server joins, sells, collects, and sends the
@@ -16,11 +16,18 @@
 //  TEST MODE, NOT AUDITED. The operator of this server holds the keys of the sellers' wallets (bond, gas, earnings until payout).
 //  At most 0.1 USDC for one call.
 //
+//  v0.2.0 (28 Dec 2026): contract v1.6. Nothing to set. Every shop moves by itself: it collects what is finished in v1.5, takes its
+//   bond there back and posts it in v1.6. The record of a shop counts both contracts. A complaint takes 10% of the price. From 0.01 USDC on
+//   the buyer signs a payment that names the shop and the terms (scheme "aic-bound"); an ordinary x402 signature is good up to 0.01 USDC.
+//   New rule: no source, no shop. A seller names an open source of the data (an https link), so that anybody can compare.
+//  हिंदी, v0.2.0: नया कॉन्ट्रैक्ट v1.6। दुकानें ख़ुद नए कॉन्ट्रैक्ट में जाती हैं, कुछ सेट नहीं करना। नया नियम: स्रोत नहीं, तो दुकान नहीं।
+//   बेचने वाले को बताना होगा कि डेटा किस खुले स्रोत से मिलाया जा सकता है। शिकायत का दाँव अब दाम का 10% है।
+//
 //  हिंदी: बेचने वाला अपने API का पता देता है, और उसे एस्क्रो वाला नया पता मिलता है। हर बेचने वाले का अलग वॉलेट, अलग जमानत और
 //  अलग रिकॉर्ड है। नई दुकान मालिक की मंज़ूरी (/admin) के बाद ही खुलती है। MASTER_KEY कभी न बदलें, न खोएँ।
 // =====================================================================
-const WORKER_VERSION = 'aic-proxy-0.1.2';
-const RPC_DEFAULT = 'https://mainnet.base.org', USDC_ADDRESS = '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913', CONTRACT_DEFAULT = '0x6611f74ccc619555C7E5F1249919d30B3D3889db';
+const WORKER_VERSION = 'aic-proxy-0.2.0';
+const RPC_DEFAULT = 'https://mainnet.base.org', USDC_ADDRESS = '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913', CONTRACT_DEFAULT = '0xFc00Fdb8D2fA5632A7c1aDbb341ec5EE8EcC2918', OLD_CONTRACT = '0x6611f74ccc619555C7E5F1249919d30B3D3889db'; // AICMarketV3 v1.6, and v1.5 before it
 const CHAIN_ID = 8453, NETWORK = 'eip155:' + CHAIN_ID, MULTICALL = '0xcA11bde05977b3631167028862bE2a173976CA11', ECRECOVER = '0x0000000000000000000000000000000000000001';
 const ACCEPTANCE_MAX_BYTES = 1000, ANSWER_MAX_BYTES = 262144;
 const ACCEPTANCE_RULE = 'observed = every value found at "observe" in the JSON body ("[]" = each item of an array), as text; missing = required minus observed; the answer is complete only if missing is empty';
@@ -123,14 +130,17 @@ function mustBeComplete(cfg, body, plain) {
   if (missing.length) throw new UpstreamError('the answer is not complete, so it was not handed out. Missing: ' + missing.join(', ').slice(0, 300) + '. Try again later. ' + (plain ? 'Your payment was not taken' : 'If the seller delivers nothing in time, refundNoDelivery(dealId) returns the money'));
 }
 
-// ==== PLAIN x402 SALES (contract v1.5) : start ====
+// ==== PLAIN x402 SALES (contract v1.6) : start ====
 // On when the secret SELLER_KEY is set: the key of a new, separate wallet that holds only small amounts.
 // An ordinary x402 client (scheme "exact", USDC on Base) signs one payment to the contract. This server turns it into
 // a deal with sell(): the money waits in the contract, the hash of the answer is written into the deal, and only when
 // Base has confirmed that, the answer is handed out. The buyer needs no bond, no gas, no registration and no AIC software.
 // After the review time the cron collects the money. The server also sends a buyer's signed "confirm" or complaint, even
 // a complaint about itself; anybody else can send it too.
-const SALE_VERSION = 'AICMarketV3-1.5';
+// The contract takes an ordinary x402 signature only up to plainMax (0.01 USDC), because such a signature names neither the seller nor the
+// terms. For a higher price the offer has scheme "aic-bound": the same EIP-3009 payment, but its nonce is made from the seller and the terms.
+const SALE_VERSION = 'AICMarketV3-1.6';
+const BOUND = 'aic-bound';
 const SALE_TERMS_PREFIX = 'aic-x402-v4|';
 const SALE_TIMEOUT = 300; // seconds a payment signature is good for
 const OFFER_SECONDS = 600; // seconds a signed offer is good for
@@ -141,8 +151,9 @@ const MAX_TIP = 2000000n, DEFAULT_TIP = 1000000n;
 const CLAIM_AT_ONCE = 5, CLAIM_AFTER_SECONDS = 172800, CLAIM_MAX = 40; // collect 5 finished deals together, or after 2 days
 const SPARE_RPCS = ['https://base-rpc.publicnode.com', 'https://base.drpc.org', 'https://mainnet.base.org'];
 const SEL15 = {
-  sell: '0x6eb6ed57', registerSigned: '0xa961dd9f', confirmSigned: '0xb69805af', disputeSigned: '0x8ce22832', claimMany: '0x925489a8',
+  sell: '0x060a8d84', registerSigned: '0xa961dd9f', confirmSigned: '0xb69805af', disputeSigned: '0x8ce22832', claimMany: '0x925489a8',
   stakeFor: '0xe27604bd', dealArbiter: '0x04b6b054', balanceOf: '0x70a08231', authorizationState: '0xe94a0102',
+  unregister: '0xe79a198f', plainMax: '0x60b48036', openAmount: '0x98f6d913', stakePercent: '0x34a6cdc5',
 };
 const TOPIC_PAID = '0x3d9035c2255c241e25d0659d4eed25f8b48a620084667404eb4000b6036b4b34'; // PaidBySignature(uint256,address,bytes32,bool)
 const TYPE_DOMAIN = '0x8b73c3c69bb8fe3d512ecc4cf759cc79239f7b179b0ffacaa9a75d522b39400f';
@@ -177,12 +188,12 @@ function reasonOf(e) {
 }
 
 // ---------------- is the shop open? (remembered for a minute) ----------------
-const saleMems = new Map(), joins = new Map();
+const saleMems = new Map(), joins = new Map(), leaves = new Map();
 async function saleInfo(cfg, fresh) {
   const sale = cfg.sale;
   if (!sale) return null;
-  const key = lower([sale.contract, sale.seller, cfg.PRICE_ATOMIC, cfg.RPC_URL].join('|'));
-  const saleMem = saleMems.get(sale.seller), joinProblem = (joins.get(sale.seller) || {}).problem;
+  const key = lower([sale.contract, cfg.oldSale, sale.seller, cfg.PRICE_ATOMIC, cfg.RPC_URL].join('|'));
+  const saleMem = saleMems.get(sale.seller), joinProblem = (joins.get(sale.seller) || {}).problem, leaveProblem = (leaves.get(sale.seller) || {}).problem;
   if (!fresh && saleMem && saleMem.key === key && Date.now() - saleMem.at < (saleMem.ready ? 60000 : 4000)) return saleMem;
   const s = { key, at: Date.now(), ready: false, contract: sale.contract, seller: sale.seller, todo: sale.setup.map((text) => ({ code: 'setting', text })) };
   const need = (code, text) => s.todo.push({ code, text });
@@ -192,22 +203,28 @@ async function saleInfo(cfg, fresh) {
       const r = await saleCalls(cfg, [
         { to: E, data: SEL.VERSION }, { to: E, data: SEL.usdc }, { to: E, data: SEL.paused }, { to: E, data: SEL.bondAmount }, { to: E, data: SEL.minDealAmount },
         { to: E, data: SEL.maxDealAmount }, { to: E, data: SEL.reviewWindow }, { to: E, data: SEL.agents + encAddr(me) }, { to: cfg.USDC, data: SEL15.balanceOf + encAddr(me) },
+        { to: E, data: SEL15.plainMax }, { to: E, data: SEL15.openAmount + encAddr(me) }, { to: E, data: SEL15.stakePercent }, ...(cfg.oldSale ? [{ to: cfg.oldSale, data: SEL.agents + encAddr(me) }] : []),
       ]);
-      const n = (k, i = 0) => (r[k].ok && strip0x(r[k].data).length >= (i + 1) * 64 ? BigInt('0x' + word(r[k].data, i)) : 0n);
+      const n = (k, i = 0) => (r[k] && r[k].ok && strip0x(r[k].data).length >= (i + 1) * 64 ? BigInt('0x' + word(r[k].data, i)) : 0n);
       try { s.version = r[0].ok ? decodeString(r[0].data) : ''; } catch { s.version = ''; }
       if (s.version !== SALE_VERSION) need('contract', 'SALE_CONTRACT is not ' + SALE_VERSION);
       else {
         const price = BigInt(/^[0-9]{1,18}$/.test(cfg.PRICE_ATOMIC) ? cfg.PRICE_ATOMIC : 0);
-        Object.assign(s, { bond: n(3), reviewWindow: Number(n(6)), registered: n(7, 0) === 1n, myBond: n(7, 1), good: Number(n(7, 4)), bad: Number(n(7, 5)), openDeals: Number(n(7, 6)), usdc: n(8) });
+        Object.assign(s, { bond: n(3), reviewWindow: Number(n(6)), registered: n(7, 0) === 1n, myBond: n(7, 1), good: Number(n(7, 4) + n(12, 4)), bad: Number(n(7, 5) + n(12, 5)), openDeals: Number(n(7, 6)), usdc: n(8), // the record counts both contracts
+          minDeal: n(4), maxDeal: n(5), plainMax: n(9), openAmount: n(10), stakePercent: Number(n(11)), older: cfg.oldSale ? { registered: n(12, 0) === 1n, bond: n(12, 1), open: Number(n(12, 6)) } : null });
+        s.stake = price * n(11) / 100n || 1n; // stake of a complaint in a sale at this price
         s.eth = BigInt(await rpcSure(cfg, 'eth_getBalance', [me, 'latest']));
         if (n(1) !== BigInt(cfg.USDC)) need('contract', 'the contract uses another token');
         if (n(2) !== 0n) need('paused', 'the contract is paused');
         if (price < n(4) || price > n(5)) need('price', 'the price is outside the limits of the contract: ' + usdcText(n(4)) + ' to ' + usdcText(n(5)));
         else if (price > s.bond) need('price', 'the price is above the bond of ' + usdcText(s.bond));
+        const back = s.older && s.older.registered && s.usdc + s.older.bond >= s.bond; // the bond in the older contract is enough
         if (s.eth < MIN_ETH_WEI) need('gas', 'send a little ETH on Base (0.0001 is enough for many sales) to ' + me);
-        if (!s.registered && s.usdc < s.bond) need('bond', 'send ' + usdcText(s.bond) + ' on Base to ' + me + ' for the bond');
+        if (!s.registered && s.usdc < s.bond && back && !s.older.open) need('moving', leaveProblem ? 'the server could not take the bond out of the older contract: ' + leaveProblem : 'the shop is moving to the new contract, this takes a few seconds');
+        else if (!s.registered && s.usdc < s.bond) need('bond', 'send ' + usdcText(s.bond) + ' on Base to ' + me + ' for the bond' + (back ? ', or wait until the open deals in the older contract are finished: then the bond there is used' : ''));
         else if (!s.registered) need('joining', joinProblem ? 'the server could not post its bond: ' + joinProblem : 'the server is posting its bond, this takes a few seconds');
         else if (s.myBond < s.bond) need('bondlow', 'the bond is low after a lost dispute: send ' + usdcText(s.bond - s.myBond) + ' on Base to ' + me + ', the server tops it up by itself');
+        else if (s.openAmount + price > s.myBond) need('full', 'all open sales together may not be more than the bond of the shop. It sells again when buyers confirm or their time for a complaint is over');
       }
     } catch (e) { need('rpc', 'Base could not be read just now: ' + e.message); }
   }
@@ -230,12 +247,25 @@ async function joinSale(cfg, s) {
   } catch (e) { mem.problem = reasonOf(e); return null; }
   finally { saleMems.delete(s.seller); }
 }
+// Takes the bond out of the older contract, when nothing is open there any more
+async function leaveOlder(cfg, s) {
+  if (!s || !s.older || !s.older.registered || s.older.open || Date.now() - (leaves.get(s.seller) || { at: 0 }).at < 60000) return null;
+  const mem = { at: Date.now(), problem: '' }; leaves.set(s.seller, mem);
+  try {
+    const tx = await sendTx(cfg, SEL15.unregister, cfg.oldSale), rc = await waitReceipt(cfg, tx), good = rc && rc.status === '0x1';
+    mem.problem = rc && !good ? 'transaction ' + tx + ' failed' : '';
+    return good ? tx : null;
+  } catch (e) { mem.problem = reasonOf(e); return null; }
+  finally { saleMems.delete(s.seller); }
+}
 
 // ---------------- signatures ----------------
 // The nonce of a signature that is only good for one action on one deal, the same as nonceFor() in the contract
 function actNonce(contract, action, id, data) {
   return '0x' + kecHex(encUint(160) + encAddr(contract) + encUint(action) + encUint(id) + encUint(data) + encBytes(utfHex('AIC action')));
 }
+// The nonce of a payment that is good for one seller and its terms only, the same as saleNonce() in the contract
+const boundNonce = (contract, seller, terms, random) => '0x' + kecHex(encUint(192) + encAddr(contract) + encAddr(seller) + strip0x(terms) + encUint(0) + strip0x(random) + encBytes(utfHex('AIC sale')));
 // EIP-3009 ReceiveWithAuthorization from this wallet to the contract: nobody but the contract can use it
 function signReceive(cfg, value, until, nonce) {
   const domain = kecHex(TYPE_DOMAIN + kecHex(utfHex(USDC_NAME)) + kecHex(utfHex(USDC_DOMAIN_VERSION)) + encUint(CHAIN_ID) + encAddr(cfg.USDC));
@@ -322,10 +352,19 @@ async function plainOffer(cfg, origin, s) {
         contractVersion: s.version, seller: s.seller, sellerGood: s.good, sellerBad: s.bad,
         terms, termsText: saleTermsText(cfg), termsRule: 'terms = sha256(utf8(termsText)), the same as deals(dealId).terms', offer: signOffer(cfg, s, origin + cfg.RESOURCE_PATH, terms),
         acceptance: cfg.acceptance, acceptanceRule: cfg.acceptance ? ACCEPTANCE_RULE : null,
-        reviewWindowSeconds: s.reviewWindow, complaintStakeAtomic: s.bond.toString(), guide: origin + '/llms.txt',
+        reviewWindowSeconds: s.reviewWindow, complaintStakeAtomic: s.stake.toString(), complaintStakePercent: s.stakePercent, ...(cfg.t.source ? { source: cfg.t.source } : {}), guide: origin + '/llms.txt',
       },
     },
   };
+}
+// Above plainMax the contract takes only a payment that names the seller and the terms.
+async function saleOffer(cfg, origin, s) {
+  const o = await plainOffer(cfg, origin, s);
+  if (BigInt(cfg.PRICE_ATOMIC) <= s.plainMax) return o;
+  o.scheme = BOUND;
+  o.extra.aic.bound = { type: 'ReceiveWithAuthorization', nonce: 'saleNonce(seller, terms, 0, random) of the contract = keccak256(abi.encode("AIC sale", contract, seller, terms, uint64(0), random))', random: 'any 32 random bytes of your own',
+    payment: 'PAYMENT-SIGNATURE = base64(JSON {x402Version: 2, accepted, payload: {signature, authorization: {from, to, value, validAfter, validBefore, nonce}, random}})', why: 'nobody but this seller can use it, only for these terms, and it cannot get lost on the way' };
+  return o;
 }
 // x402 version 1 clients read the body of the 402 answer, version 2 clients the PAYMENT-REQUIRED header
 function v1Body(pr, a) {
@@ -348,7 +387,8 @@ function schemeOf(h) { try { const o = decodeHeader(h); return o.accepted && o.a
 function parsePlain(cfg, h, v) {
   const o = decodeHeader(h), a = v === 1 ? o : o.accepted;
   if (o.x402Version !== v) throw new Error('x402Version must be ' + v);
-  if (!a || a.scheme !== 'exact') throw new Error('scheme must be exact');
+  const bound = v === 2 && !!a && a.scheme === BOUND;
+  if (!a || (a.scheme !== 'exact' && !bound)) throw new Error('scheme must be exact');
   if (a.network !== (v === 1 ? 'base' : NETWORK)) throw new Error('network must be Base mainnet');
   if (v === 2 && lower(a.asset) !== lower(cfg.USDC)) throw new Error('asset must be USDC ' + cfg.USDC);
   const q = o.payload && o.payload.authorization, signature = o.payload && o.payload.signature;
@@ -357,10 +397,11 @@ function parsePlain(cfg, h, v) {
   for (const k of ['value', 'validAfter', 'validBefore']) if (!/^[0-9]{1,20}$/.test(String(q[k]))) throw new Error('authorization.' + k + ' is not a whole number');
   if (!isHex32(q.nonce)) throw new Error('authorization.nonce is not 32 bytes');
   if (!/^0x(?:[0-9a-fA-F]{2}){65,1500}$/.test(String(signature))) throw new Error('payload.signature is not valid');
-  return { from: q.from, to: q.to, value: String(q.value), validAfter: String(q.validAfter), validBefore: String(q.validBefore), nonce: lower(q.nonce), signature };
+  if (bound && !isHex32(o.payload.random)) throw new Error('payload.random is not 32 bytes');
+  return { ...(bound ? { bound, random: lower(o.payload.random) } : {}), from: q.from, to: q.to, value: String(q.value), validAfter: String(q.validAfter), validBefore: String(q.validBefore), nonce: lower(q.nonce), signature };
 }
 const sellData = (p, terms, report) => SEL15.sell + encUint(96) + strip0x(terms) + strip0x(report) +
-  encAddr(p.from) + encUint(p.value) + encUint(p.validAfter) + encUint(p.validBefore) + strip0x(p.nonce) + encUint(0) + encUint(224) + encBytes(p.signature);
+  encAddr(p.from) + encUint(p.value) + encUint(p.validAfter) + encUint(p.validBefore) + strip0x(p.bound ? p.random : p.nonce) + encUint(p.bound ? 1 : 0) + encUint(0) + encUint(256) + encBytes(p.signature);
 
 const bodyHash = async (body) => '0x' + toHex(await sha256(enc.encode(body)));
 
@@ -403,7 +444,7 @@ async function plainAnswer(cfg, origin, s, p, v, sale, d) {
     success: true, transaction: sale.tx, network: v === 1 ? 'base' : NETWORK, payer: p.from, amount: p.value,
     extensions: { aic: {
       dealId: sale.id, contract: s.contract, seller: s.seller, terms: await saleTerms(cfg), reportHash: await bodyHash(d.body), hashAlgorithm: 'sha256(response body bytes)',
-      reviewWindowSeconds: s.reviewWindow, deal: origin + '/aic/deal?id=' + sale.id,
+      reviewWindowSeconds: s.reviewWindow, deal: origin + '/aic/deal?id=' + sale.id + (lower(s.contract) === lower(cfg.sale.contract) ? '' : '&contract=' + s.contract),
       next: 'If the data is right, there is nothing to do. If it is wrong or not complete, complain within the review time; the link in "deal" shows how.',
     } },
   };
@@ -415,6 +456,10 @@ async function plainPay(cfg, origin, header, v) {
   const no = async (msg) => send402(await paymentRequired(cfg, origin, msg));
   const later = (msg, more) => json(503, { error: msg, ...more }, { 'Retry-After': '5' });
   const s = await saleInfo(cfg), buyer = lower(p.from), pay = buyer + ':' + p.nonce;
+  if (cfg.oldSale && lower(p.to) === lower(cfg.oldSale)) { // signed for the contract before: only the answer to a sale that is already made
+    const o = { ...s, contract: cfg.oldSale }, old = await soldBefore(cfg, o, p).catch(() => null);
+    return old ? plainAnswer(cfg, origin, o, p, v, old, old.d) : no('this shop now sells through the new contract ' + s.contract + '. Nothing was taken: take the new offer and sign it');
+  }
   if (!s.ready) {
     const old = await soldBefore(cfg, s, p).catch(() => null);
     return old ? plainAnswer(cfg, origin, s, p, v, old, old.d) : later('this shop is closed just now, your payment was not taken: ' + s.todo.map((t) => t.text).join('; '));
@@ -422,6 +467,8 @@ async function plainPay(cfg, origin, header, v) {
   if (lower(p.to) !== lower(s.contract)) return no('the payment must go to ' + s.contract);
   if (BigInt(p.value) !== BigInt(cfg.PRICE_ATOMIC)) return no('the price is ' + usdcText(cfg.PRICE_ATOMIC) + ', the payment is for ' + usdcText(p.value));
   if (lower(p.from) === lower(s.seller)) return no('the seller cannot buy from itself');
+  if (!p.bound && BigInt(p.value) > s.plainMax) return no('an ordinary x402 signature is good up to ' + usdcText(s.plainMax) + ' only; for this price use the scheme "' + BOUND + '", see accepts');
+  if (p.bound && p.nonce !== boundNonce(s.contract, s.seller, await saleTerms(cfg), p.random)) return no('the nonce of the payment does not belong to this seller and these terms (saleNonce of the contract)');
 
   for (let i = 0; i < 25 && Date.now() - (busyBuyers.get(buyer) || 0) < 40000; i++) await sleep(1000);
   busyBuyers.set(buyer, Date.now());
@@ -462,18 +509,18 @@ async function plainPay(cfg, origin, header, v) {
 async function plainOnly(request, cfg, origin) {
   const v2 = request.headers.get('PAYMENT-SIGNATURE'), v1 = request.headers.get('X-PAYMENT');
   if (v2 || v1) return plainPay(cfg, origin, v2 || v1, v2 ? 2 : 1);
-  const pr = await paymentRequired(cfg, origin, 'pay with scheme "exact"');
+  const pr = await paymentRequired(cfg, origin, 'pay with the scheme of the offer, see accepts');
   return pr.accepts.length ? send402(pr) : json(503, { error: 'this shop is closed just now' }, { 'Retry-After': '5' });
 }
 
 // ---------------- one deal of the new contract, and what its buyer can sign ----------------
-async function saleDeal(cfg, origin, idText) {
+async function saleDeal(cfg, origin, idText, E) { // E = the contract of this deal
   if (!/^[0-9]{1,15}$/.test(idText || '')) return json(400, { error: 'use /aic/deal?id=<number>' });
-  const E = cfg.sale.contract, id = BigInt(idText);
+  const id = BigInt(idText);
   const r = await saleCalls(cfg, [{ to: E, data: SEL.deals + encUint(id) }, { to: E, data: SEL15.stakeFor + encUint(id) }, { to: E, data: SEL15.dealArbiter + encUint(id) }]);
   if (!r[0].ok) return json(404, { error: `deal #${idText} was not found in ${E}` });
   const d = decodeDeal(r[0].data), stake = BigInt(r[1].data), until = nowSeconds() + 3600, open = d.status === 2 && nowSeconds() <= d.reviewBy;
-  const time = (t) => (t ? new Date(t * 1000).toISOString() : null), sign = (action, value) => ({ sign: actTypedData(cfg, { contract: E }, action, id, d.buyer, value, until), send: { action, dealId: idText, validAfter: '0', validBefore: String(until), signature: '<the signature>' } });
+  const time = (t) => (t ? new Date(t * 1000).toISOString() : null), sign = (action, value) => ({ sign: actTypedData(cfg, { contract: E }, action, id, d.buyer, value, until), send: { action, dealId: idText, contract: E, validAfter: '0', validBefore: String(until), signature: '<the signature>' } });
   return json(200, {
     dealId: idText, contract: E, status: STATUS[d.status] || String(d.status), buyer: d.buyer, seller: d.seller, amountAtomic: d.amount.toString(), terms: d.terms, report: d.report,
     createdAt: time(d.createdAt), reviewEndsAt: time(d.reviewBy), decisionBy: time(d.resolveBy), judge: '0x' + word(r[2].data, 0).slice(24), complaintStakeAtomic: stake.toString(),
@@ -485,22 +532,22 @@ async function saleDeal(cfg, origin, idText) {
   });
 }
 // sends a buyer's signed "confirm" or complaint about a deal of this shop
-async function saleAct(cfg, request) {
+async function saleAct(cfg, request, E) {
   let b;
   try { b = await request.json(); } catch { return json(400, { error: 'send JSON: {action, dealId, validAfter, validBefore, signature}' }); }
   const sel = b && { confirm: SEL15.confirmSigned, dispute: SEL15.disputeSigned }[b.action];
   if (!sel || !['dealId', 'validAfter', 'validBefore'].every((k) => /^[0-9]{1,20}$/.test(String(b[k]))) || !/^0x(?:[0-9a-fA-F]{2}){65,1500}$/.test(String(b.signature))) return json(400, { error: 'send JSON: {action: "confirm" or "dispute", dealId, validAfter, validBefore, signature}' });
-  const deal = await saleCall(cfg, cfg.sale.contract, SEL.deals + encUint(b.dealId)).then(decodeDeal, () => null);
+  const deal = await saleCall(cfg, E, SEL.deals + encUint(b.dealId)).then(decodeDeal, () => null);
   if (!deal) return json(404, { error: 'there is no such deal' });
   const data = sel + encUint(b.dealId) + encUint(64) + encSigned(b.validAfter, b.validBefore, b.signature);
   if (lower(deal.seller) !== lower(cfg.sale.seller)) {
     return json(404, { error: 'this is not a deal of this seller' });
   }
   let tx;
-  try { tx = await sendTx(cfg, data); }
+  try { tx = await sendTx(cfg, data, E); }
   catch (e) { return e.revert ? json(400, { error: 'the contract refused it: ' + reasonOf(e) }) : json(503, { error: 'not sent: ' + e.message }, { 'Retry-After': '5' }); }
   const rc = await waitReceipt(cfg, tx);
-  return rc && rc.status === '0x1' ? json(200, { ok: true, action: b.action, dealId: String(b.dealId), transaction: tx }) : json(rc ? 409 : 202, { ok: false, transaction: tx, error: rc ? 'the transaction failed' : 'sent, but Base has not confirmed it yet' });
+  return rc && rc.status === '0x1' ? json(200, { ok: true, action: b.action, dealId: String(b.dealId), contract: E, transaction: tx }) : json(rc ? 409 : 202, { ok: false, transaction: tx, error: rc ? 'the transaction failed' : 'sent, but Base has not confirmed it yet' });
 }
 
 // ---------------- cron: join, and collect the money of finished deals ----------------
@@ -509,9 +556,15 @@ async function saleTick(cfg) {
   if (!s || !s.seller || s.registered === undefined) return { did: 'nothing', why: s ? s.todo.map((t) => t.text) : 'plain sales are off' };
   if (!s.registered) return { did: await joinSale(cfg, s) ? 'joined' : 'nothing', why: s.todo.map((t) => t.text) };
   if (!s.openDeals) return { did: 'nothing', why: 'no open deals' };
-  const E = s.contract, now = nowSeconds(), count = Number(BigInt(await saleCall(cfg, E, SEL.dealsCount)));
-  const done = [];
-  let left = s.openDeals, oldest = Infinity;
+  const { done, oldest } = await finishedDeals(cfg, s.contract, s.seller, s.openDeals), tight = s.openAmount * 2n >= s.myBond; // half of the room for open sales is taken: do not wait
+  if (!done.length) return { did: 'nothing', why: 'no finished deals' };
+  if (!cfg.claimNow && !tight && done.length < CLAIM_AT_ONCE && nowSeconds() - oldest < CLAIM_AFTER_SECONDS) return { did: 'nothing', why: done.length + ' finished deals wait to be collected together' };
+  return collectDeals(cfg, s.contract, done);
+}
+// deals of this seller that can be collected now, in one contract; left = how many are open there
+async function finishedDeals(cfg, E, seller, left) {
+  const now = nowSeconds(), count = Number(BigInt(await saleCall(cfg, E, SEL.dealsCount))), done = [];
+  let oldest = Infinity;
   for (let to = count; to > 0 && left > 0 && count - to < 2000; to -= 100) { // the newest first, until all open deals of this shop were seen
     const ids = [];
     for (let i = Math.max(0, to - 100); i < to; i++) ids.push(i);
@@ -519,16 +572,17 @@ async function saleTick(cfg) {
     r.forEach((x, k) => {
       if (!x.ok) return;
       const d = decodeDeal(x.data);
-      if (lower(d.seller) !== lower(s.seller) || ![1, 2, 3].includes(d.status)) return;
+      if (lower(d.seller) !== lower(seller) || ![1, 2, 3].includes(d.status)) return;
       left--;
       if (d.status === 2 && now > d.reviewBy + 30) { done.push(ids[k]); oldest = Math.min(oldest, d.reviewBy); }
     });
   }
-  if (!done.length) return { did: 'nothing', why: 'no finished deals' };
-  if (!cfg.claimNow && done.length < CLAIM_AT_ONCE && now - oldest < CLAIM_AFTER_SECONDS) return { did: 'nothing', why: done.length + ' finished deals wait to be collected together' };
+  return { done, oldest };
+}
+async function collectDeals(cfg, E, done) {
   const ids = done.sort((a, b) => a - b).slice(0, CLAIM_MAX);
-  const tx = await sendTx(cfg, SEL15.claimMany + encUint(32) + encUint(ids.length) + ids.map(encUint).join(''));
-  await waitReceipt(cfg, tx);
+  const tx = await sendTx(cfg, SEL15.claimMany + encUint(32) + encUint(ids.length) + ids.map(encUint).join(''), E);
+  await waitReceipt(cfg, tx); saleMems.delete(cfg.sale.seller);
   return { did: 'collected', deals: ids, tx };
 }
 
@@ -576,9 +630,9 @@ function decodeAggregate3(hex, n) {
 // ######## from the kit : end ########
 
 // ==== PROXY : start ====
-const SELP = { transfer: '0xa9059cbb', approve: '0x095ea7b3', allowance: '0xdd62ed3e', topUpBond: '0x164ea78f', unregister: '0xe79a198f' };
+const SELP = { transfer: '0xa9059cbb', approve: '0x095ea7b3', allowance: '0xdd62ed3e', topUpBond: '0x164ea78f' };
 const LIST_KEY = 'proxy:sellers', MASTER_CHECK = 'proxy:master';
-const PRICE_MIN = 5000n, PRICE_MAX = 100000n; // a sale costs about a quarter of a US cent of gas; the contract allows no sale above the bond
+const PRICE_MIN = 5000n, PRICE_MAX = 100000n; // a sale costs about a quarter of a US cent of gas; the contract allows no sale above the bond, and above 0.01 USDC only with the scheme aic-bound
 const PAYOUT_MIN = 50000n; // earnings are sent on from 0.05 USDC
 const SELLERS_MAX = 40, PER_PAYOUT = 5, PENDING_DAYS = 14, ETH_DUST = 3000000000000n;
 const TEXT_TYPE = /^(application\/([\w.-]+\+)?json|text\/(?!html)[\w.-]+)\s*(;|$)/i;
@@ -590,6 +644,9 @@ const LIVE = (t) => ['approved', 'closing', 'rejected'].includes(t.status) || (t
 function base(env) {
   const c = { RPC_URL: RPC_DEFAULT, SALE_CONTRACT: CONTRACT_DEFAULT, USDC: USDC_ADDRESS, missing: [] };
   for (const k of ['RPC_URL', 'SALE_CONTRACT']) if (typeof env[k] === 'string' && env[k].trim()) c[k] = env[k].trim();
+  if (lower(c.SALE_CONTRACT) === lower(OLD_CONTRACT)) c.SALE_CONTRACT = CONTRACT_DEFAULT; // the address from before may still stand in Cloudflare
+  const old = typeof env.OLD_SALE_CONTRACT === 'string' && env.OLD_SALE_CONTRACT.trim() ? env.OLD_SALE_CONTRACT.trim() : OLD_CONTRACT; // off = never look there
+  c.oldSale = isAddr(old) && lower(old) !== lower(c.SALE_CONTRACT) ? old : '';
   c.kv = env.DATA && typeof env.DATA.get === 'function' ? env.DATA : null;
   c.master = typeof env.MASTER_KEY === 'string' ? strip0x(env.MASTER_KEY.trim()).toLowerCase() : '';
   c.password = typeof env.ADMIN_PASSWORD === 'string' ? env.ADMIN_PASSWORD.trim() : '';
@@ -656,7 +713,7 @@ function cleanQuery(t, params) {
 }
 async function paymentRequired(cfg, origin, error) {
   const s = await saleInfo(cfg);
-  return { x402Version: 2, error, resource: { url: origin + cfg.RESOURCE_PATH, description: cfg.PRODUCT_NAME + ': ' + cfg.PRODUCT_DESCRIPTION + ' Payment is locked in the AIC escrow on Base until the buyer confirms or the review time is over.', mimeType: cfg.DATA_TYPE }, accepts: s && s.ready ? [await plainOffer(cfg, origin, s)] : [] };
+  return { x402Version: 2, error, resource: { url: origin + cfg.RESOURCE_PATH, description: cfg.PRODUCT_NAME + ': ' + cfg.PRODUCT_DESCRIPTION + (cfg.t.source ? ' Source to compare with: ' + cfg.t.source : '') + ' Payment is locked in the AIC escrow on Base until the buyer confirms or the review time is over.', mimeType: cfg.DATA_TYPE }, accepts: s && s.ready ? [await saleOffer(cfg, origin, s)] : [] };
 }
 
 // ---------------- the API of the seller ----------------
@@ -708,7 +765,7 @@ async function saleBody(cfg, s, p) {
 }
 
 // ---------------- a seller joins, changes the price, or leaves: always with a signature of the payout address ----------------
-const detailsOf = async (b) => '0x' + toHex(await sha256(enc.encode(JSON.stringify([b.url, b.price, b.name, b.text, b.example, b.header, b.acceptance])))); 
+const detailsOf = async (b) => '0x' + toHex(await sha256(enc.encode(JSON.stringify([b.url, b.price, b.name, b.text, b.example, b.header, b.acceptance, b.source]))));
 const joinText = (b, details) => ['AIC proxy: sell my API', 'Name: ' + b.name, 'Price: ' + b.price + ' (USDC, 6 decimals)', 'Pay to: ' + lower(b.payout), 'Details: ' + details, 'Time: ' + b.at].join('\n');
 const closeText = (id, at) => ['AIC proxy: close my shop and pay me out', 'Shop: ' + id, 'Time: ' + at].join('\n');
 async function signedBy(c, address, text, signature) {
@@ -723,9 +780,18 @@ function freshTime(at) { if (!Number.isInteger(at) || Math.abs(nowSeconds() - at
 async function hostProof(host, payout) {
   try { const r = await fetch('https://' + host + '/.well-known/aic.txt', { redirect: 'manual', signal: AbortSignal.timeout(5000) }); return r.status === 200 && Number(r.headers.get('content-length') || 0) < 2000 && lower((await r.text()).slice(0, 2000)).includes(lower(payout)); } catch { return false; }
 }
+// No source, no shop: an https link where anybody can compare the data. Does it answer just now? Only told to the operator, not a condition.
+function sourceUrl(text, origin) {
+  if (!String(text || '').trim()) throw new Bad('name an open source of your data (source): an https link where anybody can compare it. No source, no shop.');
+  let u; try { u = apiUrl(text); } catch (e) { throw new Bad('the source of the data: ' + e.message.replace('of your API', 'of the source')); }
+  if (u.hostname === new URL(origin).hostname) throw new Bad('the source of the data cannot be this proxy');
+  if (u.href.length > 300) throw new Bad('the link of the source is too long');
+  return u.href;
+}
+async function answers(url) { try { const r = await fetch(url, { headers: { 'User-Agent': 'aic-proxy' }, signal: AbortSignal.timeout(6000) }); if (r.body) r.body.cancel().catch(() => {}); return r.status === 200; } catch { return false; } }
 async function takeSeller(c, request, origin) {
   const raw = await readJson(request), b = {};
-  for (const k of ['url', 'price', 'name', 'text', 'example', 'header', 'acceptance', 'payout', 'signature']) { if (raw[k] !== undefined && typeof raw[k] !== 'string') throw new Bad(k + ' must be text'); b[k] = raw[k] || ''; }
+  for (const k of ['url', 'price', 'name', 'text', 'example', 'header', 'acceptance', 'source', 'payout', 'signature']) { if (raw[k] !== undefined && typeof raw[k] !== 'string') throw new Bad(k + ' must be text'); b[k] = raw[k] || ''; }
   b.at = raw.at; freshTime(b.at);
   if (!isAddr(b.payout) || BigInt(b.payout) === 0n) throw new Bad('payout must be your address on Base');
   if (!/^[1-9][0-9]{0,8}$/.test(b.price) || BigInt(b.price) < PRICE_MIN || BigInt(b.price) > PRICE_MAX) throw new Bad('the price must be from ' + usdcText(PRICE_MIN) + ' to ' + usdcText(PRICE_MAX));
@@ -737,6 +803,7 @@ async function takeSeller(c, request, origin) {
   if ([...q].some(([k]) => u.searchParams.has(k))) throw new Bad('a parameter is in the address and in the example: put it in only one');
   const acceptance = b.acceptance ? acceptanceFrom(b.acceptance) : null;
   if (b.acceptance && !acceptance) throw new Bad('the acceptance list must look like {"required":["a","b"],"observe":"items[].name"}');
+  const source = sourceUrl(b.source, origin);
   if (!(await signedBy(c, b.payout, joinText(b, await detailsOf(b)), b.signature))) throw new Bad('the signature is not from the payout address', 401);
   const id = toHex(await sha256(enc.encode(lower(b.payout) + '|' + u.href))).slice(0, 12), list = await sellers(c, true), old = list.find((t) => t.id === id);
   if (old && b.at <= old.at) throw new Bad('this was sent before: sign again', 409);
@@ -747,9 +814,9 @@ async function takeSeller(c, request, origin) {
   let d;
   try { d = await askApi({ url: u.href, header }, b.example, {}); mustBeComplete({ acceptance }, d.body, true); }
   catch (e) { if (!(e instanceof UpstreamError)) throw e; throw new Bad('the test call failed: ' + e.message.replace(/ Try again later\..*$/, '') + (/402/.test(e.message) ? '. Give the proxy a private access header that skips your own payment step.' : '')); }
-  const t = { id, status: 'pending', at: b.at, added: old ? old.added : nowSeconds(), payout: lower(b.payout), host: u.hostname, path: u.pathname, price: b.price, name: b.name, text: b.text, example: b.example, acceptance, type: d.type, hostProof: await hostProof(u.hostname, b.payout), hasHeader: !!header };
+  const t = { id, status: 'pending', at: b.at, added: old ? old.added : nowSeconds(), payout: lower(b.payout), host: u.hostname, path: u.pathname, price: b.price, name: b.name, text: b.text, example: b.example, acceptance, type: d.type, hostProof: await hostProof(u.hostname, b.payout), hasHeader: !!header, source, sourceAnswers: await answers(source) };
   // a new price alone needs no new approval; anything else does
-  const same = (x) => JSON.stringify([x.name, x.text, x.example, x.acceptance, x.hasHeader]);
+  const same = (x) => JSON.stringify([x.name, x.text, x.example, x.acceptance, x.hasHeader, x.source]);
   t.was = !!old && (old.was || old.status !== 'pending');
   if (old && old.status === 'approved' && same(old) === same(t)) t.status = 'approved';
   t.sealed = await seal(c, id, { url: u.href, header });
@@ -786,30 +853,36 @@ async function records(c) { // bond and record of every open shop, straight from
   const list = (await sellers(c)).filter((t) => t.status === 'approved'), out = [];
   if (list.length) {
     const ws = await Promise.all(list.map((t) => walletOf(c, t.id)));
-    const r = await saleCalls(c, [{ to: c.SALE_CONTRACT, data: SEL.bondAmount }, ...ws.map((w) => ({ to: c.SALE_CONTRACT, data: SEL.agents + encAddr(w.seller) }))]);
-    list.forEach((t, i) => { const n = (k) => (r[i + 1].ok ? BigInt('0x' + word(r[i + 1].data, k)) : 0n), bond = BigInt(r[0].data);
-      out.push({ t, wallet: ws[i].seller, open: n(0) === 1n && n(1) >= bond && BigInt(t.price) <= bond, bond: n(1), good: Number(n(4)), bad: Number(n(5)), openDeals: Number(n(6)), lostDisputes: Number(n(7)) }); });
+    const k = list.length, r = await saleCalls(c, [{ to: c.SALE_CONTRACT, data: SEL.bondAmount }, { to: c.SALE_CONTRACT, data: SEL15.plainMax }, ...[c.SALE_CONTRACT, ...(c.oldSale ? [c.oldSale] : [])].flatMap((to) => ws.map((w) => ({ to, data: SEL.agents + encAddr(w.seller) })))]);
+    list.forEach((t, i) => { const at = (x, w) => (x && x.ok ? BigInt('0x' + word(x.data, w)) : 0n), n = (w) => at(r[i + 2], w), both = (w) => Number(n(w) + at(r[i + 2 + k], w)), bond = BigInt(r[0].data); // good and bad count the contract before too
+      out.push({ t, wallet: ws[i].seller, open: n(0) === 1n && n(1) >= bond && BigInt(t.price) <= bond, plain: BigInt(t.price) <= at(r[1], 0), bond: n(1), good: both(4), bad: both(5), openDeals: both(6), lostDisputes: both(7) }); });
   }
   recMem = { kv: c.kv, at: Date.now(), out }; return out;
 }
-const publicOf = (r, origin) => ({ id: r.t.id, name: r.t.name, description: r.t.text, url: origin + '/p/' + r.t.id, example: origin + '/p/' + r.t.id + (r.t.example ? '?' + r.t.example : ''), priceAtomic: r.t.price, price: usdcText(r.t.price), host: r.t.host, hostProof: r.t.hostProof, acceptance: r.t.acceptance, open: r.open, seller: r.wallet, bondAtomic: r.bond.toString(), confirmedDeals: r.good, lostDeals: r.bad, openDeals: r.openDeals, page: origin + '/s/' + r.t.id });
+const publicOf = (r, origin) => ({ id: r.t.id, name: r.t.name, description: r.t.text, url: origin + '/p/' + r.t.id, example: origin + '/p/' + r.t.id + (r.t.example ? '?' + r.t.example : ''), priceAtomic: r.t.price, price: usdcText(r.t.price), host: r.t.host, hostProof: r.t.hostProof, source: r.t.source || null, acceptance: r.t.acceptance, open: r.open, seller: r.wallet, bondAtomic: r.bond.toString(), confirmedDeals: r.good, lostDeals: r.bad, openDeals: r.openDeals, page: origin + '/s/' + r.t.id });
 async function manifest(c, origin) {
-  const resources = (await records(c)).filter((r) => r.open).map((r) => ({ url: publicOf(r, origin).example, type: 'http', method: 'GET', description: r.t.name + ': ' + r.t.text + ' Test mode, not audited. The payment waits in the AIC escrow contract on Base.', mimeType: r.t.type, accepts: [{ scheme: 'exact', network: NETWORK, amount: r.t.price, asset: c.USDC, payTo: c.SALE_CONTRACT, maxTimeoutSeconds: SALE_TIMEOUT, extra: { name: USDC_NAME, version: USDC_DOMAIN_VERSION } }] }));
+  const resources = (await records(c)).filter((r) => r.open).map((r) => ({ url: publicOf(r, origin).example, type: 'http', method: 'GET', description: r.t.name + ': ' + r.t.text + ' Test mode, not audited. The payment waits in the AIC escrow contract on Base.', mimeType: r.t.type, accepts: [{ scheme: r.plain ? 'exact' : BOUND, network: NETWORK, amount: r.t.price, asset: c.USDC, payTo: c.SALE_CONTRACT, maxTimeoutSeconds: SALE_TIMEOUT, extra: { name: USDC_NAME, version: USDC_DOMAIN_VERSION } }] }));
   return { x402Version: 2, name: 'AIC Proxy', description: 'APIs of several sellers, sold over x402 with escrow on Base (test mode, not audited).', documentation: origin + '/llms.txt', resources };
 }
 async function sellerStatus(c, t, wait) {
-  const cfg = await shopOf(c, t), pub = { id: t.id, name: t.name, description: t.text, status: t.status, price: usdcText(t.price), payout: t.payout, example: t.example, host: t.host, hostProof: t.hostProof };
+  const cfg = await shopOf(c, t), pub = { id: t.id, name: t.name, description: t.text, status: t.status, price: usdcText(t.price), payout: t.payout, example: t.example, host: t.host, hostProof: t.hostProof, source: t.source || null };
   if (t.status === 'pending') return { ...pub, todo: ['Waiting for the approval of the operator. Do not send money yet.'] };
   if (t.status === 'closed') return { ...pub, todo: [] };
   const s = await saleInfo(cfg);
   if (t.status === 'approved' && s.todo.length === 1 && s.todo[0].code === 'joining') wait(joinSale(cfg, s));
+  if (t.status === 'approved' && s.todo.length === 1 && s.todo[0].code === 'moving') wait(leaveOlder(cfg, s)); // then it joins the new contract
   return { ...pub, wallet: s.seller, open: t.status === 'approved' && s.ready, todo: t.status === 'approved' ? s.todo.map((x) => x.text) : ['This shop is closing. When its open deals are over, everything in its wallet goes to the payout address.'], bond: s.myBond === undefined ? null : usdcText(s.myBond), waitingForPayout: s.usdc === undefined ? null : usdcText(s.usdc), confirmedDeals: s.good, lostDeals: s.bad, openDeals: s.openDeals };
 }
-async function shopOfDeal(c, idText) {
+// The shop of a deal, and the contract the deal is in. Without a name it is the new contract; a deal that is not there is looked up in the one before.
+async function shopOfDeal(c, idText, name) {
   if (!/^[0-9]{1,15}$/.test(String(idText || ''))) throw new Bad('use /aic/deal?id=<number>');
-  const d = await saleCall(c, c.SALE_CONTRACT, SEL.deals + encUint(idText)).then(decodeDeal, (e) => { if (e.revert) return null; throw e; }); if (!d) throw new Bad('there is no such deal', 404);
-  for (const t of await sellers(c)) if (lower((await walletOf(c, t.id)).seller) === lower(d.seller)) return shopOf(c, t);
-  throw new Bad('this is not a deal of a shop here', 404);
+  const places = [c.SALE_CONTRACT, ...(c.oldSale ? [c.oldSale] : [])].filter((x) => !name || lower(x) === lower(name)); if (!places.length) throw new Bad('contract must be ' + c.SALE_CONTRACT + (c.oldSale ? ' or ' + c.oldSale : ''));
+  const list = await sellers(c); let found = false;
+  for (const E of places) {
+    const d = await saleCall(c, E, SEL.deals + encUint(idText)).then(decodeDeal, (e) => { if (e.revert) return null; throw e; }); if (!d) continue; found = true;
+    for (const t of list) if (lower((await walletOf(c, t.id)).seller) === lower(d.seller)) return { cfg: await shopOf(c, t), E };
+  }
+  throw new Bad(found ? 'this is not a deal of a shop here' : 'there is no such deal', 404);
 }
 
 // ---------------- cron: one step for one seller each time (the free plan allows 50 requests in one run) ----------------
@@ -817,6 +890,12 @@ async function look(c, t) {
   const cfg = await shopOf(c, t), leaving = ['closing', 'rejected'].includes(t.status), s = await saleInfo(cfg, true); cfg.claimNow = leaving;
   if (s.registered === undefined) return { did: 'nothing', why: s.todo.map((x) => x.text) };
   const done = async (did, tx) => { const r = await waitReceipt(cfg, tx); saleMems.delete(s.seller); recMem = null; return { did: r && r.status === '0x1' ? did : did + ': not confirmed', tx }; };
+  const o = s.older && s.older.registered ? s.older : null, joining = !leaving && t.status === 'approved' && s.todo.length === 1 && s.todo[0].code === 'joining';
+  if (o && !joining) { // the contract before: collect what is finished there, at once, and take the bond back
+    const f = o.open ? await finishedDeals(cfg, cfg.oldSale, s.seller, o.open) : { done: [] };
+    if (f.done.length) { recMem = null; return { ...await collectDeals(cfg, cfg.oldSale, f.done), contract: cfg.oldSale }; }
+    if (!o.open) return done('left the older contract', await sendTx(cfg, SEL15.unregister, cfg.oldSale));
+  }
   if (!s.registered && t.status === 'pending') return { did: 'nothing' };
   if (!s.registered && !leaving) return { did: (await joinSale(cfg, s)) ? 'joined' : 'nothing', why: s.todo.map((x) => x.text) };
   if (s.registered && s.openDeals) { const r = await saleTick(cfg); if (r.did !== 'nothing') return r; }
@@ -825,9 +904,9 @@ async function look(c, t) {
     const allowed = BigInt(await saleCall(cfg, cfg.USDC, SELP.allowance + encAddr(s.seller) + encAddr(s.contract)));
     return allowed < lack ? done('bond approved', await sendTx(cfg, SELP.approve + encAddr(s.contract) + encUint(lack), cfg.USDC)) : done('bond topped up', await sendTx(cfg, SELP.topUpBond));
   }
-  if (leaving && s.registered && !s.openDeals) return done('left the contract', await sendTx(cfg, SELP.unregister));
+  if (leaving && s.registered && !s.openDeals) return done('left the contract', await sendTx(cfg, SEL15.unregister));
   if (s.usdc >= (leaving ? 1n : PAYOUT_MIN)) return done('paid out ' + usdcText(s.usdc), await sendTx(cfg, SELP.transfer + encAddr(t.payout) + encUint(s.usdc), cfg.USDC));
-  if (!leaving || s.registered) return { did: 'nothing' };
+  if (!leaving || s.registered || o) return { did: 'nothing' }; // a closing shop must be out of both contracts first
   if (s.eth > ETH_DUST) return done('sent the ETH back', await sendEth(cfg, t.payout, s.eth));
   await change(c, (l) => l.map((x) => (x.id === t.id && x.status === t.status ? { ...x, status: 'closed' } : x)));
   return { did: 'closed' };
@@ -856,26 +935,29 @@ const guide = (c, o) => `# AIC Proxy (TEST MODE)
 > Sell your API to AI agents over x402 without changing its code. Buyers pay USDC into an escrow contract on Base, so they can complain about a wrong answer.
 
 ${TEST_NOTE}
-The operator of this server holds the keys of the seller wallets here: bond, gas and earnings until the payout. Network: Base mainnet. Contract AICMarketV3-1.5: ${c.SALE_CONTRACT}. No fee.
+The operator of this server holds the keys of the seller wallets here: bond, gas and earnings until the payout. Network: Base mainnet. Contract AICMarketV3-1.6: ${c.SALE_CONTRACT}. No fee.${c.oldSale ? ' Sales before 28 Dec 2026 were made in v1.5 (' + c.oldSale + '); the record of a shop counts both.' : ''}
 
 ## Buy
 - List (JSON): GET ${o}/aic/sellers . x402 description: ${o}/.well-known/x402.json
-- GET the url of an item. It answers HTTP 402. Pay with any x402 client (scheme exact, USDC on Base, version 1 or 2): one signature, no gas, no registration.
+- GET the url of an item. It answers HTTP 402. Up to 0.01 USDC pay with any x402 client (scheme exact, USDC on Base, version 1 or 2): one signature, no gas, no registration.
+- Above 0.01 USDC the offer has scheme aic-bound: choose 32 random bytes; nonce = saleNonce(seller, terms, 0, random) of the contract, with seller and terms from accepts[0].extra.aic; sign EIP-3009 ReceiveWithAuthorization with that nonce and send PAYMENT-SIGNATURE = base64(JSON {x402Version: 2, accepted, payload: {signature, authorization, random}}). Such a payment is good for this shop and these terms only.
+- Every new shop names an open source of its data (source): compare the answer with it.
 - payTo is the contract, not the seller. The seller is paid when you confirm, or after the review time (1 day) if you do not complain.
 - The question (the parameters in the url) is part of the terms: terms = sha256(termsText). sha256(body) = reportHash = deals(dealId).report.
 - The answer got lost: send the same request with the same signature again within 15 minutes. You never pay twice.
-- Wrong or not complete: GET ${o}/aic/deal?id=<dealId>, sign "dispute.sign" with eth_signTypedData_v4, POST "dispute.send" with the signature to ${o}/aic/act . A complaint takes a stake of 0.1 USDC; it comes back if you are right or if nobody decides within 7 days. If the complaint is false, the seller gets it.
+- Wrong or not complete: GET ${o}/aic/deal?id=<dealId> (for a deal in the older contract add &contract=<address>), sign "dispute.sign" with eth_signTypedData_v4, POST "dispute.send" with the signature to ${o}/aic/act . A complaint takes a stake of 10% of the price; it comes back if you are right or if nobody decides within 7 days. If the complaint is false, the seller gets it.
 - Send a signed payment only to the shop you want: a plain x402 signature names the contract, not the seller.
 
 ## Sell
 - Page for people: ${o}/sell
-- By program: POST ${o}/aic/sellers with JSON, every value a string except at: {url, price, name, text, example, header, acceptance, payout, at, signature}
+- By program: POST ${o}/aic/sellers with JSON, every value a string except at: {url, price, name, text, example, header, acceptance, source, payout, at, signature}
   - url: https address of your API (GET, answers JSON, CSV or plain text up to 256 KB). price: USDC with 6 decimals, ${PRICE_MIN} to ${PRICE_MAX}. text: 20 to 400 characters. at: now in seconds.
   - example: the parameters a buyer can set, with example values, like symbol=ETH&days=7, or "". header: an access header for your API, like X-API-Key: abc, or "" (stored encrypted). acceptance: what a complete answer contains, {"required":["a"],"observe":"items[].name"}, or "".
-  - details = "0x" + sha256(JSON.stringify([url, price, name, text, example, header, acceptance]))
+  - source: https link of an open source where anybody can compare your data. No source, no shop.
+  - details = "0x" + sha256(JSON.stringify([url, price, name, text, example, header, acceptance, source]))
   - signature = personal_sign by payout of these 6 lines: "AIC proxy: sell my API", "Name: <name>", "Price: <price> (USDC, 6 decimals)", "Pay to: <payout, lower case>", "Details: <details>", "Time: <at>"
 - The operator looks at every new shop. After the approval, GET ${o}/aic/seller?id=<id> says what to send where: a bond of 0.1 USDC and about 0.0001 ETH for gas, to the new wallet of your shop.
-- Earnings go to payout by themselves from ${usdcText(PAYOUT_MIN)} on. If you lose a dispute, the buyer gets your bond.
+- Earnings go to payout by themselves from ${usdcText(PAYOUT_MIN)} on. If you lose a dispute, the buyer gets your bond. All your open sales together may not be more than your bond.
 - If your API has its own x402 step, give the proxy a private header that skips it.
 - Optional: a file https://<your host>/.well-known/aic.txt with your payout address shows buyers that the host is yours.
 - Leave: POST ${o}/aic/close {id, at, signature}; signature = personal_sign by payout of "AIC proxy: close my shop and pay me out", "Shop: <id>", "Time: <at>". Bond, earnings and the rest of the ETH go to payout.
@@ -898,13 +980,14 @@ async function run(b,f){b.disabled=true;try{await f()}catch(e){say(e&&e.message|
 async function send(path,body,head){const r=await fetch(path,{method:'POST',headers:{'content-type':'application/json',...head},body:JSON.stringify(body)}),j=await r.json();if(!r.ok)throw new Error(j.error||'HTTP '+r.status);return j}
 `;
 function homePage(list, o) {
-  const item = (r) => `<section class="box"><h2><a href="/s/${r.id}">${esc(r.name)}</a></h2><p>${esc(r.description)}</p><p class="mono">${esc(r.example)}</p><p class="soft">${esc(r.price)} for one call. Source: ${esc(r.host)}${r.hostProof ? ' (host confirmed by the seller)' : ''}. Bond ${usdcText(r.bondAtomic)}. Confirmed deals: ${r.confirmedDeals}. Lost disputes: ${r.lostDeals}.${r.open ? '' : ' <span class="no">Closed just now.</span>'}</p></section>`;
+  const item = (r) => `<section class="box"><h2><a href="/s/${r.id}">${esc(r.name)}</a></h2><p>${esc(r.description)}</p><p class="mono">${esc(r.example)}</p><p class="soft">${esc(r.price)} for one call. API: ${esc(r.host)}${r.hostProof ? ' (host confirmed by the seller)' : ''}. ${r.source ? 'Compare with: <a href="' + esc(r.source) + '" rel="nofollow noopener" target="_blank">' + esc(new URL(r.source).hostname) + '</a>' : 'No source named'}. Bond ${usdcText(r.bondAtomic)}. Confirmed deals: ${r.confirmedDeals}. Lost disputes: ${r.lostDeals}.${r.open ? '' : ' <span class="no">Closed just now.</span>'}</p></section>`;
   return NAV + `<h1>Sell your API to AI agents, with a way back for the buyer</h1><p>Give the address of your API. You get a new address that any x402 client can pay. The payment waits in an escrow contract on Base; you are paid when the buyer confirms, or after one day without a complaint. You change no code.</p><p><a href="/sell">Sell your API</a></p><h2>For sale</h2>${list.map(item).join('') || '<p>Nothing yet. Yours can be the first.</p>'}<p class="soft">${esc(TEST_NOTE)} The operator of this server holds the keys of the shop wallets.</p>`;
 }
 const SELL_PAGE = NAV + `<h1>Sell your API</h1><p>Free. You need a wallet such as MetaMask to sign, and after the approval a bond of 0.1 USDC and about 0.0001 ETH on Base for gas. The bond comes back when you leave, but if you lose a dispute the buyer gets it.</p>
 <form id="f" class="box"><label>Address of your API<span>https, GET, answers JSON, CSV or plain text up to 256 KB</span><input id="url" required placeholder="https://api.example.com/v1/price"></label>
 <label>Name<input id="name" required minlength="3" maxlength="60"></label><label>What does the buyer get?<textarea id="text" required minlength="20" maxlength="400" rows="3"></textarea></label>
-<label>Price for one call in USDC<span>0.005 to 0.1</span><input id="price" required inputmode="decimal" value="0.01"></label>
+<label>Open source of your data<span>An https link where anybody can compare it, for example the page of a weather office or an exchange. No source, no shop.</span><input id="source" required placeholder="https://"></label>
+<label>Price for one call in USDC<span>0.005 to 0.1. Up to 0.01 every x402 client can pay; above that only buyers that can sign for your shop (this page and the AIC market can).</span><input id="price" required inputmode="decimal" value="0.01"></label>
 <label>Parameters a buyer can set, with example values (optional)<span>For example symbol=ETH&amp;days=7. Nothing else is passed on.</span><input id="example"></label>
 <label>Private access header for your API (optional)<span>For example X-API-Key: abc123. It is stored encrypted and never shown. If your API has its own payment step, use a header that skips it.</span><input id="header" autocomplete="off"></label>
 <label>What a complete answer contains (optional)<span>For example {"required":["ETH"],"observe":"items[].symbol"}. An answer without it is never sold.</span><input id="acceptance"></label>
@@ -912,41 +995,43 @@ const SELL_PAGE = NAV + `<h1>Sell your API</h1><p>Free. You need a wallet such a
 <script>` + WALLET_JS + `
 const tidy=(i)=>$(i).value.normalize('NFC').replace(/\\s+/g,' ').trim();
 $('f').onsubmit=(e)=>{e.preventDefault();run($('go'),async()=>{const m=/^(\\d+)(?:\\.(\\d{1,6}))?$/.exec(tidy('price'));if(!m)throw new Error('The price must look like 0.01');
-await connect();const b={price:String(BigInt(m[1]+(m[2]||'').padEnd(6,'0'))),payout:me,at:Math.floor(Date.now()/1000)};for(const k of['url','name','text','example','header','acceptance'])b[k]=tidy(k);
-const h=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify([b.url,b.price,b.name,b.text,b.example,b.header,b.acceptance]))),d='0x'+Array.from(new Uint8Array(h),(x)=>x.toString(16).padStart(2,'0')).join('');
+await connect();const b={price:String(BigInt(m[1]+(m[2]||'').padEnd(6,'0'))),payout:me,at:Math.floor(Date.now()/1000)};for(const k of['url','name','text','example','header','acceptance','source'])b[k]=tidy(k);
+const h=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify([b.url,b.price,b.name,b.text,b.example,b.header,b.acceptance,b.source]))),d='0x'+Array.from(new Uint8Array(h),(x)=>x.toString(16).padStart(2,'0')).join('');
 const t=['AIC proxy: sell my API','Name: '+b.name,'Price: '+b.price+' (USDC, 6 decimals)','Pay to: '+me,'Details: '+d,'Time: '+b.at].join('\\n');say('Sign in your wallet. This moves no money.');
 b.signature=await ethereum.request({method:'personal_sign',params:[hexText(t),me]});say('Testing your API ...');const r=await send('/aic/sellers',b);location.href='/s/'+r.id})};
 </script>`;
-const shopPage = (t) => NAV + `<h1>${esc(t.name)}</h1><p>${esc(t.text)}</p><section class="box"><h2>Shop</h2><div id="st">Loading ...</div></section>
+const shopPage = (t, c) => NAV + `<h1>${esc(t.name)}</h1><p>${esc(t.text)}</p><section class="box"><h2>Shop</h2><div id="st">Loading ...</div></section>
 <section class="box" id="buy" hidden><h2>Buy once</h2><label>Question<input id="q" value="${esc(t.example)}"></label><button id="go">Buy with my wallet</button><p id="msg" role="status"></p><pre id="out"></pre><div id="deal"></div></section>
 <p class="soft">Test mode, not audited.</p><button class="q" id="close">Close my shop and pay me out</button><p class="soft">Only the payout wallet can do this.</p>
-<script>const ID='${t.id}';` + WALLET_JS + `
+<script>const ID='${t.id}',NEWC='${esc(c.SALE_CONTRACT)}',OLDC='${esc(c.oldSale)}';` + WALLET_JS + `
 const sig=(x)=>ethereum.request({method:'eth_signTypedData_v4',params:[me,JSON.stringify(x)]}),row=(a,b)=>{if(b===null||b===undefined||b==='')return;const p=document.createElement('p');p.append(a+': ');const s=document.createElement('span');s.className='mono';s.textContent=b;p.append(s);$('st').append(p)};
-async function load(){const s=await(await fetch('/aic/seller?id='+ID)).json();$('st').textContent='';row('Status',s.open?'open':s.status);for(const x of s.todo||[])row('To do',x);if(s.open)row('Address for buyers',location.origin+'/p/'+ID+(s.example?'?'+s.example:''));row('Price',s.price);row('Shop wallet',s.wallet);row('Bond',s.bond);row('Waiting for payout',s.waitingForPayout);row('Pays out to',s.payout);row('Confirmed deals',s.confirmedDeals);row('Lost disputes',s.lostDeals);row('Open deals',s.openDeals);$('buy').hidden=!s.open;$('close').hidden=['closing','closed'].includes(s.status);if(!s.open&&s.status!=='closed')setTimeout(load,15000)}load();
-const td=(a,q)=>({domain:{name:a.extra.name,version:a.extra.version,chainId:8453,verifyingContract:a.asset},types:{EIP712Domain:[['name','string'],['version','string'],['chainId','uint256'],['verifyingContract','address']].map(([name,type])=>({name,type})),TransferWithAuthorization:[['from','address'],['to','address'],['value','uint256'],['validAfter','uint256'],['validBefore','uint256'],['nonce','bytes32']].map(([name,type])=>({name,type}))},primaryType:'TransferWithAuthorization',message:q});
+async function load(){const s=await(await fetch('/aic/seller?id='+ID)).json();$('st').textContent='';row('Status',s.open?'open':s.status);for(const x of s.todo||[])row('To do',x);if(s.open)row('Address for buyers',location.origin+'/p/'+ID+(s.example?'?'+s.example:''));row('Price',s.price);row('Compare with',s.source);row('Shop wallet',s.wallet);row('Bond',s.bond);row('Waiting for payout',s.waitingForPayout);row('Pays out to',s.payout);row('Confirmed deals',s.confirmedDeals);row('Lost disputes',s.lostDeals);row('Open deals',s.openDeals);$('buy').hidden=!s.open;$('close').hidden=['closing','closed'].includes(s.status);if(!s.open&&s.status!=='closed')setTimeout(load,15000)}load();
+const td=(a,q)=>({domain:{name:a.extra.name,version:a.extra.version,chainId:8453,verifyingContract:a.asset},types:{EIP712Domain:[['name','string'],['version','string'],['chainId','uint256'],['verifyingContract','address']].map(([name,type])=>({name,type})),[a.scheme==='aic-bound'?'ReceiveWithAuthorization':'TransferWithAuthorization']:[['from','address'],['to','address'],['value','uint256'],['validAfter','uint256'],['validBefore','uint256'],['nonce','bytes32']].map(([name,type])=>({name,type}))},primaryType:a.scheme==='aic-bound'?'ReceiveWithAuthorization':'TransferWithAuthorization',message:q});
 // what was bought here is kept in this browser, so closing or reloading the page loses nothing and nobody pays twice by mistake
 const KEY='aic-bought-'+ID,short=(x)=>x.slice(0,6)+'...'+x.slice(-4);let kept={deals:[],sent:null},armed=false;try{const k=JSON.parse(localStorage.getItem(KEY));if(k&&Array.isArray(k.deals))kept=k}catch{}
+const place=(q)=>q.contract||OLDC||NEWC,dealOf=async(q)=>(await fetch('/aic/deal?id='+q.id+'&contract='+place(q))).json(); // what was bought before the move is in the older contract
 const keep=()=>{try{localStorage.setItem(KEY,JSON.stringify(kept))}catch{}};
 async function take(){const{u,h,buyer}=kept.sent;say('Paying. This takes some seconds. Do not close the page ...');let x;for(let i=0;i<4;i++){x=await fetch(u,{headers:{'PAYMENT-SIGNATURE':h}});if(x.status!==503)break;await new Promise((k)=>setTimeout(k,5000))}
 const body=await x.text();if(!x.ok){let e=body;try{e=JSON.parse(body).error}catch{}if(x.status!==503){kept.sent=null;keep()}draw();throw new Error(e)}
-const id=JSON.parse(atob(x.headers.get('PAYMENT-RESPONSE'))).extensions.aic.dealId;kept.sent=null;kept.deals=[{id,buyer,body:body.slice(0,5000)},...kept.deals.filter((d)=>d.id!==id)].slice(0,10);keep();armed=false;say('Bought. Deal '+id+'.');draw()}
+const{dealId:id,contract}=JSON.parse(atob(x.headers.get('PAYMENT-RESPONSE'))).extensions.aic;kept.sent=null;kept.deals=[{id,contract,buyer,body:body.slice(0,5000)},...kept.deals.filter((d)=>d.id!==id||place(d)!==contract)].slice(0,10);keep();armed=false;say('Bought. Deal '+id+'.');draw()}
 function draw(){const box=$('deal');box.textContent='';$('out').textContent=kept.deals.length?kept.deals[0].body:'';$('go').textContent=kept.deals.length?'Buy once more':'Buy with my wallet';
 if(kept.sent){const p=document.createElement('p'),b=document.createElement('button');p.textContent='A payment was signed here, but the answer did not arrive. You will not pay twice.';b.id='again';b.textContent='Get my answer';b.onclick=()=>run(b,take);box.append(p,b)}
-for(const q of kept.deals)if(!q.done){const p=document.createElement('p');p.textContent='Deal '+q.id+', bought with '+short(q.buyer)+':';box.append(p);for(const[k,label]of[['confirm','The answer is right: pay the seller now'],['dispute','The answer is wrong: complain (stake 0.1 USDC)']]){const b=document.createElement('button');b.textContent=label;if(k==='dispute')b.className='q';b.onclick=()=>run(b,async()=>{await connect();if(me!==q.buyer)throw new Error('This deal was bought with '+short(q.buyer)+', but your wallet is on '+short(me)+'. Choose that account in your wallet, connect it to this page and press again.');const d=await(await fetch('/aic/deal?id='+q.id)).json();if(d.status&&!d[k]){q.done=d.status;keep();draw();throw new Error('Deal '+q.id+' is '+d.status+' already.')}if(!d[k])throw new Error(d.error||'Try again');
+for(const q of kept.deals)if(!q.done){const p=document.createElement('p');p.textContent='Deal '+q.id+', bought with '+short(q.buyer)+':';box.append(p);for(const[k,label]of[['confirm','The answer is right: pay the seller now'],['dispute','The answer is wrong: complain ('+(place(q)===NEWC?'stake 10% of the price':'stake 0.1 USDC')+')']]){const b=document.createElement('button');b.textContent=label;if(k==='dispute')b.className='q';b.onclick=()=>run(b,async()=>{await connect();if(me!==q.buyer)throw new Error('This deal was bought with '+short(q.buyer)+', but your wallet is on '+short(me)+'. Choose that account in your wallet, connect it to this page and press again.');const d=await dealOf(q);if(d.status&&!d[k]){q.done=d.status;keep();draw();throw new Error('Deal '+q.id+' is '+d.status+' already.')}if(!d[k])throw new Error(d.error||'Try again');
 const s=await sig(d[k].sign);say('Sending ...');await send('/aic/act',{...d[k].send,signature:s});q.done=k;keep();draw();say(k==='confirm'?'Confirmed. The seller is paid.':'The judge will look at it.')});box.append(b)}}}
-async function old(){draw();for(const q of kept.deals)if(!q.done)try{const d=await(await fetch('/aic/deal?id='+q.id)).json();if(d.status&&!d.confirm)q.done=d.status}catch{}keep();draw()}old();
+async function old(){draw();for(const q of kept.deals)if(!q.done)try{const d=await dealOf(q);if(d.status&&!d.confirm)q.done=d.status}catch{}keep();draw()}old();
 $('go').onclick=()=>run($('go'),async()=>{if(kept.sent)throw new Error('Press "Get my answer" first.');const open=kept.deals.find((d)=>!d.done);if(open&&!armed){armed=true;throw new Error('You have bought this already: deal '+open.id+' waits for your yes below. Press "Buy once more" again only if you want to pay a second time.')}
 await connect();await onBase();const u='/p/'+ID+($('q').value.trim()?'?'+$('q').value.trim():''),r=await fetch(u),o=await r.json();if(r.status!==402)throw new Error(o.error||'HTTP '+r.status);
-const v=o.v2,a=v.accepts[0],q={from:me,to:a.payTo,value:a.amount,validAfter:'0',validBefore:String(Math.floor(Date.now()/1000)+a.maxTimeoutSeconds),nonce:'0x'+Array.from(crypto.getRandomValues(new Uint8Array(32)),(b)=>b.toString(16).padStart(2,'0')).join('')};
-say('Sign in your wallet: '+Number(a.amount)/1e6+' USDC from '+short(me)+', no gas.');const signature=await sig(td(a,q));kept.sent={u,buyer:me,h:btoa(JSON.stringify({x402Version:2,accepted:{scheme:a.scheme,network:a.network,asset:a.asset,amount:a.amount,payTo:a.payTo},payload:{signature,authorization:q}}))};keep();await take()});
+const v=o.v2||o,a=v.accepts[0],q={from:me,to:a.payTo,value:a.amount,validAfter:'0',validBefore:String(Math.floor(Date.now()/1000)+a.maxTimeoutSeconds),nonce:'0x'+Array.from(crypto.getRandomValues(new Uint8Array(32)),(b)=>b.toString(16).padStart(2,'0')).join('')},more={};
+if(a.scheme==='aic-bound'){const w=a.extra.aic.offer.payload;more.random=q.nonce;q.nonce=await ethereum.request({method:'eth_call',params:[{to:a.payTo,data:'0x77ac304a'+w.seller.slice(2).toLowerCase().padStart(64,'0')+w.terms.slice(2)+'0'.repeat(64)+more.random.slice(2)},'latest']});if(!/^0x[0-9a-f]{64}$/i.test(q.nonce))throw new Error('Base did not answer, press again.')}
+say('Sign in your wallet: '+Number(a.amount)/1e6+' USDC from '+short(me)+', no gas.');const signature=await sig(td(a,q));kept.sent={u,buyer:me,h:btoa(JSON.stringify({x402Version:2,accepted:{scheme:a.scheme,network:a.network,asset:a.asset,amount:a.amount,payTo:a.payTo},payload:{signature,authorization:q,...more}}))};keep();await take()});
 $('close').onclick=()=>run($('close'),async()=>{await connect();const at=Math.floor(Date.now()/1000),signature=await ethereum.request({method:'personal_sign',params:[hexText(['AIC proxy: close my shop and pay me out','Shop: '+ID,'Time: '+at].join('\\n')),me]});const r=await send('/aic/close',{id:ID,at,signature});alertBox(r.note);load()});
 function alertBox(t){const p=document.createElement('p');p.textContent=t;$('close').after(p)}
 </script>`;
 const ADMIN_PAGE = `<h1 lang="hi">दुकानों की मंज़ूरी</h1><form id="f" class="box"><label>पासवर्ड (ADMIN_PASSWORD)<input id="pw" type="password" autocomplete="current-password" required></label><button id="go">खोलें</button><p id="msg" role="status"></p></form><div id="list"></div>
-<p class="soft">मंज़ूरी से पहले API का पता खोलकर देखिए: क्या यह सच में उसी आदमी का है, और क्या इसे बेचना ठीक है? "होस्ट साबित" लिखा हो तो पता उसी का है।</p>
+<p class="soft">मंज़ूरी से पहले API का पता और खुला स्रोत, दोनों खोलकर देखिए: क्या यह सच में उसी आदमी का है, क्या इसे बेचना ठीक है, और क्या डेटा उस स्रोत से मेल खाता है? "होस्ट साबित" लिखा हो तो पता उसी का है।</p>
 <script>` + WALLET_JS + `
 const ST={pending:'मंज़ूरी का इंतज़ार',approved:'चालू',rejected:'मना किया',closing:'बंद हो रही है',closed:'बंद'},head=()=>({'X-Admin':encodeURIComponent($('pw').value.trim())});
-function draw(l){$('list').textContent=l.length?'':'अभी कोई दुकान नहीं है।';for(const t of l){const s=document.createElement('section');s.className='box';const line=(x)=>{const p=document.createElement('p');p.textContent=x;s.append(p)},h=document.createElement('h2');h.textContent=t.name+' ('+ST[t.status]+')';s.append(h);line(t.text);line('API: '+t.host+t.path+(t.example?'  सवाल: '+t.example:''));line('दाम: '+Number(t.price)/1e6+' USDC, होस्ट साबित: '+(t.hostProof?'हाँ':'नहीं')+', गुप्त हेडर: '+(t.hasHeader?'है':'नहीं'));line('पैसा जाएगा: '+t.payout);line('दुकान का वॉलेट: '+t.wallet);
+function draw(l){$('list').textContent=l.length?'':'अभी कोई दुकान नहीं है।';for(const t of l){const s=document.createElement('section');s.className='box';const line=(x)=>{const p=document.createElement('p');p.textContent=x;s.append(p)},h=document.createElement('h2');h.textContent=t.name+' ('+ST[t.status]+')';s.append(h);line(t.text);line('API: '+t.host+t.path+(t.example?'  सवाल: '+t.example:''));line('खुला स्रोत: '+(t.source?t.source+(t.sourceAnswers?' (खुलता है)':' (अभी नहीं खुला, ख़ुद खोलकर देखिए)'):'नहीं बताया'));line('दाम: '+Number(t.price)/1e6+' USDC, होस्ट साबित: '+(t.hostProof?'हाँ':'नहीं')+', गुप्त हेडर: '+(t.hasHeader?'है':'नहीं'));line('पैसा जाएगा: '+t.payout);line('दुकान का वॉलेट: '+t.wallet);
 const a=document.createElement('a');a.href='/s/'+t.id;a.textContent='दुकान का पेज';s.append(a,document.createElement('br'));for(const[k,label,when]of[['approve','मंज़ूर',['pending','rejected']],['reject','मना करें',['pending']],['close','दुकान बंद करें',['approved']]])if(when.includes(t.status)){const b=document.createElement('button');b.textContent=label;if(k!=='approve')b.className='q';b.onclick=()=>run(b,async()=>{const r=await send('/aic/admin',{action:k,id:t.id},head());draw(r.sellers);say('हो गया')});s.append(b)}$('list').append(s)}}
 $('f').onsubmit=(e)=>{e.preventDefault();run($('go'),async()=>{const r=await fetch('/aic/admin',{headers:head()}),j=await r.json();if(!r.ok)throw new Error(j.error);draw(j.sellers);say('')})};
 </script>`;
@@ -964,14 +1049,14 @@ export default {
       if (request.method === 'POST') {
         if (path === '/aic/sellers') return await takeSeller(c, request, origin);
         if (path === '/aic/close') return await closeSeller(c, request);
-        if (path === '/aic/act') { const copy = request.clone(), b = await readJson(request); return await saleAct(await shopOfDeal(c, b.dealId), copy); }
+        if (path === '/aic/act') { const copy = request.clone(), b = await readJson(request), { cfg, E } = await shopOfDeal(c, b.dealId, b.contract || c.SALE_CONTRACT); return await saleAct(cfg, copy, E); }
         return json(405, { error: 'use GET' });
       }
       if (request.method !== 'GET') return json(405, { error: 'use GET' });
       const m = /^\/(p|s)\/([0-9a-f]{12})$/.exec(path);
       if (m) {
         const t = (await sellers(c)).find((x) => x.id === m[2]) || (await sellers(c, true)).find((x) => x.id === m[2]); if (!t) return json(404, { error: 'there is no such shop' });
-        if (m[1] === 's') return page(shopPage(t));
+        if (m[1] === 's') return page(shopPage(t, c));
         if (t.status !== 'approved') return json(t.status === 'pending' ? 503 : 410, { error: t.status === 'pending' ? 'this shop is not open yet' : 'this shop is closed' });
         return await plainOnly(request, await shopOf(c, t, url.searchParams), origin);
       }
@@ -982,7 +1067,7 @@ export default {
         case '/admin': return page(ADMIN_PAGE);
         case '/aic/sellers': return json(200, { note: TEST_NOTE, contract: c.SALE_CONTRACT, sellers: (await records(c)).map((r) => publicOf(r, origin)) });
         case '/aic/seller': { const t = (await sellers(c, true)).find((x) => x.id === url.searchParams.get('id')); if (t) wait(visit(c, t)); return t ? json(200, await sellerStatus(c, t, wait)) : json(404, { error: 'there is no such shop' }); }
-        case '/aic/deal': return await saleDeal(await shopOfDeal(c, url.searchParams.get('id')), origin, url.searchParams.get('id'));
+        case '/aic/deal': { const { cfg, E } = await shopOfDeal(c, url.searchParams.get('id'), url.searchParams.get('contract')); return await saleDeal(cfg, origin, url.searchParams.get('id'), E); }
         case '/.well-known/x402': case '/.well-known/x402.json': return json(200, await manifest(c, origin));
         case '/llms.txt': return new Response(guide(c, origin), { headers: { 'Content-Type': 'text/plain; charset=utf-8', ...CORS } });
         case '/aic/health': return json(200, { ok: true, version: WORKER_VERSION, contract: c.SALE_CONTRACT, sellers: (await sellers(c)).filter((t) => t.status === 'approved').length });

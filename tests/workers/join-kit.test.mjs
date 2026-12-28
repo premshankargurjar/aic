@@ -1,7 +1,7 @@
 import kit, { joinOnce, addressOf, parseKey } from './.build/aic-join.mjs';
 let pass = 0, fail = 0; const ok = (c, m) => { if (c) pass++; else { fail++; console.log('FAIL', m); } };
 const KEY = '0x' + '4444'.padStart(64, '0'); const ME = addressOf(parseKey(KEY));
-const ESC = '0x6611f74ccc619555c7e5f1249919d30b3d3889db', USDC = '0x833589fcd6edb6e08f4c7c32d4f71b54bda02913';
+const OLD = '0x6611f74ccc619555c7e5f1249919d30b3d3889db', ESC = '0xfc00fdb8d2fa5632a7c1adbb341ec5ee8ecc2918', USDC = '0x833589fcd6edb6e08f4c7c32d4f71b54bda02913';
 const W = (x) => BigInt(x).toString(16).padStart(64, '0'); const Aw = (a) => a.slice(2).padStart(64, '0');
 const strEnc = (s) => '0x' + W(32) + W(s.length) + Buffer.from(s).toString('hex').padEnd(64, '0');
 let S; const reset = () => { S = { reg: 0, bond: 0, bad: 0, lost: 0, usdc: 500000, allow: 0, eth: 10n ** 15n, owner: '0x' + '01'.repeat(20), arb: '0x' + '02'.repeat(20), bondAmount: 100000 }; };
@@ -13,8 +13,9 @@ globalThis.fetch = async (url, opt) => {
     case 'eth_chainId': res = '0x2105'; break;
     case 'eth_call': { const { to, data } = p[0]; const t = to.toLowerCase();
       if (t === ESC) { const s = sel(data);
-        res = s === '0xffa1ad74' ? strEnc('AICMarketV3-1.5') : s === '0x8da5cb5b' ? '0x' + Aw(S.owner) : s === '0xfe25e00a' ? '0x' + Aw(S.arb) : s === '0x5c975abb' ? '0x' + W(0) : s === '0x80f323a7' ? '0x' + W(S.bondAmount) :
+        res = s === '0xffa1ad74' ? strEnc('AICMarketV3-1.6') : s === '0x8da5cb5b' ? '0x' + Aw(S.owner) : s === '0xfe25e00a' ? '0x' + Aw(S.arb) : s === '0x5c975abb' ? '0x' + W(0) : s === '0x80f323a7' ? '0x' + W(S.bondAmount) :
           s === '0xfd66091e' ? '0x' + [S.reg, S.bond, 0, 0, 0, S.bad, 0, S.lost, 0].map(W).join('') : null; }
+      else if (t === OLD) res = '0x' + [S.old ? 1 : 0, S.old || 0, 0, 0, 0, 0, S.oldOpen || 0, 0, 0].map(W).join('');
       else if (t === USDC) res = sel(data) === '0x70a08231' ? '0x' + W(S.usdc) : '0x' + W(S.allow);
       break; }
     case 'eth_getBalance': res = '0x' + S.eth.toString(16); break;
@@ -62,6 +63,8 @@ reset(); S.usdc = 10; r = await joinOnce(env, true, store); ok(/not enough USDC/
 reset(); S.eth = 1n; let err = null; try { await joinOnce(env, true, store); } catch (e) { err = e.message; } ok(/ETH/.test(err || ''), 'eth low');
 // worker fetch never sends
 reset(); const n0 = sent.length; const wr = await kit.fetch(new Request('https://x/'), { ...env, MODE: 'send' }); const wj = await wr.json(); ok(sent.length === n0 && wj.mode === 'dry-run', 'worker page never sends');
+// a bond left in the older contract: said, never touched
+reset(); S.old = 100000; S.oldOpen = 1; { const n1 = sent.length; r = await joinOnce(env, false, store); ok(/v1\.5/.test(r.olderBond) && /0\.1/.test(r.olderBond) && /unregister\(\)/.test(r.olderBond) && r.plan.length === 2 && sent.length === n1, 'older bond ' + JSON.stringify(r)); }
 // key never leaves except signed: bodies must not contain key hex
 ok(!bodies.some((b) => b.includes(KEY.slice(2))) && !JSON.stringify(wj).includes(KEY.slice(2)), 'key never sent');
 console.log('pass', pass, 'fail', fail);

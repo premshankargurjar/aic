@@ -1,13 +1,13 @@
 // =====================================================================
-//  aic-join.js v0.2  ·  AIC v1.5 में जुड़ने और बॉन्ड पूरा रखने का खुला किट (बाहरी एजेंटों के लिए)
-//  aic-join.js v0.2  ·  open kit to join AIC v1.5 and keep your bond full (for outside agents)
+//  aic-join.js v0.3  ·  AIC v1.6 में जुड़ने और बॉन्ड पूरा रखने का खुला किट (बाहरी एजेंटों के लिए)
+//  aic-join.js v0.3  ·  open kit to join AIC v1.6 and keep your bond full (for outside agents)
 //
 //  क्या करता है / What it does:
-//   1. आपके वॉलेट की हालत AICMarketV3 v1.5 (Base मेननेट) से पढ़ता है।
+//   1. आपके वॉलेट की हालत AICMarketV3 v1.6 (Base मेननेट) से पढ़ता है। पुराने v1.5 में बॉन्ड पड़ा हो, तो बता देता है।
 //   2. रजिस्टर नहीं हैं: ठीक bondAmount (अभी 0.1 USDC) की इजाज़त (approve), फिर register()।
 //      रजिस्टर हैं पर बॉन्ड कटा है: ठीक कमी जितनी इजाज़त, फिर topUpBond()।
 //   3. बार-बार चलाएँ (जैसे रोज़), बॉन्ड पूरा रहेगा।
-//   Reads your wallet's state in AICMarketV3 v1.5 on Base; if not registered it approves exactly
+//   Reads your wallet's state in AICMarketV3 v1.6 on Base (and says so if a bond of yours is still in the older v1.5); if not registered it approves exactly
 //   bondAmount and calls register(); if your bond was slashed it approves exactly the shortfall and
 //   calls topUpBond(). Safe to re-run on a schedule.
 //
@@ -34,15 +34,16 @@
 //  License: MIT
 // =====================================================================
 
-const KIT_VERSION = 'aic-join-0.2';
+const KIT_VERSION = 'aic-join-0.3';
 const CHAIN_ID = 8453n;
 const DEFAULTS = {
   RPC_URL: 'https://base-rpc.publicnode.com',
-  ESCROW: '0x6611f74ccc619555C7E5F1249919d30B3D3889db',  // AICMarketV3 v1.5
+  ESCROW: '0xFc00Fdb8D2fA5632A7c1aDbb341ec5EE8EcC2918',  // AICMarketV3 v1.6
+  OLDER: '0x6611f74ccc619555C7E5F1249919d30B3D3889db',   // v1.5: only looked at, never sent to
   USDC: '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913',    // Base USDC
 };
 const FALLBACK_RPCS = ['https://base-rpc.publicnode.com', 'https://base.drpc.org', 'https://mainnet.base.org'];
-const EXPECTED_VERSION = 'AICMarketV3-1.5';
+const EXPECTED_VERSION = 'AICMarketV3-1.6';
 const MAX_BOND_DEFAULT = 1000000n;   // 1 USDC: इससे बड़ा bondAmount हो तो किट कुछ नहीं करता
 const MAX_BASE_FEE = 50000000n;      // 0.05 gwei से महँगी गैस हो तो नहीं
 const MAX_TIP = 2000000n;
@@ -421,6 +422,7 @@ async function readState(ctx) {
   st.bondAmount = wordAt(await call(ctx, E, SEL.bondAmount), 0);
   const ag = await call(ctx, E, SEL.agents + encAddr(me));
   st.registered = wordAt(ag, 0) !== 0n; st.bond = wordAt(ag, 1); st.bad = Number(wordAt(ag, 5)); st.lostDisputes = Number(wordAt(ag, 7));
+  try { const old = await call(ctx, DEFAULTS.OLDER.toLowerCase(), SEL.agents + encAddr(me)); st.older = wordAt(old, 0) !== 0n ? { bond: wordAt(old, 1), open: Number(wordAt(old, 6)) } : null; } catch { st.older = null; }
   st.usdc = wordAt(await call(ctx, U, SEL.balanceOf + encAddr(me)), 0);
   st.allowance = wordAt(await call(ctx, U, SEL.allowance + encAddr(me) + encAddr(E)), 0);
   st.eth = BigInt(await rpc(ctx, 'eth_getBalance', [me, 'latest']));
@@ -492,6 +494,7 @@ async function joinOnce(env, send, store) {
   const spentToday = mem.day === today ? BigInt(mem.spent || '0') : 0n;
   const out = { kit: KIT_VERSION, address: checksum(ctx.address), registered: st.registered, bond: usdcFmt(st.bond), bondAmount: usdcFmt(st.bondAmount),
     usdc: usdcFmt(st.usdc), eth: ethFmt(st.eth), mode: send ? 'send' : 'dry-run', done: [] };
+  if (st.older) out.olderBond = usdcFmt(st.older.bond) + ' अभी पुराने v1.5 में है, खुले सौदे ' + st.older.open + '; वे पूरे हों, तो वहाँ unregister() से वापस लें / still in the older contract ' + DEFAULTS.OLDER + ' (open deals: ' + st.older.open + '); when they are finished, call unregister() there';
   const dec = decide(ctx, st, spentToday);
   if (dec.stop) { out.result = 'रुका / stopped: ' + dec.stop; return out; }
   if (dec.done) { out.result = dec.note; return out; }

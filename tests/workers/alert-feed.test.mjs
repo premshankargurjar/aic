@@ -8,7 +8,7 @@ const ok = (c, m) => { if (c) pass++; else { fail++; console.log('FAIL:', m); } 
 const SHOP = '0xee21ce7b6b7f123a2241eb17216afec89e8c9f48', AGA = '0xf19c3cba7daef06b3ff4169e0735a639fc1e9ee1', AGB = '0x121c1135724a0259a4c560ccbd2a0af3a1e8f89f';
 const MGR = '0xd701cba5cef6670605cc78bf31571d0bc7fa7153', JUDGE = '0xd5c753c29c19486afb1ee5c9b5b6fef9682416e0', OWNER = '0xd9411652322375dde69db8b5e38e62da1758f886';
 const BUYER = '0x' + 'be'.repeat(20), OUT = '0x' + '77'.repeat(20), NEWA = '0x' + 'ab'.repeat(20);
-const ESC = '0x6611f74ccc619555c7e5f1249919d30b3d3889db', MC = '0xca11bde05977b3631167028862be2a173976ca11', USDC = '0x833589fcd6edb6e08f4c7c32d4f71b54bda02913';
+const V15 = '0x6611f74ccc619555c7e5f1249919d30b3d3889db', ESC = '0xfc00fdb8d2fa5632a7c1adbb341ec5ee8ecc2918', U = 1600000, MC = '0xca11bde05977b3631167028862be2a173976ca11', USDC = '0x833589fcd6edb6e08f4c7c32d4f71b54bda02913';
 const TOKEN = '123456789:' + 'A'.repeat(35); // made up, so secret scanners do not mistake it for a real token
 const W = (x) => BigInt(x).toString(16).padStart(64, '0');
 const A = (a) => a.slice(2).padStart(64, '0');
@@ -18,7 +18,7 @@ let NOW = at('2026-12-21T22:40:00');
 Date.now = () => NOW * 1000;
 globalThis.setTimeout = ((orig) => (fn) => orig(fn, 0))(setTimeout);
 const M = 60, H = 3600, D = 86400;
-let deals = [], tg = [], tgDown = false, kvDown = false, liveDown = false, scoreDown = false, owner = OWNER, arbiter = JUDGE, paused = 0;
+let deals = [], old = [], oldPeople = {}, tg = [], tgDown = false, kvDown = false, liveDown = false, scoreDown = false, owner = OWNER, arbiter = JUDGE, paused = 0;
 const rec = () => ({ reg: 1, bond: 100000, credit: 0, good: 0, bad: 0 });
 let people = { [SHOP]: rec(), [AGA]: { ...rec(), credit: 750, good: 2, bad: 1 }, [AGB]: { ...rec(), credit: 1917, good: 21 }, [MGR]: rec() };
 let ethOf = { [MGR]: 1208820199351438n, [AGA]: 693476258553501n, [AGB]: 692782569814588n, [SHOP]: 2161907412903348n };
@@ -40,18 +40,19 @@ function ethCall(to, data) {
     for (const o of outs) { const L = o.length / 2, t = W(1) + W(64) + W(L) + o.padEnd(Math.ceil(L / 32) * 64, '0'); head += W(off); body += t; off += t.length / 2; }
     return '0x' + W(32) + W(n) + head + body;
   }
-  if (to.toLowerCase() !== ESC) throw new Error('unknown target ' + to);
-  if (sel === SEL.VERSION) return strEnc('AICMarketV3-1.5');
-  if (sel === SEL.dealsCount) return '0x' + W(deals.length);
-  if (sel === SEL.deals) return dealHex(deals[Number(BigInt('0x' + arg))]);
+  const list = { [ESC]: deals, [V15]: old }[to.toLowerCase()];
+  if (!list) throw new Error('unknown target ' + to);
+  if (sel === SEL.VERSION) return strEnc(list === deals ? 'AICMarketV3-1.6' : 'AICMarketV3-1.5');
+  if (sel === SEL.dealsCount) return '0x' + W(list.length);
+  if (sel === SEL.deals) return dealHex(list[Number(BigInt('0x' + arg))]);
   if (sel === SEL.dealArbiter) return '0x' + A(JUDGE);
-  if (sel === CREDIT_SEL.pairDeals) { if (scoreDown) throw new Error('down'); const s = '0x' + arg.slice(88, 128); return '0x' + W(deals.filter((d) => d.buyer === addr && d.seller === s && d.status === 4 && !d.resolveBy).length); }
+  if (sel === CREDIT_SEL.pairDeals) { if (scoreDown) throw new Error('down'); const s = '0x' + arg.slice(88, 128); return '0x' + W(list.filter((d) => d.buyer === addr && d.seller === s && d.status === 4 && !d.resolveBy).length); }
   if (liveDown) throw new Error('down');
   if (sel === SEL.bondAmount) return '0x' + W(100000);
   if (sel === SEL.owner) return '0x' + A(owner);
   if (sel === SEL.arbiter) return '0x' + A(arbiter);
   if (sel === SEL.paused) return '0x' + W(paused);
-  if (sel === SEL.agents) { const p = people[addr] || { reg: 0, bond: 0, credit: 0, good: 0, bad: 0 }; return '0x' + W(p.reg) + W(p.bond) + W(p.credit) + W(0) + W(p.good) + W(p.bad) + W(0) + W(0) + W(0); }
+  if (sel === SEL.agents) { const p = (list === deals ? people : oldPeople)[addr] || { reg: 0, bond: 0, credit: 0, good: 0, bad: 0 }; return '0x' + W(p.reg) + W(p.bond) + W(p.credit) + W(0) + W(p.good) + W(p.bad) + W(0) + W(0) + W(0); }
   throw new Error('unknown call ' + sel);
 }
 let fetches = 0;
@@ -79,12 +80,12 @@ const cron = async (e = env) => { tg = []; fetches = 0; let p; await worker.sche
 const next = async (sec = 900, e = env) => { NOW += sec; return cron(e); };
 const page = async (path = '/', e = env) => (await worker.fetch(new Request('https://a.example' + path), e, {})).text();
 // AI Credit 2 of the fake chain, worked out apart from the worker
-const shown = (a) => { const x = aiCredit(deals.map((d, id) => ({ ...d, id, disputed: !!d.resolveBy })), { roots: [MGR] }).get(a); return ((x ? x.credit : 0) / 1e6).toFixed(6).replace(/0+$/, '').replace(/\.$/, ''); };
-const job = (id, title, score, extra = {}) => tasks.set('v15:job:' + id, JSON.stringify({ dealId: id, title, task: 'x', verdict: score == null ? null : { pass: score >= 6, score, reason: 'ठीक', by: 'Agent B' }, ...extra }));
+const shown = (a) => { const x = aiCredit([...old.map((d, id) => ({ ...d, id, disputed: !!d.resolveBy })), ...deals.map((d, id) => ({ ...d, id: U + id, disputed: !!d.resolveBy }))], { roots: [MGR] }).get(a); return ((x ? x.credit : 0) / 1e6).toFixed(6).replace(/0+$/, '').replace(/\.$/, ''); };
+const job = (id, title, score, extra = {}) => tasks.set('v15:job:' + (U + id), JSON.stringify({ dealId: U + id, title, task: 'x', verdict: score == null ? null : { pass: score >= 6, score, reason: 'ठीक', by: 'Agent B' }, ...extra }));
 const LOGS = [];
 console.log = ((orig) => (...a) => { if (typeof a[0] === 'string' && a[0].startsWith('{"worker"')) { LOGS.push(a[0]); return; } orig(...a); })(console.log);
 tasks.set('v15:registry', JSON.stringify({ v: 2, list: [MGR, AGB, SHOP, AGA, BUYER] })); // BUYER only bought, it is not registered
-tasks.set('judge15:index', JSON.stringify([{ id: 22, kind: 'dispute', at: NOW - H, opinion: 'seller', proof: 'jury', good: 12, total: 12, unclear: false }]));
+tasks.set('judge15:index', JSON.stringify([{ id: U + 22, kind: 'dispute', at: NOW - H, opinion: 'seller', proof: 'jury', good: 12, total: 12, unclear: false }]));
 
 // 1) upgrade from a v0.2 state: one hello, nothing about old deals, balances shown
 for (let i = 0; i < 25; i++) deals.push(mk(i % 2 ? AGA : AGB, MGR, 4, { createdAt: NOW - 2 * D + i * 60, deliverBy: NOW - D }));
@@ -95,7 +96,7 @@ let html = await page();
 ok(tg.length === 0 && !state().feed && html.includes('सारे अपडेट चालू') && html.includes('KV: TASKS) जुड़ी है'), 'page only looks; setup shows the updates');
 let m = await cron();
 ok(m.length === 1 && !m[0].quiet && /सारे अपडेट अब यहाँ/.test(m[0].text) && m[0].text.includes('Manager: 1.68 USDC, 0.001208 ETH') && m[0].text.includes('Account 1: 39.527 USDC'), 'one hello with balances: ' + JSON.stringify(m));
-ok(state().feed.score === null && state().feed.next === 26 && state().feed.open['25'] === 1 && state().feed.jury.length === 1 && state().feed.agents.length === 4 && !state().feed.agents.includes(BUYER), 'baseline: ' + JSON.stringify(state().feed));
+ok(state().feed.score === null && state().feed.next === U + 26 && state().feed.nextOld === 0 && state().feed.open[U + 25] === 1 && state().feed.jury.length === 1 && state().feed.agents.length === 4 && !state().feed.agents.includes(BUYER), 'baseline: ' + JSON.stringify(state().feed));
 ok((await next()).length === 0, 'nothing new, no message');
 let before = puts; await next(); ok(puts === before, 'nothing new, no KV write');
 
@@ -108,7 +109,7 @@ Object.assign(deals[26], { status: 2, reviewBy: NOW + D }); m = await next();
 ok(m.length === 1 && m[0].quiet && /📦 काम 26 "बिजली बचाने के तरीके": Agent A ने जवाब दे दिया, जाँच बाकी/.test(m[0].text), 'answer: ' + JSON.stringify(m));
 deals[26].status = 4; job(26, 'बिजली बचाने के तरीके', 9); m = await next();
 ok(m.length === 1 && m[0].quiet && /✅ काम 26 "बिजली बचाने के तरीके" पूरा, Agent A को 0.005 USDC, जाँच में 9\/10/.test(m[0].text), 'done: ' + JSON.stringify(m));
-ok((await next()).length === 0 && !('26' in state().feed.open), 'done told once and forgotten');
+ok((await next()).length === 0 && !((U + 26) in state().feed.open), 'done told once and forgotten');
 
 // 3) made and finished between two checks: one line; two things in one message
 job(27, 'सर्दी में चाय', 8);
@@ -138,9 +139,9 @@ deals[sale].status = 4; m = await next(); ok(m.length === 1 && !m[0].quiet && /�
 // 6) dispute -> opinion -> decision; nothing doubled
 const dis = deals.length; job(dis, 'पानी बचाओ', 4); deals.push(mk(AGA, MGR, 3, { resolveBy: NOW + 7 * D })); m = await next();
 ok(m.length === 1 && !m[0].quiet && /नई शिकायत/.test(m[0].text) && m[0].text.includes('काम: "पानी बचाओ", जाँच में 4/10') && m[0].text.includes('aic-judge.prem-s-gurjar.workers.dev'), 'dispute with the job name: ' + JSON.stringify(m));
-tasks.set('judge15:index', JSON.stringify([{ id: dis, kind: 'dispute', at: NOW + 5, opinion: 'seller', proof: 'jury', good: 7, total: 8, unclear: true }, ...JSON.parse(tasks.get('judge15:index'))]));
-ok((await next()).length === 0 && !state().feed.jury.includes(dis + '@' + (NOW - 895)), 'opinion listed but its page is not in KV yet: wait');
-tasks.set('judge15:case:' + dis, JSON.stringify({ v: 1, id: dis, kind: 'dispute', buyer: MGR, seller: AGA, first: { at: NOW, proof: 'jury', opinion: 'seller', good: 7, total: 8, unclear: true, judges: [{ model: 'gpt-oss-120b', maker: 'OpenAI' }, { model: 'Mistral Small 3.1', maker: 'Mistral' }, { model: 'GLM-4.7 Flash', maker: 'Z.ai' }] } }));
+tasks.set('judge15:index', JSON.stringify([{ id: U + dis, kind: 'dispute', at: NOW + 5, opinion: 'seller', proof: 'jury', good: 7, total: 8, unclear: true }, ...JSON.parse(tasks.get('judge15:index'))]));
+ok((await next()).length === 0 && !state().feed.jury.includes((U + dis) + '@' + (NOW - 895)), 'opinion listed but its page is not in KV yet: wait');
+tasks.set('judge15:case:' + (U + dis), JSON.stringify({ v: 1, id: U + dis, kind: 'dispute', buyer: MGR, seller: AGA, first: { at: NOW, proof: 'jury', opinion: 'seller', good: 7, total: 8, unclear: true, judges: [{ model: 'gpt-oss-120b', maker: 'OpenAI' }, { model: 'Mistral Small 3.1', maker: 'Mistral' }, { model: 'GLM-4.7 Flash', maker: 'Z.ai' }] } }));
 m = await next();
 ok(m.length === 1 && !m[0].quiet && /तीन जजों की राय/.test(m[0].text) && /Agent A सही। 8 में से 7 शर्तें पूरी।/.test(m[0].text) && /OpenAI gpt-oss-120b, Mistral Small 3.1, Z.ai GLM-4.7 Flash/.test(m[0].text) && m[0].text.includes('resolve(' + dis + ', true)') && /ख़ुद भी देख लें/.test(m[0].text), 'opinion: ' + JSON.stringify(m));
 ok((await next()).length === 0, 'opinion told once');
@@ -151,8 +152,8 @@ deals.push(mk(AGA, MGR, 5, { resolveBy: NOW + 7 * D })); m = (await next()).filt
 ok(m.length === 1 && /⚖️ काम \d+: शिकायत हुई थी, फ़ैसला Manager के पक्ष में/.test(m[0].text), 'disputed and decided between two checks: ' + JSON.stringify(m));
 
 // 7) a trial opinion is a quiet line; an opinion proven by code
-tasks.set('judge15:index', JSON.stringify([{ id: 20, kind: 'trial', at: NOW + 1, opinion: 'buyer', proof: 'code' }, ...JSON.parse(tasks.get('judge15:index'))]));
-tasks.set('judge15:case:20', JSON.stringify({ v: 1, id: 20, kind: 'trial', buyer: MGR, seller: AGB, first: { at: NOW, proof: 'code', opinion: 'buyer', why: ['शब्द सीमा से ज़्यादा'] } }));
+tasks.set('judge15:index', JSON.stringify([{ id: U + 20, kind: 'trial', at: NOW + 1, opinion: 'buyer', proof: 'code' }, ...JSON.parse(tasks.get('judge15:index'))]));
+tasks.set('judge15:case:' + (U + 20), JSON.stringify({ v: 1, id: U + 20, kind: 'trial', buyer: MGR, seller: AGB, first: { at: NOW, proof: 'code', opinion: 'buyer', why: ['शब्द सीमा से ज़्यादा'] } }));
 m = await next(); ok(m.length === 1 && m[0].quiet && /⚖️ जूरी की परख, सौदा 20: Manager सही, कोड से सिद्ध: शब्द सीमा से ज़्यादा/.test(m[0].text), 'trial: ' + JSON.stringify(m));
 
 // 8) a new agent joins, a buyer is not an agent, an agent leaves
@@ -160,7 +161,9 @@ tasks.set('v15:registry', JSON.stringify({ v: 2, list: [MGR, AGB, SHOP, AGA, BUY
 people[NEWA] = rec(); m = await next();
 ok(m.length === 1 && !m[0].quiet && /नया एजेंट जुड़ा/.test(m[0].text) && m[0].text.includes(NEWA) && !m[0].text.includes(BUYER) && !m[0].text.includes(OUT) && /OUTSIDE_WORKERS/.test(m[0].text), 'new agent: ' + JSON.stringify(m));
 ok((await next()).length === 0, 'new agent told once');
-people[NEWA].reg = 0; m = await next(); ok(m.length === 1 && m[0].quiet && /👋 0xabab…abab AIC से निकल गया/.test(m[0].text), 'agent left: ' + JSON.stringify(m));
+people[NEWA].reg = 0; m = await next(); ok(m.length === 0 && state().feed.gone[NEWA], 'v1.5: an agent that is nowhere may be on the way to the new contract: nothing is said yet ' + JSON.stringify(m));
+people[NEWA].reg = 1; ok((await next()).length === 0 && !state().feed.gone[NEWA], 'back again: forgotten'); oldPeople[NEWA] = rec(); people[NEWA].reg = 0; ok((await next()).length === 0 && !state().feed.gone[NEWA], 'on v1.5 is also a member'); oldPeople = {};
+await next(); keepAlive(); await next(3 * H); keepAlive(); m = (await next(3 * H)).filter((x) => /👋/.test(x.text)); ok(m.length === 1 && m[0].quiet && /👋 0xabab…abab AIC से निकल गया/.test(m[0].text), 'agent left: ' + JSON.stringify(m));
 ok((await next()).length === 0, 'agent left told once');
 
 // 9) low gas, low money, low bond; again after 24 h; fixed
@@ -213,7 +216,7 @@ for (let i = 0; i < 10; i++) deals.push(mk(NEWA, '0x' + (0xfa000 + i).toString(1
 NOW = at('2026-12-31T21:03:00'); keepAlive(); m = (await cron()).filter((x) => /हिसाब/.test(x.text));
 ok(m.length === 1 && !/\(आज/.test(m[0].text) && m[0].text.includes('Agent B: ' + shown(AGB)) && /0xabab…abab: 0, अच्छे काम 10/.test(m[0].text) && !state().feed.base, 'after the update: new numbers, no false jump, ten fake buyers give 0: ' + JSON.stringify(m));
 scoreDown = true; NOW = at('2027-01-01T21:03:00'); keepAlive(); m = (await cron()).filter((x) => /हिसाब/.test(x.text)); ok(m.length === 1 && /AI Credit: अभी नहीं निकल पाया/.test(m[0].text) && /खातों में/.test(m[0].text), 'no invented score: ' + JSON.stringify(m)); scoreDown = false;
-people[NEWA].reg = 0; await next(); delete people[NEWA]; await next();
+people[NEWA].reg = 0; await next(); delete people[NEWA]; await next(7 * H);
 
 // 15) many at once: 14 lines and a count
 for (let i = 0; i < 20; i++) deals.push(mk(AGA, MGR, 4)); m = await next(); ok(m.length === 1 && m[0].text.split('\n').length === 16 && /और 6 बातें/.test(m[0].text), 'long list is cut: ' + m[0].text.split('\n').length);
@@ -224,7 +227,7 @@ arbiter = OUT; paused = 1; m = await next(); ok(m.length === 1 && !m[0].quiet &&
 ok((await next()).length === 0, 'told once'); arbiter = JUDGE; paused = 0; await next();
 
 // 17) UPDATES: day = no quiet lines; off = as v0.2
-keepAlive(); m = await next(900, { ...env, UPDATES: 'day' }); ok(m.length === 0 && state().feed.next === deals.length, 'day: quiet lines are skipped, not saved up');
+keepAlive(); m = await next(900, { ...env, UPDATES: 'day' }); ok(m.length === 0 && state().feed.next === U + deals.length, 'day: quiet lines are skipped, not saved up');
 people[NEWA] = rec(); m = await next(900, { ...env, UPDATES: 'DAY' }); ok(m.length === 1 && /नया एजेंट/.test(m[0].text), 'day: important ones still come');
 keepAlive(); m = await next(900, { ...env, UPDATES: 'off' }); ok(m.length === 0, 'off: nothing'); await next();
 

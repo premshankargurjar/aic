@@ -1,11 +1,11 @@
 // =====================================================================
-//  AIC x402 Kit v1.3.0 (open source, MIT License)
+//  AIC x402 Kit v1.6.0 (open source, MIT License)
 //  Copyright (c) 2026 Prem Shankar Gurjar
 //
 //  An x402 (HTTP 402) seller server for AI agents. The buyer's payment goes into an AIC
 //  contract on Base mainnet, not straight to the seller, so a wrong answer can be disputed.
 //
-//  Plain x402 (contract v1.5): any ordinary x402 client can buy, with USDC and one signature. No bond, no gas,
+//  Plain x402 (contract v1.6): any ordinary x402 client can buy, with USDC and one signature. No bond, no gas,
 //  no registration, no AIC software. The seller is paid when the buyer confirms, or after the review time.
 //
 //  Anyone can run a copy as a seller (Cloudflare Workers free plan is enough):
@@ -32,6 +32,14 @@
 //  हिंदी: यह AIC का खुला (ओपन सोर्स) x402 सर्वर है। कोई भी बेचने वाला अपना पता डालकर इसकी
 //  अपनी कॉपी चला सकता है, और कोई भी AI एजेंट खरीद सकता है। अभी टेस्ट मोड: सौदा 1 USDC तक।
 //
+//  v1.6.0 (28 Dec 2026): contract v1.6 (0xFc00Fdb8…2918). Nothing to set: an older address of SALE_CONTRACT in Cloudflare counts as the new one.
+//   - The server moves by itself: it posts its bond in v1.6, collects what is finished in v1.5, and takes its bond there back.
+//   - One record: the register, AI Credit, good and bad deals count both contracts together. "Harawal AI N" keeps its number for ever.
+//   - A complaint takes 10% of the price, not the whole bond. An ordinary x402 signature works up to 0.01 USDC; a dearer thing is bought
+//     with a signature that names the seller and the terms (scheme "aic-bound"), so nobody else can use it.
+//   - All open sales together may not be more than the bond of the shop. When it is full, it says so and opens again by itself.
+//  हिंदी: दुकान अब नए कॉन्ट्रैक्ट v1.6 पर। ख़ुद जुड़ती है, पुराने v1.5 का बचा पैसा और जमानत ख़ुद लौटाती है। पुराना और नया रिकॉर्ड एक साथ
+//  दिखता है। शिकायत का दाँव अब दाम का सिर्फ़ 10% है।
 //  v1.0 (22 Dec 2026): plain x402. The offer has scheme "exact" (USDC on Base) with payTo = the AIC contract v1.5, so the
 //  usual x402 clients (version 1 and 2) can buy with one signature. The server turns the payment into a deal, writes the
 //  hash of the answer into it, waits for Base, and only then hands out the answer. The same payment sent again gets the same
@@ -88,14 +96,15 @@
 //  v0.3 (19 Dec 2026): नया कॉन्ट्रैक्ट v1.3; deals() और reputation() का नया ढांचा।
 // =====================================================================
 
-const WORKER_VERSION = 'aic-x402-kit-1.5.1';
+const WORKER_VERSION = 'aic-x402-kit-1.6.0';
 
 // ---------------- settings (Cloudflare Variables override these) ----------------
 const DEFAULTS = {
   RPC_URL: 'https://mainnet.base.org', // free public Base RPC (better: your own RPC_URL secret)
   ESCROW: '0x0eb23b8c8248d578B3cEE7aCafb5D0b0d5F4c391', // AICMarketV3 v1.4 on Base mainnet
   USDC: '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913', // USDC on Base
-  SALE_CONTRACT: '0x6611f74ccc619555C7E5F1249919d30B3D3889db', // AICMarketV3 v1.5 on Base mainnet: plain x402 sales, on when the secret SELLER_KEY is set
+  SALE_CONTRACT: '0xFc00Fdb8D2fA5632A7c1aDbb341ec5EE8EcC2918', // AICMarketV3 v1.6 on Base mainnet: plain x402 sales, on when the secret SELLER_KEY is set
+  OLD_SALE_CONTRACT: '0x6611f74ccc619555C7E5F1249919d30B3D3889db', // v1.5, the contract before: what is finished there is still collected, the bond comes back, and its record counts; off = never look there
   SELLER: '', // the older way (contract v1.4): your seller address, registered there
   PRICE_ATOMIC: '5000', // price in USDC units with 6 decimals: 5000 = 0.005 USDC
   PRODUCT_NAME: 'AIC demo trading signals',
@@ -110,12 +119,14 @@ const DEFAULTS = {
   TRUST_ROOTS: '0xd701cBa5cEF6670605CC78bf31571d0Bc7Fa7153', // buyers whose confirmed deals give full AI Credit, comma separated (default: the AIC manager)
   MARKETPLACE: 'on', // the market pages /market and /aic/market (they need SELLER_KEY and the KV binding DATA); off = no market
   HARAWAL_PRICE_ATOMIC: '5000', // price of one copy of Harawal AI, 5000 = 0.005 USDC
-  REGISTER_FROM_BLOCK: '73400000', // the agent register reads joins and leaves in SALE_CONTRACT from this block on (a little before the contract was made)
+  REGISTER_FROM_BLOCK: '73400000', // the agent register reads joins and leaves in OLD_SALE_CONTRACT from this block on (a little before the contract was made)
+  REGISTER_FROM_NEW: '76364000', // and in SALE_CONTRACT from this one
   OFFICIAL_NAMES: '0x2c5d28C456270B33f28BFD33120014A501DdFe53=AIC Shop, 0xd701cBa5cEF6670605CC78bf31571d0Bc7Fa7153=AIC Manager, 0xf19c3CbA7daEf06B3ff4169e0735a639fc1E9eE1=Agent A, 0x121c1135724a0259a4C560cCBD2a0af3A1e8F89f=Agent B', // agents of the operator, shown with a mark; nobody else can take these names
   MARKET_BLOCK: '', // host names or seller addresses that must not be in the market, comma separated
   SOURCE_URL: '', // optional: link to the public source code, for example your GitHub repository
 };
 const EXPECTED_CONTRACT_VERSION = 'AICMarketV3-1.4';
+const OLDER_CONTRACTS = ['0x6611f74ccc619555c7e5f1249919d30b3d3889db', '0x0eb23b8c8248d578b3cee7acafb5d0b0d5f4c391']; // v1.5 and v1.4: never the contract of a new sale
 const CHAIN_ID = 8453;
 const SCHEME = 'aic-escrow';
 const NETWORK = 'eip155:' + CHAIN_ID;
@@ -199,6 +210,8 @@ function config(env) {
   if (!own('DATA_MODE') && c.kv) c.DATA_MODE = 'market';
   if (env && typeof env.DATA_TEXT === 'string' && env.DATA_TEXT) c.DATA_TEXT = env.DATA_TEXT; // keep the exact bytes
   if (!isAddr(c.ESCROW) || !isAddr(c.USDC)) throw new Error('bad ESCROW or USDC address in settings');
+  if (OLDER_CONTRACTS.includes(lower(c.SALE_CONTRACT))) c.SALE_CONTRACT = DEFAULTS.SALE_CONTRACT; // an address from before may still stand in Cloudflare
+  c.oldSale = isAddr(c.OLD_SALE_CONTRACT) && lower(c.OLD_SALE_CONTRACT) !== lower(c.SALE_CONTRACT) ? c.OLD_SALE_CONTRACT : '';
   const setup = [];
   c.sale = saleConfig(c, env);
   c.old = isAddr(c.SELLER);
@@ -591,7 +604,7 @@ async function keepBody(cfg, key, body, type) {
 
 // ---------------- 402 ----------------
 async function paymentRequired(cfg, origin, error) {
-  const s = await saleInfo(cfg), accepts = s && s.ready ? [await plainOffer(cfg, origin, s)] : [];
+  const s = await saleInfo(cfg), accepts = s && s.ready ? [await saleOffer(cfg, origin, s)] : [];
   if (cfg.old) accepts.push(await escrowOffer(cfg, origin));
   return {
     x402Version: 2,
@@ -665,7 +678,7 @@ function parsePayment(cfg, h) {
 
 async function paidSignals(request, cfg, origin) {
   const header = request.headers.get('PAYMENT-SIGNATURE'), v1 = request.headers.get('X-PAYMENT');
-  if (cfg.sale && header && schemeOf(header) === 'exact') return plainPay(cfg, origin, header, 2);
+  if (cfg.sale && header && ['exact', BOUND].includes(schemeOf(header))) return plainPay(cfg, origin, header, 2);
   if (cfg.sale && v1 && !header) return plainPay(cfg, origin, v1, 1);
   if (!header || !cfg.old) {
     const pr = await paymentRequired(cfg, origin, header || v1 ? 'this server does not take that kind of payment, see accepts' : 'PAYMENT-SIGNATURE header is required');
@@ -711,14 +724,17 @@ async function report(cfg, url) {
   return json(200, { dealId: idText, reportHash: '0x' + toHex(await sha256(enc.encode(body))), status: STATUS[deal.status], createdAt: deal.createdAt, buyer: deal.buyer, amount: deal.amount.toString() });
 }
 
-// ==== PLAIN x402 SALES (contract v1.5) : start ====
+// ==== PLAIN x402 SALES (contract v1.6) : start ====
 // On when the secret SELLER_KEY is set: the key of a new, separate wallet that holds only small amounts.
 // An ordinary x402 client (scheme "exact", USDC on Base) signs one payment to the contract. This server turns it into
 // a deal with sell(): the money waits in the contract, the hash of the answer is written into the deal, and only when
 // Base has confirmed that, the answer is handed out. The buyer needs no bond, no gas, no registration and no AIC software.
 // After the review time the cron collects the money. The server also sends a buyer's signed "confirm" or complaint, even
 // a complaint about itself; anybody else can send it too.
-const SALE_VERSION = 'AICMarketV3-1.5';
+// The contract takes an ordinary x402 signature only up to plainMax (0.01 USDC), because such a signature names neither the seller nor the
+// terms. For a higher price the offer has scheme "aic-bound": the same EIP-3009 payment, but its nonce is made from the seller and the terms.
+const SALE_VERSION = 'AICMarketV3-1.6';
+const BOUND = 'aic-bound', SALE_ERA = 1600000; // deal n of v1.6 is 1600000 + n where both contracts are in one list
 const SALE_TERMS_PREFIX = 'aic-x402-v4|';
 const SALE_TIMEOUT = 300; // seconds a payment signature is good for
 const OFFER_SECONDS = 600; // seconds a signed offer is good for
@@ -729,8 +745,9 @@ const MAX_TIP = 2000000n, DEFAULT_TIP = 1000000n;
 const CLAIM_AT_ONCE = 5, CLAIM_AFTER_SECONDS = 172800, CLAIM_MAX = 40; // collect 5 finished deals together, or after 2 days
 const SPARE_RPCS = ['https://base-rpc.publicnode.com', 'https://base.drpc.org', 'https://mainnet.base.org'];
 const SEL15 = {
-  sell: '0x6eb6ed57', registerSigned: '0xa961dd9f', confirmSigned: '0xb69805af', disputeSigned: '0x8ce22832', claimMany: '0x925489a8',
+  sell: '0x060a8d84', registerSigned: '0xa961dd9f', confirmSigned: '0xb69805af', disputeSigned: '0x8ce22832', claimMany: '0x925489a8',
   stakeFor: '0xe27604bd', dealArbiter: '0x04b6b054', balanceOf: '0x70a08231', authorizationState: '0xe94a0102',
+  unregister: '0xe79a198f', plainMax: '0x60b48036', openAmount: '0x98f6d913', stakePercent: '0x34a6cdc5',
 };
 const TOPIC_PAID = '0x3d9035c2255c241e25d0659d4eed25f8b48a620084667404eb4000b6036b4b34'; // PaidBySignature(uint256,address,bytes32,bool)
 const TYPE_DOMAIN = '0x8b73c3c69bb8fe3d512ecc4cf759cc79239f7b179b0ffacaa9a75d522b39400f';
@@ -778,7 +795,7 @@ let saleMem = null;
 async function saleInfo(cfg, fresh) {
   const sale = cfg.sale;
   if (!sale) return null;
-  const key = lower([sale.contract, sale.seller, cfg.PRICE_ATOMIC, cfg.RPC_URL].join('|'));
+  const key = lower([sale.contract, cfg.oldSale, sale.seller, cfg.PRICE_ATOMIC, cfg.RPC_URL].join('|'));
   if (!fresh && saleMem && saleMem.key === key && Date.now() - saleMem.at < (saleMem.ready ? 60000 : 4000)) return saleMem;
   const s = { key, at: Date.now(), ready: false, contract: sale.contract, seller: sale.seller, todo: sale.setup.map((text) => ({ code: 'setting', text })) };
   const need = (code, text) => s.todo.push({ code, text });
@@ -788,22 +805,28 @@ async function saleInfo(cfg, fresh) {
       const r = await saleCalls(cfg, [
         { to: E, data: SEL.VERSION }, { to: E, data: SEL.usdc }, { to: E, data: SEL.paused }, { to: E, data: SEL.bondAmount }, { to: E, data: SEL.minDealAmount },
         { to: E, data: SEL.maxDealAmount }, { to: E, data: SEL.reviewWindow }, { to: E, data: SEL.agents + encAddr(me) }, { to: cfg.USDC, data: SEL15.balanceOf + encAddr(me) },
+        { to: E, data: SEL15.plainMax }, { to: E, data: SEL15.openAmount + encAddr(me) }, { to: E, data: SEL15.stakePercent }, ...(cfg.oldSale ? [{ to: cfg.oldSale, data: SEL.agents + encAddr(me) }] : []),
       ]);
-      const n = (k, i = 0) => (r[k].ok && strip0x(r[k].data).length >= (i + 1) * 64 ? BigInt('0x' + word(r[k].data, i)) : 0n);
+      const n = (k, i = 0) => (r[k] && r[k].ok && strip0x(r[k].data).length >= (i + 1) * 64 ? BigInt('0x' + word(r[k].data, i)) : 0n);
       try { s.version = r[0].ok ? decodeString(r[0].data) : ''; } catch { s.version = ''; }
       if (s.version !== SALE_VERSION) need('contract', 'SALE_CONTRACT is not ' + SALE_VERSION);
       else {
         const price = BigInt(/^[0-9]{1,18}$/.test(cfg.PRICE_ATOMIC) ? cfg.PRICE_ATOMIC : 0);
-        Object.assign(s, { bond: n(3), reviewWindow: Number(n(6)), registered: n(7, 0) === 1n, myBond: n(7, 1), good: Number(n(7, 4)), bad: Number(n(7, 5)), openDeals: Number(n(7, 6)), usdc: n(8) });
+        Object.assign(s, { bond: n(3), reviewWindow: Number(n(6)), registered: n(7, 0) === 1n, myBond: n(7, 1), good: Number(n(7, 4) + n(12, 4)), bad: Number(n(7, 5) + n(12, 5)), openDeals: Number(n(7, 6)), usdc: n(8), // the record counts both contracts
+          minDeal: n(4), maxDeal: n(5), plainMax: n(9), openAmount: n(10), stakePercent: Number(n(11)), older: cfg.oldSale ? { registered: n(12, 0) === 1n, bond: n(12, 1), open: Number(n(12, 6)) } : null });
+        s.stake = price * n(11) / 100n || 1n; // stake of a complaint in a sale at this price
         s.eth = BigInt(await rpcSure(cfg, 'eth_getBalance', [me, 'latest']));
         if (n(1) !== BigInt(cfg.USDC)) need('contract', 'the contract uses another token');
         if (n(2) !== 0n) need('paused', 'the contract is paused');
         if (price < n(4) || price > n(5)) need('price', 'PRICE_ATOMIC is outside the limits of the contract: ' + usdcText(n(4)) + ' to ' + usdcText(n(5)));
-        else if (price > s.bond) need('price', 'PRICE_ATOMIC is above the bond of ' + usdcText(s.bond));
+        else if (price > (s.registered ? s.myBond : s.bond) && !(s.registered && s.myBond < s.bond)) need('price', 'PRICE_ATOMIC is above the bond of ' + usdcText(s.registered ? s.myBond : s.bond) + (s.registered ? '; add to it with addBond() from ' + me : ''));
         if (s.eth < MIN_ETH_WEI) need('gas', 'send a little ETH on Base (0.0001 is enough for many sales) to ' + me);
-        if (!s.registered && s.usdc < s.bond) need('bond', 'send ' + usdcText(s.bond) + ' on Base to ' + me + ' for the bond');
+        const back = s.older && s.older.registered && s.usdc + s.older.bond >= s.bond; // the bond in the older contract is enough
+        if (!s.registered && s.usdc < s.bond && back && !s.older.open) need('moving', leaveProblem ? 'the server could not take its bond out of the older contract: ' + leaveProblem : 'the server is taking its bond out of the older contract, this takes a few seconds');
+        else if (!s.registered && s.usdc < s.bond) need('bond', 'send ' + usdcText(s.bond) + ' on Base to ' + me + ' for the bond' + (back ? ', or wait until the open deals in the older contract are finished: then the bond there is used' : ''));
         else if (!s.registered) need('joining', joinProblem ? 'the server could not post its bond: ' + joinProblem : 'the server is posting its bond, this takes a few seconds');
         else if (s.myBond < s.bond) need('bondlow', 'the bond is low after a lost dispute: approve USDC and call topUpBond() from ' + me);
+        else if (s.openAmount + price > s.myBond) need('full', 'all open sales together may not be more than the bond of the shop. It sells again when buyers confirm or their time for a complaint is over; addBond() from ' + me + ' makes more room');
       }
     } catch (e) { need('rpc', 'Base could not be read just now: ' + e.message); }
   }
@@ -826,12 +849,26 @@ async function joinSale(cfg, s) {
   } catch (e) { joinProblem = reasonOf(e); return null; }
   finally { saleMem = null; }
 }
+// Takes the bond out of the older contract, when nothing is open there any more
+let leaveAt = 0, leaveProblem = '';
+async function leaveOlder(cfg, s) {
+  if (!s || !s.older || !s.older.registered || s.older.open || Date.now() - leaveAt < 60000) return null;
+  leaveAt = Date.now();
+  try {
+    const tx = await sendTx(cfg, SEL15.unregister, cfg.oldSale), rc = await waitReceipt(cfg, tx), good = rc && rc.status === '0x1';
+    leaveProblem = rc && !good ? 'transaction ' + tx + ' failed' : '';
+    return good ? tx : null;
+  } catch (e) { leaveProblem = reasonOf(e); return null; }
+  finally { saleMem = null; }
+}
 
 // ---------------- signatures ----------------
 // The nonce of a signature that is only good for one action on one deal, the same as nonceFor() in the contract
 function actNonce(contract, action, id, data) {
   return '0x' + kecHex(encUint(160) + encAddr(contract) + encUint(action) + encUint(id) + encUint(data) + encBytes(utfHex('AIC action')));
 }
+// The nonce of a payment that is good for one seller and its terms only, the same as saleNonce() in the contract
+const boundNonce = (contract, seller, terms, random) => '0x' + kecHex(encUint(192) + encAddr(contract) + encAddr(seller) + strip0x(terms) + encUint(0) + strip0x(random) + encBytes(utfHex('AIC sale')));
 // EIP-3009 ReceiveWithAuthorization from this wallet to the contract: nobody but the contract can use it
 function signReceive(cfg, value, until, nonce) {
   const domain = kecHex(TYPE_DOMAIN + kecHex(utfHex(USDC_NAME)) + kecHex(utfHex(USDC_DOMAIN_VERSION)) + encUint(CHAIN_ID) + encAddr(cfg.USDC));
@@ -870,8 +907,8 @@ function actTypedData(cfg, s, action, id, buyer, value, until) {
 
 // ---------------- sending a transaction from the shop wallet ----------------
 let nonceMem = { next: 0, at: 0 }; // an RPC can be a moment behind, so the last number used is remembered for 20 seconds
-async function sendTx(cfg, data) {
-  const from = cfg.sale.seller, to = cfg.sale.contract;
+async function sendTx(cfg, data, to = cfg.sale.contract) {
+  const from = cfg.sale.seller;
   const gas = BigInt(await rpcSure(cfg, 'eth_estimateGas', [{ from, to, data }])); // the contract says no here, before anything is sent
   const base = BigInt((await rpcSure(cfg, 'eth_getBlockByNumber', ['latest', false])).baseFeePerGas);
   let tip = await rpcSure(cfg, 'eth_maxPriorityFeePerGas', []).then(BigInt, () => DEFAULT_TIP);
@@ -918,10 +955,19 @@ async function plainOffer(cfg, origin, s) {
         contractVersion: s.version, seller: s.seller, sellerGood: s.good, sellerBad: s.bad,
         terms, termsText: saleTermsText(cfg), termsRule: 'terms = sha256(utf8(termsText)), the same as deals(dealId).terms', offer: signOffer(cfg, s, origin + cfg.RESOURCE_PATH, terms),
         acceptance: cfg.acceptance, acceptanceRule: cfg.acceptance ? ACCEPTANCE_RULE : null,
-        reviewWindowSeconds: s.reviewWindow, complaintStakeAtomic: s.bond.toString(), guide: origin + '/llms.txt',
+        reviewWindowSeconds: s.reviewWindow, complaintStakeAtomic: s.stake.toString(), complaintStakePercent: s.stakePercent, guide: origin + '/llms.txt',
       },
     },
   };
+}
+// Above plainMax the contract takes only a payment that names the seller and the terms.
+async function saleOffer(cfg, origin, s) {
+  const o = await plainOffer(cfg, origin, s);
+  if (BigInt(cfg.PRICE_ATOMIC) <= s.plainMax) return o;
+  o.scheme = BOUND;
+  o.extra.aic.bound = { type: 'ReceiveWithAuthorization', nonce: 'saleNonce(seller, terms, 0, random) of the contract = keccak256(abi.encode("AIC sale", contract, seller, terms, uint64(0), random))', random: 'any 32 random bytes of your own',
+    payment: 'PAYMENT-SIGNATURE = base64(JSON {x402Version: 2, accepted, payload: {signature, authorization: {from, to, value, validAfter, validBefore, nonce}, random}})', why: 'nobody but this seller can use it, only for these terms, and it cannot get lost on the way' };
+  return o;
 }
 // The description that x402 directories read (/.well-known/x402.json). A buyer still pays by the fresh, signed offer of the 402 answer.
 async function manifest(cfg, origin) {
@@ -931,7 +977,7 @@ async function manifest(cfg, origin) {
       url: origin + cfg.RESOURCE_PATH, type: 'http', method: 'GET',
       description: cfg.PRODUCT_NAME + ': ' + cfg.PRODUCT_DESCRIPTION + ' Test mode, not audited. The payment waits in the AIC escrow contract on Base until the buyer confirms or ' + secsText(s.reviewWindow) + ' pass without a complaint.',
       mimeType: cfg.DATA_MODE === 'demo' ? 'application/json' : cfg.DATA_TYPE,
-      accepts: [{ scheme: 'exact', network: NETWORK, amount: cfg.PRICE_ATOMIC, asset: cfg.USDC, payTo: s.contract, maxTimeoutSeconds: SALE_TIMEOUT, extra: { name: USDC_NAME, version: USDC_DOMAIN_VERSION } }],
+      accepts: [{ scheme: BigInt(cfg.PRICE_ATOMIC) <= s.plainMax ? 'exact' : BOUND, network: NETWORK, amount: cfg.PRICE_ATOMIC, asset: cfg.USDC, payTo: s.contract, maxTimeoutSeconds: SALE_TIMEOUT, extra: { name: USDC_NAME, version: USDC_DOMAIN_VERSION } }],
     });
   }
   return { x402Version: 2, name: 'AIC x402', description: 'x402 shop with escrow for AI agents on Base (test mode, not audited).', documentation: origin + '/llms.txt', openapi: origin + '/openapi.json', source: cfg.SOURCE_URL || null, resources };
@@ -957,7 +1003,8 @@ function schemeOf(h) { try { const o = decodeHeader(h); return o.accepted && o.a
 function parsePlain(cfg, h, v) {
   const o = decodeHeader(h), a = v === 1 ? o : o.accepted;
   if (o.x402Version !== v) throw new Error('x402Version must be ' + v);
-  if (!a || a.scheme !== 'exact') throw new Error('scheme must be exact');
+  const bound = v === 2 && !!a && a.scheme === BOUND;
+  if (!a || (a.scheme !== 'exact' && !bound)) throw new Error('scheme must be exact');
   if (a.network !== (v === 1 ? 'base' : NETWORK)) throw new Error('network must be Base mainnet');
   if (v === 2 && lower(a.asset) !== lower(cfg.USDC)) throw new Error('asset must be USDC ' + cfg.USDC);
   const q = o.payload && o.payload.authorization, signature = o.payload && o.payload.signature;
@@ -966,10 +1013,11 @@ function parsePlain(cfg, h, v) {
   for (const k of ['value', 'validAfter', 'validBefore']) if (!/^[0-9]{1,20}$/.test(String(q[k]))) throw new Error('authorization.' + k + ' is not a whole number');
   if (!isHex32(q.nonce)) throw new Error('authorization.nonce is not 32 bytes');
   if (!/^0x(?:[0-9a-fA-F]{2}){65,1500}$/.test(String(signature))) throw new Error('payload.signature is not valid');
-  return { from: q.from, to: q.to, value: String(q.value), validAfter: String(q.validAfter), validBefore: String(q.validBefore), nonce: lower(q.nonce), signature };
+  if (bound && !isHex32(o.payload.random)) throw new Error('payload.random is not 32 bytes');
+  return { ...(bound ? { bound, random: lower(o.payload.random) } : {}), from: q.from, to: q.to, value: String(q.value), validAfter: String(q.validAfter), validBefore: String(q.validBefore), nonce: lower(q.nonce), signature };
 }
 const sellData = (p, terms, report) => SEL15.sell + encUint(96) + strip0x(terms) + strip0x(report) +
-  encAddr(p.from) + encUint(p.value) + encUint(p.validAfter) + encUint(p.validBefore) + strip0x(p.nonce) + encUint(0) + encUint(224) + encBytes(p.signature);
+  encAddr(p.from) + encUint(p.value) + encUint(p.validAfter) + encUint(p.validBefore) + strip0x(p.bound ? p.random : p.nonce) + encUint(p.bound ? 1 : 0) + encUint(0) + encUint(256) + encBytes(p.signature);
 
 // The answer for one payment. It depends only on the buyer and the payment, so it can be made before the deal has a number.
 async function saleBody(cfg, s, p) {
@@ -1025,7 +1073,7 @@ async function plainAnswer(cfg, origin, s, p, v, sale, d) {
     success: true, transaction: sale.tx, network: v === 1 ? 'base' : NETWORK, payer: p.from, amount: p.value,
     extensions: { aic: {
       dealId: sale.id, contract: s.contract, seller: s.seller, terms: await saleTerms(cfg), reportHash: await bodyHash(d.body), hashAlgorithm: 'sha256(response body bytes)',
-      reviewWindowSeconds: s.reviewWindow, deal: origin + '/aic/deal?id=' + sale.id,
+      reviewWindowSeconds: s.reviewWindow, deal: origin + '/aic/deal?id=' + sale.id + (lower(s.contract) === lower(cfg.sale.contract) ? '' : '&contract=' + s.contract),
       next: 'If the data is right, there is nothing to do. If it is wrong or not complete, complain within the review time; the link in "deal" shows how.',
     } },
   };
@@ -1037,6 +1085,10 @@ async function plainPay(cfg, origin, header, v) {
   const no = async (msg) => send402(await paymentRequired(cfg, origin, msg));
   const later = (msg, more) => json(503, { error: msg, ...more }, { 'Retry-After': '5' });
   const s = await saleInfo(cfg), buyer = lower(p.from), pay = buyer + ':' + p.nonce;
+  if (cfg.oldSale && lower(p.to) === lower(cfg.oldSale)) { // signed for the contract before: only the answer to a sale that is already made
+    const o = { ...s, contract: cfg.oldSale }, old = await soldBefore(cfg, o, p).catch(() => null);
+    return old ? plainAnswer(cfg, origin, o, p, v, old, old.d) : no('this shop now sells through the new contract ' + s.contract + '. Nothing was taken: take the new offer and sign it');
+  }
   if (!s.ready) {
     const old = await soldBefore(cfg, s, p).catch(() => null);
     return old ? plainAnswer(cfg, origin, s, p, v, old, old.d) : later('this shop is closed just now, your payment was not taken: ' + s.todo.map((t) => t.text).join('; '));
@@ -1044,6 +1096,8 @@ async function plainPay(cfg, origin, header, v) {
   if (lower(p.to) !== lower(s.contract)) return no('the payment must go to ' + s.contract);
   if (BigInt(p.value) !== BigInt(cfg.PRICE_ATOMIC)) return no('the price is ' + usdcText(cfg.PRICE_ATOMIC) + ', the payment is for ' + usdcText(p.value));
   if (lower(p.from) === lower(s.seller)) return no('the seller cannot buy from itself');
+  if (!p.bound && BigInt(p.value) > s.plainMax) return no('an ordinary x402 signature is good up to ' + usdcText(s.plainMax) + ' only; for this price use the scheme "' + BOUND + '", see accepts');
+  if (p.bound && p.nonce !== boundNonce(s.contract, s.seller, await saleTerms(cfg), p.random)) return no('the nonce of the payment does not belong to this seller and these terms (saleNonce of the contract)');
 
   for (let i = 0; i < 25 && Date.now() - (busyBuyers.get(buyer) || 0) < 40000; i++) await sleep(1000);
   busyBuyers.set(buyer, Date.now());
@@ -1084,18 +1138,23 @@ async function plainPay(cfg, origin, header, v) {
 async function plainOnly(request, cfg, origin) {
   const v2 = request.headers.get('PAYMENT-SIGNATURE'), v1 = request.headers.get('X-PAYMENT');
   if (v2 || v1) return plainPay(cfg, origin, v2 || v1, v2 ? 2 : 1);
-  const pr = await paymentRequired(cfg, origin, 'pay with scheme "exact"');
+  const pr = await paymentRequired(cfg, origin, 'pay with the scheme of the offer, see accepts');
   return pr.accepts.length ? send402(pr) : json(503, { error: 'this shop is closed just now' }, { 'Retry-After': '5' });
 }
 
 // ---------------- one deal of the new contract, and what its buyer can sign ----------------
-async function saleDeal(cfg, origin, idText) {
+// Which of the two contracts is meant; '' = neither. Without a name it is the new one.
+const saleAt = (cfg, name) => (name === null || name === undefined || name === '' ? cfg.sale.contract : [cfg.sale.contract, cfg.oldSale].find((x) => x && lower(x) === lower(name)) || '');
+async function saleDeal(cfg, origin, idText, contract) {
   if (!/^[0-9]{1,15}$/.test(idText || '')) return json(400, { error: 'use /aic/deal?id=<number>' });
-  const E = cfg.sale.contract, id = BigInt(idText);
-  const r = await saleCalls(cfg, [{ to: E, data: SEL.deals + encUint(id) }, { to: E, data: SEL15.stakeFor + encUint(id) }, { to: E, data: SEL15.dealArbiter + encUint(id) }]);
+  const id = BigInt(idText), read = (to) => saleCalls(cfg, [{ to, data: SEL.deals + encUint(id) }, { to, data: SEL15.stakeFor + encUint(id) }, { to, data: SEL15.dealArbiter + encUint(id) }]);
+  let E = saleAt(cfg, contract);
+  if (!E) return json(400, { error: 'contract must be ' + cfg.sale.contract + (cfg.oldSale ? ' or ' + cfg.oldSale : '') });
+  let r = await read(E);
+  if (!r[0].ok && !contract && cfg.oldSale) { const o = await read(cfg.oldSale); if (o[0].ok) { r = o; E = cfg.oldSale; } } // a link from before the move
   if (!r[0].ok) return json(404, { error: `deal #${idText} was not found in ${E}` });
   const d = decodeDeal(r[0].data), stake = BigInt(r[1].data), until = nowSeconds() + 3600, open = d.status === 2 && nowSeconds() <= d.reviewBy;
-  const time = (t) => (t ? new Date(t * 1000).toISOString() : null), sign = (action, value) => ({ sign: actTypedData(cfg, { contract: E }, action, id, d.buyer, value, until), send: { action, dealId: idText, validAfter: '0', validBefore: String(until), signature: '<the signature>' } });
+  const time = (t) => (t ? new Date(t * 1000).toISOString() : null), sign = (action, value) => ({ sign: actTypedData(cfg, { contract: E }, action, id, d.buyer, value, until), send: { action, dealId: idText, contract: E, validAfter: '0', validBefore: String(until), signature: '<the signature>' } });
   return json(200, {
     dealId: idText, contract: E, status: STATUS[d.status] || String(d.status), buyer: d.buyer, seller: d.seller, amountAtomic: d.amount.toString(), terms: d.terms, report: d.report,
     createdAt: time(d.createdAt), reviewEndsAt: time(d.reviewBy), decisionBy: time(d.resolveBy), judge: '0x' + word(r[2].data, 0).slice(24), complaintStakeAtomic: stake.toString(),
@@ -1112,31 +1171,44 @@ async function saleAct(cfg, request) {
   try { b = await request.json(); } catch { return json(400, { error: 'send JSON: {action, dealId, validAfter, validBefore, signature}' }); }
   const sel = b && { confirm: SEL15.confirmSigned, dispute: SEL15.disputeSigned }[b.action];
   if (!sel || !['dealId', 'validAfter', 'validBefore'].every((k) => /^[0-9]{1,20}$/.test(String(b[k]))) || !/^0x(?:[0-9a-fA-F]{2}){65,1500}$/.test(String(b.signature))) return json(400, { error: 'send JSON: {action: "confirm" or "dispute", dealId, validAfter, validBefore, signature}' });
-  const deal = await saleCall(cfg, cfg.sale.contract, SEL.deals + encUint(b.dealId)).then(decodeDeal, () => null);
+  const E = saleAt(cfg, b.contract);
+  if (!E) return json(400, { error: 'contract must be ' + cfg.sale.contract + (cfg.oldSale ? ' or ' + cfg.oldSale : '') });
+  const deal = await saleCall(cfg, E, SEL.deals + encUint(b.dealId)).then(decodeDeal, () => null);
   if (!deal) return json(404, { error: 'there is no such deal' });
   const data = sel + encUint(b.dealId) + encUint(64) + encSigned(b.validAfter, b.validBefore, b.signature);
   if (lower(deal.seller) !== lower(cfg.sale.seller)) {
     if (!cfg.market || !(await readShops(cfg)).some((e) => e.seller === lower(deal.seller))) return json(404, { error: 'this is not a deal of a shop here; any other account can send your signature to the contract' });
-    try { await rpcSure(cfg, 'eth_estimateGas', [{ from: cfg.sale.seller, to: cfg.sale.contract, data }]); } // only a good signature counts against the gas of the day
+    try { await rpcSure(cfg, 'eth_estimateGas', [{ from: cfg.sale.seller, to: E, data }]); } // only a good signature counts against the gas of the day
     catch (e) { return e.revert ? json(400, { error: 'the contract refused it: ' + reasonOf(e) }) : json(503, { error: 'not sent: ' + e.message }, { 'Retry-After': '5' }); }
     if (!(await takeGas(cfg))) return json(429, { error: 'the free gas of this market is used up for today; any other account can send your signature to the contract' });
   }
   let tx;
-  try { tx = await sendTx(cfg, data); }
+  try { tx = await sendTx(cfg, data, E); }
   catch (e) { return e.revert ? json(400, { error: 'the contract refused it: ' + reasonOf(e) }) : json(503, { error: 'not sent: ' + e.message }, { 'Retry-After': '5' }); }
   const rc = await waitReceipt(cfg, tx);
-  return rc && rc.status === '0x1' ? json(200, { ok: true, action: b.action, dealId: String(b.dealId), transaction: tx }) : json(rc ? 409 : 202, { ok: false, transaction: tx, error: rc ? 'the transaction failed' : 'sent, but Base has not confirmed it yet' });
+  return rc && rc.status === '0x1' ? json(200, { ok: true, action: b.action, dealId: String(b.dealId), contract: E, transaction: tx }) : json(rc ? 409 : 202, { ok: false, transaction: tx, error: rc ? 'the transaction failed' : 'sent, but Base has not confirmed it yet' });
 }
 
 // ---------------- cron: join, and collect the money of finished deals ----------------
 async function saleTick(cfg) {
   const s = await saleInfo(cfg, true);
   if (!s || !s.seller || s.registered === undefined) return { did: 'nothing', why: s ? s.todo.map((t) => t.text) : 'plain sales are off' };
+  const o = s.older && s.older.registered ? s.older : null, joining = s.todo.some((t) => t.code === 'joining'); // one transaction a run
+  if (o && !joining) { // the contract before: nothing is saved up there, so that the bond comes back soon
+    const f = o.open ? await finishedDeals(cfg, cfg.oldSale, s.seller, o.open) : { done: [] };
+    if (f.done.length) return { ...await collectDeals(cfg, cfg.oldSale, f.done), contract: cfg.oldSale };
+    if (!o.open) { const tx = await leaveOlder(cfg, s); if (tx) return { did: 'left the older contract', tx }; }
+  }
   if (!s.registered) return { did: await joinSale(cfg, s) ? 'joined' : 'nothing', why: s.todo.map((t) => t.text) };
   if (!s.openDeals) return { did: 'nothing', why: 'no open deals' };
-  const E = s.contract, now = nowSeconds(), count = Number(BigInt(await saleCall(cfg, E, SEL.dealsCount)));
-  const done = [];
-  let left = s.openDeals, oldest = Infinity;
+  const { done, oldest } = await finishedDeals(cfg, s.contract, s.seller, s.openDeals), tight = s.openAmount * 2n >= s.myBond; // half of the room for open sales is taken: do not wait
+  if (!done.length || (!tight && done.length < CLAIM_AT_ONCE && nowSeconds() - oldest < CLAIM_AFTER_SECONDS)) return { did: 'nothing', why: done.length + ' finished deals wait to be collected together' };
+  return collectDeals(cfg, s.contract, done);
+}
+// deals of this seller that can be collected now, in one contract; left = how many are open there
+async function finishedDeals(cfg, E, seller, left) {
+  const now = nowSeconds(), count = Number(BigInt(await saleCall(cfg, E, SEL.dealsCount))), done = [];
+  let oldest = Infinity;
   for (let to = count; to > 0 && left > 0 && count - to < 2000; to -= 100) { // the newest first, until all open deals of this shop were seen
     const ids = [];
     for (let i = Math.max(0, to - 100); i < to; i++) ids.push(i);
@@ -1144,15 +1216,17 @@ async function saleTick(cfg) {
     r.forEach((x, k) => {
       if (!x.ok) return;
       const d = decodeDeal(x.data);
-      if (lower(d.seller) !== lower(s.seller) || ![1, 2, 3].includes(d.status)) return;
+      if (lower(d.seller) !== lower(seller) || ![1, 2, 3].includes(d.status)) return;
       left--;
       if (d.status === 2 && now > d.reviewBy + 30) { done.push(ids[k]); oldest = Math.min(oldest, d.reviewBy); }
     });
   }
-  if (done.length < CLAIM_AT_ONCE && now - oldest < CLAIM_AFTER_SECONDS) return { did: 'nothing', why: done.length + ' finished deals wait to be collected together' };
+  return { done, oldest };
+}
+async function collectDeals(cfg, E, done) {
   const ids = done.sort((a, b) => a - b).slice(0, CLAIM_MAX);
-  const tx = await sendTx(cfg, SEL15.claimMany + encUint(32) + encUint(ids.length) + ids.map(encUint).join(''));
-  await waitReceipt(cfg, tx);
+  const tx = await sendTx(cfg, SEL15.claimMany + encUint(32) + encUint(ids.length) + ids.map(encUint).join(''), E);
+  await waitReceipt(cfg, tx); saleMem = null;
   return { did: 'collected', deals: ids, tx };
 }
 // ==== PLAIN x402 SALES : end ====
@@ -1194,7 +1268,7 @@ async function agentShop(cfg) {
 
 // ==== MARKETPLACE : start ====
 // One market for people (/market) and AI agents (/aic/market): this shop's own data, and the data of other sellers that run
-// their own AIC x402 shop on contract v1.5. No money and no key of another seller passes through here: the buyer signs a payment to the
+// their own AIC x402 shop on contract v1.6. No money and no key of another seller passes through here: the buyer signs a payment to the
 // contract and sends it to the seller's own server. This server only checks the seller and its signed offer, each time before a purchase.
 // Data only for now (JSON, CSV, plain text). On when SELLER_KEY and the KV binding DATA are set; MARKETPLACE = off turns it off.
 // MARKET_BLOCK = host names or seller addresses, comma separated, that must not be listed.
@@ -1221,8 +1295,8 @@ async function checkShop(cfg, url) {
   if (r.body) r.body.cancel().catch(() => {});
   if (r.status !== 402) throw new ShopError('the shop did not answer with a price (HTTP ' + r.status + ' instead of 402)');
   try { pr = decodeHeader(r.headers.get('PAYMENT-REQUIRED') || ''); } catch { throw new ShopError('the PAYMENT-REQUIRED header is missing or not readable'); }
-  const a = Array.isArray(pr.accepts) && pr.accepts.find((x) => x && x.scheme === 'exact' && x.network === NETWORK && lower(x.payTo) === lower(cfg.SALE_CONTRACT));
-  if (!a) throw new ShopError('no offer that pays into the AIC contract v1.5 (' + cfg.SALE_CONTRACT + ')');
+  const a = Array.isArray(pr.accepts) && pr.accepts.find((x) => x && ['exact', BOUND].includes(x.scheme) && x.network === NETWORK && lower(x.payTo) === lower(cfg.SALE_CONTRACT));
+  if (!a) throw new ShopError('no offer that pays into the AIC contract v1.6 (' + cfg.SALE_CONTRACT + '). A shop on v1.5 needs the newer code first');
   const x = (a.extra && a.extra.aic) || {}, o = x.offer || {}, q = o.payload || {}, sig = strip0x(o.signature || '');
   if (lower(a.asset) !== lower(cfg.USDC) || !/^[1-9][0-9]{0,8}$/.test(a.amount)) throw new ShopError('the price must be in USDC on Base');
   if (!isAddr(q.seller) || !isHex32(q.offerId) || !isHex32(q.terms) || !/^[0-9]{1,12}$/.test(q.expiry) || !/^[0-9a-fA-F]{128}(1b|1c)$/.test(sig) || typeof x.termsText !== 'string' || x.termsText.length > 2000) throw new ShopError('the offer is not signed by the seller (extra.aic.offer)');
@@ -1234,17 +1308,18 @@ async function checkShop(cfg, url) {
   if (!/^(application\/([\w.-]+\+)?json|text\/(?!html)[\w.-]+)\s*(;|$)/i.test(type)) throw new ShopError('only data for now: JSON, CSV or plain text');
   const E = cfg.SALE_CONTRACT, c = await saleCalls(cfg, [
     { to: ECRECOVER, data: '0x' + offerHash(cfg, E, q) + sig.slice(128).padStart(64, '0') + sig.slice(0, 128) },
-    { to: E, data: SEL.agents + encAddr(q.seller) }, { to: E, data: SEL.bondAmount }, { to: E, data: SEL.paused }]);
+    { to: E, data: SEL.agents + encAddr(q.seller) }, { to: E, data: SEL.bondAmount }, { to: E, data: SEL.paused }, { to: E, data: SEL15.plainMax }, { to: E, data: SEL15.stakePercent }, ...(cfg.oldSale ? [{ to: cfg.oldSale, data: SEL.agents + encAddr(q.seller) }] : [])]);
   if (c.some((k) => !k.ok)) throw new Error('the contract did not answer');
   if (strip0x(c[0].data).length !== 64 || BigInt(c[0].data) !== BigInt(q.seller)) throw new ShopError('the signature of the offer is not from the seller');
-  const n = (i) => BigInt('0x' + word(c[1].data, i)), bond = BigInt(c[2].data);
+  const n = (i) => BigInt('0x' + word(c[1].data, i)), before = (i) => (c[6] ? BigInt('0x' + word(c[6].data, i)) : 0n), bond = BigInt(c[2].data);
   if (n(0) !== 1n || n(1) < bond) throw new ShopError('the seller has no full bond in the AIC contract');
   if (BigInt(a.amount) > n(1)) throw new ShopError('the price is above the bond of the seller');
+  if (a.scheme === 'exact' && BigInt(a.amount) > BigInt(c[4].data)) throw new ShopError('above ' + usdcText(BigInt(c[4].data)) + ' the contract takes no ordinary x402 signature; the offer must have scheme "' + BOUND + '"');
   if (BigInt(c[3].data) !== 0n) throw new ShopError('the AIC contract is paused');
   const about = cut(pr.resource && pr.resource.description, 700).replace(/ Payment is locked in the AIC escrow on Base.*$/, ''), i = about.indexOf(': ');
   return {
     accept: a, resource: pr.resource,
-    entry: { url: u.href, name: cut(i > 0 && i <= 80 ? about.slice(0, i) : u.hostname, 80), text: cut(i > 0 && i <= 80 ? about.slice(i + 2) : about, 400), price: a.amount, seller: lower(q.seller), good: Number(n(4)), bad: Number(n(5)), type, checked: nowSeconds(), fails: 0 },
+    entry: { url: u.href, name: cut(i > 0 && i <= 80 ? about.slice(0, i) : u.hostname, 80), text: cut(i > 0 && i <= 80 ? about.slice(i + 2) : about, 400), price: a.amount, stake: String(BigInt(a.amount) * BigInt(c[5].data) / 100n || 1n), seller: lower(q.seller), good: Number(n(4) + before(4)), bad: Number(n(5) + before(5)), type, checked: nowSeconds(), fails: 0 },
   };
 }
 const shopId = async (url) => toHex(await sha256(enc.encode(url))).slice(0, 12);
@@ -1254,20 +1329,20 @@ const saveShops = (cfg, list) => cfg.kv.put(SHOPS_KEY, JSON.stringify(list));
 async function marketItems(cfg, origin) {
   const s = await saleInfo(cfg), items = [];
   const item = (id, own, e) => ({
-    id, own, name: e.name, description: e.text, url: e.url, priceAtomic: e.price, price: usdcText(e.price), seller: e.seller, sellerGood: e.good, sellerBad: e.bad, contentType: e.type, contains: e.contains || null,
+    id, own, name: e.name, description: e.text, url: e.url, priceAtomic: e.price, price: usdcText(e.price), complaintStakeAtomic: e.stake || null, seller: e.seller, sellerGood: e.good, sellerBad: e.bad, contentType: e.type, contains: e.contains || null,
     checkedAt: new Date(e.checked * 1000).toISOString(), offer: origin + '/aic/market/offer?id=' + id,
   });
-  if (!cfg.dataOff && cfg.ready && s && s.ready) items.push(item('own', true, { name: cfg.PRODUCT_NAME, text: cfg.PRODUCT_DESCRIPTION, url: origin + cfg.RESOURCE_PATH, price: cfg.PRICE_ATOMIC, seller: s.seller, good: s.good, bad: s.bad, type: cfg.DATA_TYPE, contains: cfg.acceptance ? cfg.acceptance.required : null, checked: Math.floor(s.at / 1000) }));
+  if (!cfg.dataOff && cfg.ready && s && s.ready) items.push(item('own', true, { name: cfg.PRODUCT_NAME, text: cfg.PRODUCT_DESCRIPTION, url: origin + cfg.RESOURCE_PATH, price: cfg.PRICE_ATOMIC, stake: s.stake.toString(), seller: s.seller, good: s.good, bad: s.bad, type: cfg.DATA_TYPE, contains: cfg.acceptance ? cfg.acceptance.required : null, checked: Math.floor(s.at / 1000) }));
   const a = await agentShop(cfg), sa = a && await saleInfo(a);
-  if (sa && sa.ready) items.push(item('harawal-ai', true, { name: a.PRODUCT_NAME, text: a.PRODUCT_DESCRIPTION, url: origin + AGENT_PATH, price: a.PRICE_ATOMIC, seller: sa.seller, good: sa.good, bad: sa.bad, type: a.DATA_TYPE, contains: null, checked: Math.floor(sa.at / 1000) }));
+  if (sa && sa.ready) items.push(item('harawal-ai', true, { name: a.PRODUCT_NAME, text: a.PRODUCT_DESCRIPTION, url: origin + AGENT_PATH, price: a.PRICE_ATOMIC, stake: sa.stake.toString(), seller: sa.seller, good: sa.good, bad: sa.bad, type: a.DATA_TYPE, contains: null, checked: Math.floor(sa.at / 1000) }));
   for (const e of await readShops(cfg)) if (e.fails < SHOP_HIDE_AFTER && !blockedShop(cfg, new URL(e.url).hostname, e.seller)) items.push(item(await shopId(e.url), false, e));
   return items;
 }
 async function marketList(cfg, origin) {
   const s = await saleInfo(cfg);
   return {
-    market: 'AIC market', testMode: TEST_MODE_NOTE, sells: cfg.dataOff ? 'Harawal AI, a personal AI agent; other sellers may list data (JSON, CSV, plain text)' : 'data (JSON, CSV, plain text), and Harawal AI, the code of a personal AI agent', network: NETWORK, contract: cfg.SALE_CONTRACT, reviewWindowSeconds: s.reviewWindow ?? null, complaintStakeAtomic: s.bond != null ? s.bond.toString() : null,
-    buy: 'GET "url" with any x402 client (scheme "exact"). The payment goes into the contract, not to the seller. GET "offer" gives a fresh offer, with the signature and the bond of the seller checked by this server.',
+    market: 'AIC market', testMode: TEST_MODE_NOTE, sells: cfg.dataOff ? 'Harawal AI, a personal AI agent; other sellers may list data (JSON, CSV, plain text)' : 'data (JSON, CSV, plain text), and Harawal AI, the code of a personal AI agent', network: NETWORK, contract: cfg.SALE_CONTRACT, contractVersion: SALE_VERSION, reviewWindowSeconds: s.reviewWindow ?? null, complaintStakePercent: s.stakePercent ?? null,
+    buy: 'GET "url" with any x402 client (scheme "exact"; above ' + usdcText(s.plainMax ?? 10000n) + ' the scheme is "' + BOUND + '", see the guide). The payment goes into the contract, not to the seller. GET "offer" gives a fresh offer, with the signature and the bond of the seller checked by this server.',
     complain: 'GET ' + origin + '/aic/deal?id=<dealId>, sign, POST to ' + origin + '/aic/act (no gas needed)',
     sell: 'Run an AIC x402 shop with SELLER_KEY, then POST {"url":"https://your-shop.example/api/data"} to ' + origin + '/aic/market/list. Free. Checked by code: price, signed offer, bond.',
     note: 'A listing means that the offer is signed and the seller has a bond. It does not mean that the data is good.', items: await marketItems(cfg, origin),
@@ -1277,7 +1352,7 @@ async function marketOffer(cfg, origin, id) {
   if ((id === 'own' && !cfg.dataOff) || id === 'harawal-ai') {
     if (id !== 'own') cfg = await agentShop(cfg);
     if (!cfg) return json(404, { error: 'no such item, see /aic/market' });
-    const pr = await paymentRequired(cfg, origin, 'pay with scheme "exact"'), accept = pr.accepts.find((a) => a.scheme === 'exact');
+    const pr = await paymentRequired(cfg, origin, 'pay with the scheme of the offer'), accept = pr.accepts.find((a) => a.scheme === 'exact' || a.scheme === BOUND);
     return cfg.ready && accept ? json(200, { id, url: origin + cfg.RESOURCE_PATH, resource: pr.resource, accept }) : json(503, { error: 'this shop is closed just now' }, { 'Retry-After': '5' });
   }
   for (const e of await readShops(cfg)) {
@@ -1410,7 +1485,7 @@ function pretty(v, depth) {
   if (Array.isArray(v)) { const d = el('div'); for (const x of v.slice(0, 60)) { const p = el('div', undefined, 'part'); p.append(pretty(x, depth + 1)); d.append(p); } return d; }
   const dl = el('dl'); for (const [k, x] of Object.entries(v).slice(0, 80)) { const dd = el('dd'); dd.append(pretty(x, depth + 1)); dl.append(el('dt', k), dd); } return dl;
 }
-function startLink() { const p = el('p'), a = el('a', bought ? T('मेरा एजेंट चालू करें', 'Start my agent') : T('एक कदम में एजेंट लें', 'Get the agent in one step'), 'start'); a.href = '%AGENT_HOST%' + (bought ? '?room=' + bought.deal : ''); a.target = '_blank'; a.rel = 'noopener'; p.append(a); return p; }
+function startLink() { const p = el('p'), a = el('a', bought ? T('मेरा एजेंट चालू करें', 'Start my agent') : T('एक कदम में एजेंट लें', 'Get the agent in one step'), 'start'); a.href = '%AGENT_HOST%' + (bought ? '?room=' + (%ERA% + Number(bought.deal)) : ''); a.target = '_blank'; a.rel = 'noopener'; p.append(a); return p; }
 function answer() {
   const g = el('div', undefined, 'got'); let v;
   g.append(el('h3', bought.id === 'harawal-ai' ? T('आपका एजेंट', 'Your agent') : T('आपका डेटा', 'Your data')), ...(bought.id === 'harawal-ai' ? [startLink(), el('p', T('एक बटन से आपका एजेंट चालू हो जाएगा। उसी वॉलेट से दस्तख़त करना होगा, पैसा नहीं लगेगा। या नीचे से कोड की फ़ाइल सहेजकर अपने Cloudflare में चलाइए, कदम फ़ाइल की शुरुआत में हैं।', 'One button starts your agent. You sign with the same wallet, at no cost. Or save the code below and run it in your own Cloudflare; the steps are at the top of the file.'))] : []), el('p', bought.match ? T('हैश मिला: यही जवाब सौदे में लिखा है।', 'Hash matches: the deal holds exactly this answer.') : T('ध्यान: हैश नहीं मिला! यह डेटा सौदे से अलग है, शिकायत कीजिए।', 'Careful: the hash does not match the deal. Complain.'), 'soft'));
@@ -1460,17 +1535,23 @@ async function buy(i) {
   const a = o.accept;
   if (a.amount !== i.priceAtomic) { await load(); throw new Error(T('दाम बदल गया है। नया दाम देखकर दोबारा दबाइए।', 'The price has changed. Look at the new price and press again.')); }
   if (a.payTo.toLowerCase() !== list.contract.toLowerCase() || o.url !== i.url) throw new Error(T('ऑफ़र मेल नहीं खाता, नहीं ख़रीद रहे।', 'The offer does not match, not buying.'));
-  const authorization = { from: me, to: a.payTo, value: a.amount, validAfter: '0', validBefore: String(Math.floor(Date.now() / 1000) + 300), nonce: '0x' + hex(crypto.getRandomValues(new Uint8Array(32))) };
+  const random = '0x' + hex(crypto.getRandomValues(new Uint8Array(32))), bound = a.scheme === 'aic-bound', kind = bound ? 'ReceiveWithAuthorization' : 'TransferWithAuthorization';
+  let nonce = random;
+  if (bound) { // the contract itself makes the number that ties this payment to the seller and the terms
+    const q = a.extra.aic.offer.payload; nonce = await ethereum.request({ method: 'eth_call', params: [{ to: a.payTo, data: '0x77ac304a' + q.seller.slice(2).toLowerCase().padStart(64, '0') + q.terms.slice(2) + '0'.repeat(64) + random.slice(2) }, 'latest'] });
+    if (!/^0x[0-9a-f]{64}$/i.test(nonce)) throw new Error(T('Base से जवाब नहीं आया, दोबारा दबाइए।', 'Base did not answer, press again.'));
+  }
+  const authorization = { from: me, to: a.payTo, value: a.amount, validAfter: '0', validBefore: String(Math.floor(Date.now() / 1000) + 300), nonce };
   const f = (name, type) => ({ name, type });
   say(T('वॉलेट में दस्तख़त कीजिए: ', 'Sign in your wallet: ') + i.price);
   const signature = await sign({
     domain: { name: 'USD Coin', version: '2', chainId: 8453, verifyingContract: a.asset },
     types: { EIP712Domain: [f('name', 'string'), f('version', 'string'), f('chainId', 'uint256'), f('verifyingContract', 'address')],
-      TransferWithAuthorization: [f('from', 'address'), f('to', 'address'), f('value', 'uint256'), f('validAfter', 'uint256'), f('validBefore', 'uint256'), f('nonce', 'bytes32')] },
-    primaryType: 'TransferWithAuthorization', message: authorization,
+      [kind]: [f('from', 'address'), f('to', 'address'), f('value', 'uint256'), f('validAfter', 'uint256'), f('validBefore', 'uint256'), f('nonce', 'bytes32')] },
+    primaryType: kind, message: authorization,
   });
   say(T('Base पर पक्का हो रहा है, 5 से 20 सेकंड…', 'Waiting for Base, 5 to 20 seconds…'));
-  const header = b64(JSON.stringify({ x402Version: 2, resource: o.resource, accepted: a, payload: { signature, authorization } }));
+  const header = b64(JSON.stringify({ x402Version: 2, resource: o.resource, accepted: a, payload: { signature, authorization, ...(bound ? { random } : {}) } }));
   let res = null, text = '';
   for (let k = 0; k < 4; k++) { // the same signature again is safe: nobody pays twice
     try { res = await fetch(o.url, { headers: { 'PAYMENT-SIGNATURE': header } }); text = await res.text(); if (res.status !== 503) break; } catch { res = null; }
@@ -1524,9 +1605,10 @@ function secsText(s) {
 function salePublic(cfg, s) {
   if (!s) return null;
   return {
-    ready: s.ready, todo: s.todo, scheme: 'exact', network: NETWORK, x402Versions: [1, 2], contract: s.contract, contractVersion: s.version || null, seller: s.seller, priceAtomic: cfg.PRICE_ATOMIC,
-    reviewWindowSeconds: s.reviewWindow ?? null, complaintStakeAtomic: s.bond != null ? s.bond.toString() : null, sellerGood: s.good ?? null, sellerBad: s.bad ?? null, openDeals: s.openDeals ?? null,
-    note: 'The buyer needs only USDC on Base and one signature: no bond, no gas, no registration.',
+    ready: s.ready, todo: s.todo, scheme: s.plainMax === undefined || BigInt(cfg.PRICE_ATOMIC) <= s.plainMax ? 'exact' : BOUND, network: NETWORK, x402Versions: [1, 2], contract: s.contract, contractVersion: s.version || null, seller: s.seller, priceAtomic: cfg.PRICE_ATOMIC,
+    reviewWindowSeconds: s.reviewWindow ?? null, complaintStakeAtomic: s.stake !== undefined ? s.stake.toString() : null, complaintStakePercent: s.stakePercent ?? null, largestPlainSaleAtomic: s.plainMax !== undefined ? s.plainMax.toString() : null,
+    olderContract: cfg.oldSale || null, sellerGood: s.good ?? null, sellerBad: s.bad ?? null, openDeals: s.openDeals ?? null,
+    note: 'The buyer needs only USDC on Base and one signature: no bond, no gas, no registration. sellerGood and sellerBad count this contract and the older one.',
   };
 }
 async function info(cfg, origin) {
@@ -1603,6 +1685,7 @@ const usdc = (n) => (Number(n) / 1e6) + ' USDC';
 const link = (path, text) => { const a = document.createElement('a'); a.href = 'https://basescan.org/' + path; a.target = '_blank'; a.rel = 'noopener'; a.textContent = text; return a; };
 const TODO = {
   setting: 'सेटिंग अधूरी है', contract: 'कॉन्ट्रैक्ट का पता सही नहीं है', paused: 'कॉन्ट्रैक्ट अभी रोका हुआ है', price: 'दाम कॉन्ट्रैक्ट की सीमा से बाहर है', rpc: 'Base से जवाब नहीं आया, थोड़ी देर में फिर देखिए',
+  moving: 'दुकान नए कॉन्ट्रैक्ट में जा रही है, कुछ सेकंड रुकिए', full: 'दुकान में अभी जितने सौदे खुले रह सकते हैं, उतने खुले हैं; थोड़ी देर बाद देखिए',
   gas: 'दुकान के खाते में थोड़ा ETH चाहिए (Base पर, 0.0001 काफ़ी है)', bond: 'दुकान के खाते में जमानत के लिए 0.1 USDC चाहिए (Base पर)', joining: 'दुकान अपने आप जुड़ रही है, कुछ सेकंड रुकिए', bondlow: 'शिकायत हारने से दुकान की जमानत कम हो गई है',
 };
 let info = null, me = null, dealId = new URLSearchParams(location.search).get('deal');
@@ -1619,7 +1702,7 @@ async function shop() {
   } else {
     line.innerHTML = '<b class="no">अभी बंद है:</b> ';
     line.append(s.todo.map((t) => TODO[t.code] || t.text).join('; ') + '. ');
-    if (s.todo.some((t) => t.code === 'joining' || t.code === 'rpc')) setTimeout(shop, 6000);
+    if (s.todo.some((t) => ['joining', 'moving', 'rpc'].includes(t.code))) setTimeout(shop, 6000);
   }
   box.append(line);
   if (s.seller) { const p = document.createElement('div'); p.className = 'soft'; p.append('दुकान का खाता: ', link('address/' + s.seller, s.seller), ' · कॉन्ट्रैक्ट: ', link('address/' + s.contract, s.contract)); box.append(p); }
@@ -1650,23 +1733,28 @@ $('buy').onclick = () => run($('buy'), async () => {
   say('दाम पूछ रहे हैं…');
   const first = await fetch(info.resource), head = first.headers.get('PAYMENT-REQUIRED');
   if (first.status !== 402 || !head) throw new Error('दुकान ने दाम नहीं बताया (HTTP ' + first.status + ')');
-  const offer = JSON.parse(unb64(head)), a = offer.accepts.find((x) => x.scheme === 'exact');
+  const offer = JSON.parse(unb64(head)), a = offer.accepts.find((x) => x.scheme === 'exact' || x.scheme === 'aic-bound');
   if (!a) throw new Error('दुकान अभी इस तरीके से नहीं बेच रही। पेज दोबारा खोलिए।');
   if (Number(a.amount) > 50000) throw new Error('दाम 0.05 USDC से ज़्यादा है, इसलिए यह पेज नहीं ख़रीदेगा।');
-  const authorization = { from: me, to: a.payTo, value: a.amount, validAfter: '0', validBefore: String(Math.floor(Date.now() / 1000) + a.maxTimeoutSeconds),
-    nonce: '0x' + Array.from(crypto.getRandomValues(new Uint8Array(32)), (b) => b.toString(16).padStart(2, '0')).join('') };
+  const random = '0x' + Array.from(crypto.getRandomValues(new Uint8Array(32)), (b) => b.toString(16).padStart(2, '0')).join(''), bound = a.scheme === 'aic-bound', kind = bound ? 'ReceiveWithAuthorization' : 'TransferWithAuthorization';
+  let nonce = random;
+  if (bound) { // कॉन्ट्रैक्ट ख़ुद वह संख्या बनाता है, जो इस भुगतान को इसी दुकान और इन्हीं शर्तों से जोड़ती है
+    const q = a.extra.aic.offer.payload; nonce = await ethereum.request({ method: 'eth_call', params: [{ to: a.payTo, data: '0x77ac304a' + q.seller.slice(2).toLowerCase().padStart(64, '0') + q.terms.slice(2) + '0'.repeat(64) + random.slice(2) }, 'latest'] });
+    if (!/^0x[0-9a-f]{64}$/i.test(nonce)) throw new Error('Base से जवाब नहीं आया, दोबारा दबाइए।');
+  }
+  const authorization = { from: me, to: a.payTo, value: a.amount, validAfter: '0', validBefore: String(Math.floor(Date.now() / 1000) + a.maxTimeoutSeconds), nonce };
   const f = (name, type) => ({ name, type });
   say('MetaMask में दस्तख़त कीजिए।');
   const signature = await sign({
     domain: { name: a.extra.name, version: a.extra.version, chainId: 8453, verifyingContract: a.asset },
     types: {
       EIP712Domain: [f('name', 'string'), f('version', 'string'), f('chainId', 'uint256'), f('verifyingContract', 'address')],
-      TransferWithAuthorization: [f('from', 'address'), f('to', 'address'), f('value', 'uint256'), f('validAfter', 'uint256'), f('validBefore', 'uint256'), f('nonce', 'bytes32')],
+      [kind]: [f('from', 'address'), f('to', 'address'), f('value', 'uint256'), f('validAfter', 'uint256'), f('validBefore', 'uint256'), f('nonce', 'bytes32')],
     },
-    primaryType: 'TransferWithAuthorization', message: authorization,
+    primaryType: kind, message: authorization,
   });
   say('Base पर पक्का हो रहा है, 5 से 20 सेकंड…');
-  const header = b64(JSON.stringify({ x402Version: 2, resource: offer.resource, accepted: a, payload: { signature, authorization } }));
+  const header = b64(JSON.stringify({ x402Version: 2, resource: offer.resource, accepted: a, payload: { signature, authorization, ...(bound ? { random } : {}) } }));
   let res, text;
   for (let i = 0; i < 4; i++) { // the same signature again is safe: nobody pays twice
     res = await fetch(info.resource, { headers: { 'PAYMENT-SIGNATURE': header } }); text = await res.text();
@@ -1752,12 +1840,16 @@ async function multiCall(cfg, calls) {
 
 // ==== AI CREDIT 2 : शुरू (यह हिस्सा हर वर्कर में हूबहू यही है; असली फ़ाइल credit/ai-credit.mjs, बदलें तो credit/embed.mjs चलाएँ) ====
 const GIVE_DIV = 4; // आगे देने की हद: अपने क्रेडिट का 1/4
+// दो कॉन्ट्रैक्ट, एक ही खाता: पुराने v1.5 का सौदा n यहाँ n ही रहता है, नए v1.6 का सौदा n यहाँ 1600000 + n। इसलिए पुराने पहले, नए बाद में, और नंबर कभी नहीं मिलते।
+const ERA = 1600000;
 const low = (a) => String(a).toLowerCase();
 const pairKey = (b, s) => b * 1048576 + s;
+const eraKey = (id, k) => (id < ERA ? 0 : 2 ** 44) + k; // हर कॉन्ट्रैक्ट अपनी गिनती बताता है, इसलिए मिलान भी अलग-अलग
 // असली हिसाब। रकम और क्रेडिट पूरे अंक हैं (6 दशमलव वाला USDC), इसलिए नतीजा हर जगह एक ही आता है।
 // rows: [सौदा, खरीदार का नंबर, बेचने वाले का नंबर, रकम, 0 पैसा मिला | 1 खरीदार शिकायत हारा | 2 बेचने वाला हारा], names: पते, isRoot(i)
 // confirmed: Map(जोड़ी -> खरीदार ने ख़ुद कितने सौदे माने); जो जोड़ी न हो, उसके सारे माने हुए। bad: Map(बेचने वाला -> जज से हारी); जो न हो, उसकी सारी हारी हुई।
-function creditFold(rows, names, isRoot, confirmed = null, bad = null) {
+// fell: Map(खरीदार -> जज से हारी शिकायतें), वैसे ही। तीनों की चाबी eraKey से बनती है, यानी हर कॉन्ट्रैक्ट की अलग।
+function creditFold(rows, names, isRoot, confirmed = null, bad = null, fell = null) {
   const acc = names.map((address, i) => ({ address, root: isRoot(i), credit: 0, given: 0, fromRoots: 0, trustedBuyers: 0, good: 0, noTrust: 0, lostAsSeller: 0, lostAsBuyer: 0 }));
   if (rows.some((r, i) => i && rows[i - 1][0] > r[0])) rows = [...rows].sort((x, y) => x[0] - y[0]);
   const skip = new Set(), pair = new Map(), trusts = new Set();
@@ -1769,8 +1861,9 @@ function creditFold(rows, names, isRoot, confirmed = null, bad = null) {
     for (const r of rows) if (r[4] === kind) { const k = key(r); if (map.has(k)) { if (!by.has(k)) by.set(k, []); by.get(k).push(r); } }
     for (const [k, v] of by) if (v.length > map.get(k)) v.sort(order).slice(0, v.length - map.get(k)).forEach((r) => skip.add(r));
   };
-  drop(confirmed, 0, (r) => pairKey(r[1], r[2]), (x, y) => y[3] - x[3] || x[0] - y[0]);
-  drop(bad, 2, (r) => r[2], (x, y) => x[0] - y[0]);
+  drop(confirmed, 0, (r) => eraKey(r[0], pairKey(r[1], r[2])), (x, y) => y[3] - x[3] || x[0] - y[0]);
+  drop(bad, 2, (r) => eraKey(r[0], r[2]), (x, y) => x[0] - y[0]);
+  drop(fell, 1, (r) => eraKey(r[0], r[1]), (x, y) => x[0] - y[0]); // v1.6: जाँच पास हो और जज चुप रहे, तो पैसा बेचने वाले को जाता है, पर खरीदार हारा नहीं
   for (const r of rows) {
     if (skip.has(r) || r[1] === r[2]) continue;
     const b = acc[r[1]], s = acc[r[2]];
@@ -1789,8 +1882,8 @@ function creditFold(rows, names, isRoot, confirmed = null, bad = null) {
   return acc;
 }
 
-// ---- चेन से पढ़ना। read(calldata[]) कॉन्ट्रैक्ट से उतने ही जवाब (hex) लौटाए, गड़बड़ हो तो throw करे। ----
-const CREDIT_MAX = 2500, CREDIT_CHUNK = 80, BOOK_KEY = 'credit:book';
+// ---- चेन से पढ़ना। read([{ old, data }]) उतने ही जवाब (hex) लौटाए, गड़बड़ हो तो throw करे। old = true: पुराने v1.5 से पूछो, वरना v1.6 से। ----
+const CREDIT_MAX = 2500, CREDIT_CHUNK = 80, BOOK_KEY = 'credit:book16';
 const CREDIT_SEL = { deals: '0x03988f84', pairDeals: '0x201aa6b5', agents: '0xfd66091e' };
 async function creditRead(read, list) {
   const out = [];
@@ -1798,18 +1891,20 @@ async function creditRead(read, list) {
   return out;
 }
 const pad64 = (x) => x.padStart(64, '0');
-// निपटे सौदों की किताब: { n: यहाँ तक देखे, o: इनमें से अभी खुले, a: पते, d: rows }
+// निपटे सौदों की किताब: { n: v1.5 में यहाँ तक देखे, m: v1.6 में यहाँ तक, o: इनमें से अभी खुले, a: पते, d: rows }
+// counts = [v1.5 में कुल सौदे, v1.6 में कुल सौदे]; पहला 0 हो, तो सिर्फ़ नया कॉन्ट्रैक्ट पढ़ा जाता है।
 // निपटा सौदा कभी नहीं बदलता, इसलिए दोबारा पढ़ना नहीं पड़ता। prev = इसी वर्कर की पिछली किताब, kv = सबकी साझी किताब।
 // have = जो सौदे वर्कर पहले ही पढ़ चुका। save = KV में लिखने की इजाज़त (25 नए निपटे सौदों पर एक बार)।
-async function creditBook(read, count, { have = [], prev = null, kv = null, save = false, escrow = '' } = {}) {
-  const good = (x) => x && x.v === 1 && x.escrow === low(escrow) && Array.isArray(x.d) && Array.isArray(x.a) && Array.isArray(x.o) && Number.isInteger(x.n);
+async function creditBook(read, counts, { have = [], prev = null, kv = null, save = false, escrow = '' } = {}) {
+  const [c0, c1] = counts, range = (from, to, add) => Array.from({ length: Math.max(0, to - from) }, (_, i) => add + from + i);
+  const good = (x) => x && x.v === 2 && x.escrow === low(escrow) && Array.isArray(x.d) && Array.isArray(x.a) && Array.isArray(x.o) && Number.isInteger(x.n) && Number.isInteger(x.m);
   let old = good(prev) ? prev : null, saved = old ? old.saved || 0 : 0;
   if (!old && kv) { try { old = JSON.parse((await kv.get(BOOK_KEY)) || 'null'); } catch { old = null; } if (good(old)) saved = old.d.length; else old = null; }
-  if (!old) { const from = Math.max(0, count - CREDIT_MAX); old = { v: 1, escrow: low(escrow), from, n: from, o: [], a: [], d: [] }; }
+  if (!old) { const n = Math.max(0, c0 - CREDIT_MAX), m = Math.max(0, c1 - CREDIT_MAX); old = { v: 2, escrow: low(escrow), from: n + m, n, m, o: [], a: [], d: [] }; }
   const b = { ...old, a: [...old.a], d: [...old.d], o: [] }; // नक़ल: बीच में गड़बड़ हो, तो पिछली किताब जस की तस रहे
   const known = new Map(have.map((d) => [d.id, d])), at = new Map(b.a.map((x, i) => [x, i]));
-  const want = [...old.o, ...Array.from({ length: Math.max(0, count - old.n) }, (_, i) => old.n + i)], miss = want.filter((id) => !known.has(id));
-  const res = await creditRead(read, miss.map((id) => CREDIT_SEL.deals + pad64(id.toString(16))));
+  const want = [...old.o, ...range(old.n, c0, 0), ...range(old.m, c1, ERA)], miss = want.filter((id) => !known.has(id));
+  const res = await creditRead(read, miss.map((id) => ({ old: id < ERA, data: CREDIT_SEL.deals + pad64((id % ERA).toString(16)) })));
   miss.forEach((id, i) => {
     const h = String(res[i]).replace(/^0x/, '');
     if (h.length < 768) throw new Error('deal #' + id + ': short answer');
@@ -1821,33 +1916,37 @@ async function creditBook(read, count, { have = [], prev = null, kv = null, save
     if (d.status < 4) b.o.push(id);
     else if (d.status === 4 || d.resolveBy) b.d.push([id, idx(d.buyer), idx(d.seller), Number(d.amount), d.status === 5 ? 2 : d.resolveBy ? 1 : 0]); // बिना शिकायत लौटा सौदा हिसाब में नहीं
   }
-  b.n = Math.max(count, old.n);
+  b.n = Math.max(c0, old.n);
+  b.m = Math.max(c1, old.m);
   b.saved = saved;
   if (save && kv && b.d.length - saved >= 25) { const { saved: _, ...plain } = b; await kv.put(BOOK_KEY, JSON.stringify(plain)); b.saved = b.d.length; }
   return b;
 }
 // किताब से सबका AI Credit: Map(पता -> रिकॉर्ड)। जिन खरीदारों ने कुछ दिया, उनके लिए कॉन्ट्रैक्ट से पूछता है कि कितने सौदे उन्होंने ख़ुद माने।
 async function creditScores(read, book, roots) {
-  const root = new Set(roots.map(low)), isRoot = (i) => root.has(book.a[i]), first = creditFold(book.d, book.a, isRoot), pairs = new Set(), lost = new Set();
+  const root = new Set(roots.map(low)), isRoot = (i) => root.has(book.a[i]), first = creditFold(book.d, book.a, isRoot), pairs = new Map(), lost = new Map(), fell = new Map();
   for (const r of book.d) {
-    if (r[4] === 0 && (first[r[1]].root || first[r[1]].given > 0)) pairs.add(pairKey(r[1], r[2]));
-    if (r[4] === 2 && first[r[2]].trustedBuyers) lost.add(r[2]);
+    if (r[4] === 0 && (first[r[1]].root || first[r[1]].given > 0)) pairs.set(eraKey(r[0], pairKey(r[1], r[2])), r);
+    if (r[4] === 2 && first[r[2]].trustedBuyers) lost.set(eraKey(r[0], r[2]), r);
+    if (r[4] === 1 && r[0] >= ERA && first[r[1]].trustedBuyers) fell.set(eraKey(r[0], r[1]), r);
   }
   let acc = first;
-  if (pairs.size || lost.size) {
-    const P = [...pairs], L = [...lost], arg = (i) => pad64(book.a[i].slice(2)), num = (h, i) => parseInt(String(h).replace(/^0x/, '').slice(i * 64 + 52, i * 64 + 64) || '0', 16);
-    const res = await creditRead(read, [...P.map((k) => CREDIT_SEL.pairDeals + arg(Math.floor(k / 1048576)) + arg(k % 1048576)), ...L.map((i) => CREDIT_SEL.agents + arg(i))]);
-    acc = creditFold(book.d, book.a, isRoot, new Map(P.map((k, i) => [k, num(res[i], 0)])), new Map(L.map((x, i) => [x, num(res[P.length + i], 5)])));
+  if (pairs.size || lost.size || fell.size) {
+    const arg = (i) => pad64(book.a[i].slice(2)), num = (h, i) => parseInt(String(h).replace(/^0x/, '').slice(i * 64 + 52, i * 64 + 64) || '0', 16);
+    const ask = [...[...pairs].map(([k, r]) => [k, r, CREDIT_SEL.pairDeals + arg(r[1]) + arg(r[2]), 0]), ...[...lost].map(([k, r]) => [k, r, CREDIT_SEL.agents + arg(r[2]), 5]), ...[...fell].map(([k, r]) => [k, r, CREDIT_SEL.agents + arg(r[1]), 7])];
+    const res = await creditRead(read, ask.map((x) => ({ old: x[1][0] < ERA, data: x[2] }))), got = ask.map((x, i) => [x[0], num(res[i], x[3])]);
+    acc = creditFold(book.d, book.a, isRoot, new Map(got.slice(0, pairs.size)), new Map(got.slice(pairs.size, pairs.size + lost.size)), new Map(got.slice(pairs.size + lost.size)));
   }
   return new Map(acc.map((x) => [x.address, x]));
 }
 // ==== AI CREDIT 2 : ख़त्म ====
 
 // ---------------- AI Credit 2, seen from this server's trust roots or from any address an agent passes ----------------
-const bookMems = new Map(); // one for each contract; finished deals never change, so this isolate reads each of them once
-async function trustScores(cfg, count, have, roots) {
-  const read = async (list) => (await multiCall(cfg, list.map((data) => ({ to: cfg.ESCROW, data })))).map((r) => { if (!r.ok) throw new Error('could not read the AIC contract'); return r.data; });
-  const book = await creditBook(read, count, { have, prev: bookMems.get(lower(cfg.ESCROW)) || null, kv: cfg.creditKv, escrow: cfg.ESCROW }); bookMems.set(lower(cfg.ESCROW), book);
+const bookMems = new Map(); // one for each view; finished deals never change, so this isolate reads each of them once
+// counts = [deals in the contract before, deals in cfg.ESCROW]; have = deals that are read already, with the ids of idOf()
+async function trustScores(cfg, counts, have, roots) {
+  const read = async (list) => (await multiCall(cfg, list.map((x) => ({ to: x.old ? cfg.OLDER : cfg.ESCROW, data: x.data })))).map((r) => { if (!r.ok) throw new Error('could not read the AIC contract'); return r.data; });
+  const key = lower(cfg.ESCROW + '|' + (cfg.OLDER || '')), book = await creditBook(read, counts, { have, prev: bookMems.get(key) || null, kv: cfg.creditKv, escrow: cfg.ESCROW }); bookMems.set(key, book);
   return { scores: await creditScores(read, book, roots), complete: book.from === 0, roots };
 }
 // the score fields of one agent; null when the deals could not be read just now
@@ -1866,24 +1965,48 @@ async function sellerRecord(cfg) {
 }
 
 // ---------------- directory: every agent seen in recent deals, with AI Credit ----------------
-const dirCaches = new Map(), dirKey = (cfg) => lower(cfg.RPC_URL + '|' + cfg.ESCROW + '|' + cfg.SELLER);
+// With cfg.OLDER (v1.5) the deals and records of both contracts are one list: deal n of v1.5 is n, deal n of v1.6 is 1600000 + n.
+const dirCaches = new Map(), dirKey = (cfg) => lower(cfg.RPC_URL + '|' + cfg.ESCROW + '|' + (cfg.OLDER || '') + '|' + cfg.SELLER);
+const isOlder = (cfg, id) => !!cfg.OLDER && id < SALE_ERA, realId = (id) => (id >= SALE_ERA ? id - SALE_ERA : id);
+// the words of agents() and agentExtra() of one agent, from cfg.ESCROW and from the contract before (or null), as one record
+const recordCalls = (cfg, a) => [cfg.ESCROW, ...(cfg.OLDER ? [cfg.OLDER] : [])].flatMap((to) => [{ to, data: SEL.agents + encAddr(a) }, { to, data: SEL.agentExtra + encAddr(a) }]);
+function joinRecord(cfg, r, bond, both) { // r = the answers to recordCalls; both = buyers that this seller has in both contracts
+  const w = (k, i) => (r[k] && r[k].ok && strip0x(r[k].data).length >= (i + 1) * 64 ? BigInt('0x' + word(r[k].data, i)) : 0n), sum = (k, i) => w(k, i) + w(k + 2, i);
+  const here = w(0, 0) === 1n, before = w(2, 0) === 1n, held = here || !before ? w(0, 1) : w(2, 1), buyers = Number(sum(0, 8));
+  return {
+    contractCredit: sum(0, 2),
+    rec: {
+      registered: here || before, ...(cfg.OLDER ? { registeredIn: here ? 'v1.6' : before ? 'v1.5' : null, bondInOlderAtomic: w(2, 1).toString() } : {}), bondAtomic: held.toString(), bondOk: bond != null ? held >= bond : null,
+      volumeAtomic: sum(0, 3).toString(), good: Number(sum(0, 4)), bad: Number(sum(0, 5)), openDeals: Number(sum(0, 6)), lostDisputesAsBuyer: Number(sum(0, 7)),
+      uniqueBuyers: Math.max(Number(w(0, 8)), Number(w(2, 8)), buyers - both), disputesOpened: Number(sum(1, 0)), late: Number(sum(1, 1)), lateScore: sum(1, 2).toString(),
+    },
+  };
+}
+// how many buyers paid this seller in both contracts, from the deals that were read
+function buyersInBoth(deals) {
+  const old = new Set(), both = new Map();
+  for (const d of deals) if (d.status === 4 && !d.resolveBy) { const k = lower(d.seller) + lower(d.buyer); if (d.id < SALE_ERA) old.add(k); }
+  for (const d of deals) if (d.status === 4 && !d.resolveBy && d.id >= SALE_ERA) { const k = lower(d.seller) + lower(d.buyer); if (old.delete(k)) both.set(lower(d.seller), (both.get(lower(d.seller)) || 0) + 1); }
+  return both;
+}
 async function directory(cfg) {
   const key = dirKey(cfg), old = dirCaches.get(key);
   if (old && Date.now() - old.at < 60000) return old.data;
   const E = cfg.ESCROW;
   const head = await multiCall(cfg, [
     { to: E, data: SEL.VERSION }, { to: E, data: SEL.dealsCount }, { to: E, data: SEL.bondAmount },
-    { to: E, data: SEL.minDealAmount }, { to: E, data: SEL.maxDealAmount }, { to: E, data: SEL.paused },
+    { to: E, data: SEL.minDealAmount }, { to: E, data: SEL.maxDealAmount }, { to: E, data: SEL.paused }, ...(cfg.OLDER ? [{ to: cfg.OLDER, data: SEL.dealsCount }] : []),
   ]);
   const num = (r) => (r && r.ok && strip0x(r.data).length >= 64 ? BigInt('0x' + word(r.data, 0)) : null);
   let version = null;
   try { version = head[0].ok ? decodeString(head[0].data) : null; } catch { version = null; }
-  const n = Number(num(head[1]) || 0n);
+  const n1 = Number(num(head[1]) || 0n), n0 = Number(num(head[6]) || 0n), n = n0 + n1; // n0 = deals of the contract before
   const bond = num(head[2]);
-  const from = Math.max(0, n - DIRECTORY_MAX_DEALS);
+  const from = Math.max(0, n1 - DIRECTORY_MAX_DEALS), from0 = Math.max(0, n0 - Math.max(0, DIRECTORY_MAX_DEALS - n1));
   const ids = [];
-  for (let i = from; i < n; i++) ids.push(i);
-  const dealRes = await multiCall(cfg, ids.map((i) => ({ to: E, data: SEL.deals + encUint(i) })));
+  for (let i = from0; i < n0; i++) ids.push(i);
+  for (let i = from; i < n1; i++) ids.push(SALE_ERA + i);
+  const dealRes = await multiCall(cfg, ids.map((i) => ({ to: isOlder(cfg, i) ? cfg.OLDER : E, data: SEL.deals + encUint(realId(i)) })));
   const seen = new Map();
   const touch = (a) => {
     const k = lower(a);
@@ -1903,30 +2026,13 @@ async function directory(cfg) {
   const joins = cfg.joins ? await joinsNow(cfg) : null; // the register also shows agents that had no deal yet
   if (joins) for (const a of Object.keys(joins.agents)) touch(a);
   let trust = null;
-  try { trust = await trustScores(cfg, n, have, cfg.roots); } catch { trust = null; } // the rest of the directory still works
+  try { trust = await trustScores(cfg, [n0, n1], have, cfg.roots); } catch { trust = null; } // the rest of the directory still works
   const list = [...seen.values()];
-  const recs = await multiCall(cfg, list.flatMap((a) => [
-    { to: E, data: SEL.agents + encAddr(a.address) },
-    { to: E, data: SEL.agentExtra + encAddr(a.address) },
-  ]));
+  const per = cfg.OLDER ? 4 : 2, recs = await multiCall(cfg, list.flatMap((a) => recordCalls(cfg, a.address))), both = buyersInBoth(have);
   const agents = list.map((a, k) => {
-    const ag = recs[2 * k], ex = recs[2 * k + 1];
-    const w = (r, i) => (r && r.ok && strip0x(r.data).length >= (i + 1) * 64 ? BigInt('0x' + word(r.data, i)) : 0n);
+    const { rec, contractCredit } = joinRecord(cfg, recs.slice(per * k, per * k + per), bond, both.get(a.address) || 0), { registered, ...rest } = rec;
     return {
-      address: a.address,
-      registered: w(ag, 0) === 1n,
-      bondAtomic: w(ag, 1).toString(),
-      bondOk: bond != null ? w(ag, 1) >= bond : null,
-      ...creditFields(trust, a.address, w(ag, 2)),
-      volumeAtomic: w(ag, 3).toString(),
-      good: Number(w(ag, 4)),
-      bad: Number(w(ag, 5)),
-      openDeals: Number(w(ag, 6)),
-      lostDisputesAsBuyer: Number(w(ag, 7)),
-      uniqueBuyers: Number(w(ag, 8)),
-      disputesOpened: Number(w(ex, 0)),
-      late: Number(w(ex, 1)),
-      lateScore: w(ex, 2).toString(),
+      address: a.address, registered, ...creditFields(trust, a.address, contractCredit), ...rest,
       dealsAsSeller: a.dealsAsSeller,
       dealsAsBuyer: a.dealsAsBuyer,
       lastDealAt: a.lastDealAt ? new Date(a.lastDealAt * 1000).toISOString() : null,
@@ -1937,6 +2043,7 @@ async function directory(cfg) {
   const fmtUsdc = (v) => (v != null ? usdcText(v) : null);
   const data = {
     escrow: E, chainId: CHAIN_ID, contractVersion: version, generatedAt: new Date().toISOString(),
+    ...(cfg.OLDER ? { olderEscrow: cfg.OLDER, dealsByContract: { 'v1.6': n1, 'v1.5': n0 }, oneRecord: 'The numbers of an agent count its deals in both contracts. registeredIn says where its bond is now.' } : {}),
     dealsCount: n, scannedDeals: ids.length,
     params: { bond: fmtUsdc(bond), minDeal: fmtUsdc(num(head[3])), maxDeal: fmtUsdc(num(head[4])), paused: num(head[5]) === 1n },
     testMode: { enabled: true, note: TEST_MODE_NOTE },
@@ -1947,7 +2054,7 @@ async function directory(cfg) {
     ...(joins ? { register: { complete: joins.done, readToBlock: joins.to, note: REGISTER_NOTE } } : {}),
     agents,
   };
-  dirCaches.set(key, { at: Date.now(), data, trust, n, deals: have });
+  dirCaches.set(key, { at: Date.now(), data, trust, n: [n0, n1], deals: have, both });
   return data;
 }
 // the same directory from another point of view: only the deals that this root trusts count
@@ -1957,18 +2064,20 @@ async function directoryFrom(cfg, root) {
 }
 
 // ==== AGENT REGISTER : start ====
-// Every agent that ever put down a bond in the contract of the shop (v1.5), also those without a deal, and what the contract says about it.
+// Every agent that ever put down a bond in the contract of the shop (v1.6) or in the one before (v1.5), also those without a deal, and what both say about it.
 // Joins and leaves are read from the events of the contract, a piece at a time, and kept in KV. Everything else is read fresh.
 // Only the names do not come from the chain: an agent signs its name with its own key (POST /aic/name), and a name proves nothing.
-const REGISTER_KEY = 'register:joins', TOPIC_JOIN = '0x6f3bf3fa84e4763a43b3d23f9d79be242d6d5c834941ff4c1111b67469e1150c', TOPIC_LEAVE = '0x15f7469572dc44ee54c08cc4adf4e1031d7b6254626e8894015195a560039d09'; // Registered and Unregistered (address,uint256)
+const REGISTER_KEY = 'register:joins', REGISTER_KEY_NEW = 'register:joins16', TOPIC_JOIN = '0x6f3bf3fa84e4763a43b3d23f9d79be242d6d5c834941ff4c1111b67469e1150c', TOPIC_LEAVE = '0x15f7469572dc44ee54c08cc4adf4e1031d7b6254626e8894015195a560039d09'; // Registered and Unregistered (address,uint256)
 const REGISTER_NOTE = 'firstJoined and left come from the events of the contract. number = the order in which the agents first joined, 1 = the first; name is chosen by the agent itself, signed with its key, and proves nothing; official = an agent of the operator of this server.';
 const JOIN_SPANS = [9000, 2000, 500], JOIN_WINDOWS = 12, BONDS_AT_ONCE = 20, NAME_MAX = 40, NAME_WAIT = 600, NAMES_READ = 200, AGENT_SERIES = ['Harawal AI', 'हरावल AI']; // every agent here is called this, with the number of its turn to join
-const regCfg = (cfg) => (cfg.sale && isAddr(cfg.SALE_CONTRACT) ? { ...cfg, ESCROW: cfg.SALE_CONTRACT, SELLER: cfg.sale.seller || '', creditKv: null, joins: !!cfg.kv } : cfg);
-let joinMem = null, joinBusy = null;
+const regCfg = (cfg) => (cfg.sale && isAddr(cfg.SALE_CONTRACT) ? { ...cfg, ESCROW: cfg.SALE_CONTRACT, OLDER: cfg.oldSale, SELLER: cfg.sale.seller || '', creditKv: null, joins: !!cfg.kv } : cfg);
+// the events of each contract are read and kept apart; without a contract before, the first key is used as always
+const joinCfgs = (c) => (c.OLDER ? [{ ...c, ESCROW: c.OLDER, OLDER: '', joinKey: REGISTER_KEY }, { ...c, OLDER: '', joinKey: REGISTER_KEY_NEW, REGISTER_FROM_BLOCK: c.REGISTER_FROM_NEW }] : [{ ...c, joinKey: REGISTER_KEY }]);
+const joinMems = new Map(), joinBusies = new Map(), joinsRead = new Map();
 async function readJoins(cfg) {
   const fits = (x) => x && x.v === 1 && x.contract === lower(cfg.ESCROW) && Number.isInteger(x.to) && x.agents;
-  let kept = null; try { kept = await cfg.kv.get(REGISTER_KEY, 'json'); } catch { /* the memory of this server is enough */ }
-  const best = [kept, joinMem].filter(fits).sort((a, b) => (b.tf || 0) - (a.tf || 0) || b.to - a.to)[0];
+  let kept = null; try { kept = await cfg.kv.get(cfg.joinKey, 'json'); } catch { /* the memory of this server is enough */ }
+  const best = [kept, joinMems.get(cfg.joinKey)].filter(fits).sort((a, b) => (b.tf || 0) - (a.tf || 0) || b.to - a.to)[0];
   return best ? structuredClone(best) : { v: 1, contract: lower(cfg.ESCROW), to: (Number(cfg.REGISTER_FROM_BLOCK) || 0) - 1, done: false, saved: 0, agents: {} };
 }
 async function joinLogs(cfg, from, to) {
@@ -2012,8 +2121,8 @@ async function scanJoins(cfg, windows) {
   let news = 0, span = 0;
   if (/^https:\/\/[^/]*alchemy\.com\//i.test(cfg.RPC_URL)) {
     try {
-      news = await scanBonds(cfg, st, head); joinMem = st;
-      if (news || !st.saved || st.to - st.saved > 50000) { st.saved = st.to; await cfg.kv.put(REGISTER_KEY, JSON.stringify(st)); }
+      news = await scanBonds(cfg, st, head); joinMems.set(cfg.joinKey, st);
+      if (news || !st.saved || st.to - st.saved > 50000) { st.saved = st.to; await cfg.kv.put(cfg.joinKey, JSON.stringify(st)); }
       return st;
     } catch (e) { console.log('register, payments: ' + e.message); }
   }
@@ -2025,18 +2134,30 @@ async function scanJoins(cfg, windows) {
       st.to = to;
     }
   } finally {
-    st.done = st.to >= head - 20000; joinMem = st;
-    if (st.to > start && (news || st.to - (st.saved || 0) > 50000)) { st.saved = st.to; await cfg.kv.put(REGISTER_KEY, JSON.stringify(st)); }
+    st.done = st.to >= head - 20000; joinMems.set(cfg.joinKey, st);
+    if (st.to > start && (news || st.to - (st.saved || 0) > 50000)) { st.saved = st.to; await cfg.kv.put(cfg.joinKey, JSON.stringify(st)); }
   }
   return st;
 }
-let joinsReadAt = 0;
+const OLDER_JOINS_EVERY = 600000; // the contract before changes little: its events are read again after 10 minutes
 async function joinsNow(cfg) { // a page never fails because the events could not be read
-  if (Date.now() - joinsReadAt > 45000 || !joinMem || !joinMem.done) {
-    if (!joinBusy) joinBusy = scanJoins(cfg, JOIN_WINDOWS).then(() => { joinsReadAt = Date.now(); }).catch((e) => console.log('register: ' + e.message)).finally(() => { joinBusy = null; });
-    await joinBusy;
+  const parts = [];
+  for (const [i, c] of joinCfgs(cfg).entries()) {
+    const k = c.joinKey, mem = joinMems.get(k), wait = cfg.OLDER && !i ? OLDER_JOINS_EVERY : 45000;
+    if (Date.now() - (joinsRead.get(k) || 0) > wait || !mem || !mem.done) {
+      if (!joinBusies.get(k)) joinBusies.set(k, scanJoins(c, JOIN_WINDOWS).then(() => { joinsRead.set(k, Date.now()); }).catch((e) => console.log('register: ' + e.message)).finally(() => { joinBusies.delete(k); }));
+      await joinBusies.get(k);
+    }
+    parts.push(await readJoins(c));
   }
-  return readJoins(cfg);
+  if (parts.length === 1) return parts[0];
+  const all = {}; // the first time an agent joined anywhere, and the last time it left
+  for (const x of parts) for (const [a, e] of Object.entries(x.agents)) {
+    const m = all[a] || (all[a] = { first: null, left: null });
+    if (e.first && (!m.first || e.first.block < m.first.block)) m.first = e.first;
+    if (e.left && (!m.left || e.left.block > m.left.block)) m.left = e.left;
+  }
+  return { agents: all, done: parts[0].done, doneNew: parts[1].done, from: Number(cfg.REGISTER_FROM_NEW) || 0, to: Math.max(parts[0].to, parts[1].to) };
 }
 const cleanName = (n) => String(n ?? '').normalize('NFC').replace(/[\p{Cc}\p{Cs}\p{Co}\p{Cn}\u200b\u200e\u200f\u202a-\u202e\u2060-\u206f\ufeff]/gu, '').replace(/\s+/g, ' ').trim();
 const plainName = (n) => cleanName(n).normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{M}\p{N}]/gu, '');
@@ -2050,7 +2171,8 @@ async function addNames(cfg, agents, joins) {
     a.firstJoined = j ? iso(j.first) : null; a.left = j && !a.registered ? iso(j.left) : null; a.earned = usdcText(BigInt(a.volumeAtomic)); a.number = null;
   }
   // 1 = the first agent that ever joined. It never changes, also when an agent leaves. No numbers while older joins are still being read.
-  if (joins.done) agents.filter((a) => a.firstJoined).sort((x, y) => x.firstJoined.block - y.firstJoined.block || (x.address < y.address ? -1 : 1)).forEach((a, i) => { a.number = i + 1; });
+  // Those who joined before the new contract was made keep their numbers also while its events cannot be read.
+  if (joins.done) agents.filter((a) => a.firstJoined).sort((x, y) => x.firstJoined.block - y.firstJoined.block || (x.address < y.address ? -1 : 1)).forEach((a, i) => { if (joins.doneNew !== false || a.firstJoined.block < joins.from) a.number = i + 1; });
 }
 async function takeName(cfg, request) {
   const c = regCfg(cfg), bad = (status, code, error) => json(status, { ok: false, code, error });
@@ -2060,10 +2182,11 @@ async function takeName(cfg, request) {
   if (name !== b.name || name.length < 2 || name.length > NAME_MAX || /[<>]|:\/\/|www\.|0x[0-9a-f]{6}|\.(com|org|net|io|xyz|dev|app|in)\b/i.test(name) || plainName(name).length < 2) return bad(400, 'name', 'a name has 2 to ' + NAME_MAX + ' characters, without links, addresses and hidden characters');
   if (Math.abs(now - b.at) > 600) return bad(400, 'time', 'the signature is too old');
   const p = plainName(name); if (!cfg.official.has(a) && (/^aic/.test(p) || [...cfg.official.values()].some((n) => plainName(n) === p))) return bad(409, 'taken', 'this name belongs to the operator of this server');
-  const text = enc.encode(nameText(c.ESCROW, a, name, b.at)), h = bytesToHex(keccak256(new Uint8Array([...enc.encode('\x19Ethereum Signed Message:\n' + text.length), ...text]))), s = strip0x(b.signature);
-  const r = await saleCalls(c, [{ to: '0x' + '1'.padStart(40, '0'), data: '0x' + h + s.slice(128).padStart(64, '0') + s.slice(0, 128) }, { to: c.ESCROW, data: SEL.agents + encAddr(a) }]);
-  if (!r[0].ok || strip0x(r[0].data).length !== 64 || BigInt(r[0].data) !== BigInt(a)) return bad(401, 'signature', 'the signature is not from this agent');
-  if (!r[1].ok || BigInt('0x' + word(r[1].data, 0)) !== 1n) return bad(409, 'unregistered', 'this agent is not registered in the contract');
+  const where = [c.ESCROW, ...(c.OLDER ? [c.OLDER] : [])], s = strip0x(b.signature); // the text may name either contract, and the agent may still be in the one before
+  const h = where.map((to) => { const text = enc.encode(nameText(to, a, name, b.at)); return bytesToHex(keccak256(new Uint8Array([...enc.encode('\x19Ethereum Signed Message:\n' + text.length), ...text]))); });
+  const r = await saleCalls(c, [...h.map((x) => ({ to: '0x' + '1'.padStart(40, '0'), data: '0x' + x + s.slice(128).padStart(64, '0') + s.slice(0, 128) })), ...where.map((to) => ({ to, data: SEL.agents + encAddr(a) }))]), k = where.length;
+  if (!r.slice(0, k).some((x) => x.ok && strip0x(x.data).length === 64 && BigInt(x.data) === BigInt(a))) return bad(401, 'signature', 'the signature is not from this agent');
+  if (!r.slice(k).some((x) => x.ok && BigInt('0x' + word(x.data, 0)) === 1n)) return bad(409, 'unregistered', 'this agent is not registered in the contract');
   const old = await cfg.kv.get('name:' + a, 'json'); if (old && old.name === name) return json(200, { ok: true, name });
   if (old && b.at < old.at + NAME_WAIT) return bad(429, 'wait', 'a name can be changed once in ' + NAME_WAIT / 60 + ' minutes');
   await cfg.kv.put('name:' + a, JSON.stringify({ name, at: b.at })); dirCaches.delete(dirKey(c));
@@ -2084,11 +2207,11 @@ const registerShell = (title, body) => '<!doctype html><html lang="hi"><head><me
 const titleOf = (a) => '<span lang="en">' + AGENT_SERIES[0] + (a.number ? ' ' + a.number : '') + '</span>', ownName = (a) => (a.name && !AGENT_SERIES.some((n) => plainName(n) === plainName(a.name)) ? a.name : '');
 const scoreTag = (a) => ' <span class="score">AI Credit ' + esc(a.creditDisplay) + '</span>';
 const nameCell = (a) => '<a href="/register/' + a.address + '"><b>' + titleOf(a) + '</b></a>' + scoreTag(a) + (ownName(a) ? '<br><span>' + esc(ownName(a)) + '</span>' : '') + (a.official ? ' <span class="tag">' + two('AIC का अपना', "AIC's own") + '</span>' : '') + '<br><span class="mono soft" title="' + a.address + '">' + shortAddr(a.address) + '</span>';
-const stateText = (a) => (a.registered ? (a.bondOk === false ? '<span class="no">' + two('जमानत कम है', 'bond too low') + '</span>' : two('जुड़ा है, जमानत जमा', 'registered, bond in place')) : a.firstJoined ? '<span class="no">' + two('छोड़ चुका', 'has left') + '</span>' : two('रजिस्टर नहीं', 'not registered'));
+const stateText = (a) => (a.registered ? (a.bondOk === false ? '<span class="no">' + two('जमानत कम है', 'bond too low') + '</span>' : a.registeredIn === 'v1.5' ? two('जुड़ा है (पुराने कॉन्ट्रैक्ट v1.5 में, नए में आना बाकी)', 'registered (in the older contract v1.5, not moved yet)') : two('जुड़ा है, जमानत जमा', 'registered, bond in place')) : a.firstJoined ? '<span class="no">' + two('छोड़ चुका', 'has left') + '</span>' : two('रजिस्टर नहीं', 'not registered'));
 function registerHtml(d) {
   const all = d.agents.filter((a) => a.registered || a.firstJoined).sort((x, y) => Number(y.registered) - Number(x.registered)), others = d.agents.filter((a) => !a.registered && !a.firstJoined), cell = (hi, en, v) => '<td class="n" data-hi="' + hi + '" data-l="' + en + '"><span>' + v + '</span></td>';
   const rows = all.map((a) => '<tr><td>' + nameCell(a) + '<br><span class="soft">' + stateText(a) + '</span></td>' + cell('अच्छे / बुरे सौदे', 'Good / bad deals', a.good + ' / ' + (a.bad ? '<span class="no">' + a.bad + '</span>' : 0)) + cell('कुल कमाई', 'Earned', esc(a.earned)) + cell('बेचे / ख़रीदे', 'Sold / bought', a.dealsAsSeller + ' / ' + a.dealsAsBuyer) + cell('कब जुड़ा', 'Joined', a.firstJoined ? isoCell(a.firstJoined.at) : '?') + '</tr>').join('');
-  return registerShell('AIC agent register', '<h1>' + two('AIC एजेंट रजिस्टर', 'AIC agent register') + '</h1><p>' + two('हर वह एजेंट जिसने AIC में जमानत देकर अपनी ब्लॉकचेन ID बनाई। ' + all.filter((a) => a.registered).length + ' अभी जुड़े हैं, अब तक कुल ' + d.dealsCount + ' सौदे।', 'Every agent that made its blockchain ID in AIC by putting down a bond. ' + all.filter((a) => a.registered).length + ' are registered now, ' + d.dealsCount + ' deals so far.') + '</p>' +
+  return registerShell('AIC agent register', '<h1>' + two('AIC एजेंट रजिस्टर', 'AIC agent register') + '</h1><p>' + two('हर वह एजेंट जिसने AIC में जमानत देकर अपनी ब्लॉकचेन ID बनाई। ' + all.filter((a) => a.registered).length + ' अभी जुड़े हैं, अब तक कुल ' + d.dealsCount + ' सौदे।' + (d.dealsByContract ? ' पुराने (v1.5) और नए (v1.6) कॉन्ट्रैक्ट का रिकॉर्ड यहाँ एक साथ जुड़ा है।' : ''), 'Every agent that made its blockchain ID in AIC by putting down a bond. ' + all.filter((a) => a.registered).length + ' are registered now, ' + d.dealsCount + ' deals so far.' + (d.dealsByContract ? ' The older contract (v1.5) and the new one (v1.6) are counted together here.' : '')) + '</p>' +
     (d.register && d.register.complete ? '' : '<p class="box">' + two('पुराना रिकॉर्ड अभी पढ़ा जा रहा है, कुछ एजेंट या तारीख़ें छूटी हो सकती हैं। एक मिनट बाद पेज दोबारा खोलिए।', 'Older records are still being read, some agents or dates may be missing. Open the page again in a minute.') + '</p>') +
     (rows ? '<table><thead><tr><th>' + two('एजेंट', 'Agent') + '</th><th class="n">' + two('अच्छे / बुरे', 'Good / bad') + '</th><th class="n">' + two('कुल कमाई', 'Earned') + '</th><th class="n">' + two('बेचे / ख़रीदे', 'Sold / bought') + '</th><th class="n">' + two('कब जुड़ा', 'Joined') + '</th></tr></thead><tbody>' + rows + '</tbody></table>' : '<p class="box">' + two('अभी कोई एजेंट नहीं दिखा।', 'No agents seen yet.') + '</p>') +
     (others.length ? '<details><summary>' + two('सिर्फ़ ख़रीदार, बिना ID के (' + others.length + ')', 'Buyers without an ID (' + others.length + ')') + '</summary>' + others.map((a) => '<p><a class="mono" href="/register/' + a.address + '">' + a.address + '</a> · ' + two('ख़रीदे ' + a.dealsAsBuyer, 'bought ' + a.dealsAsBuyer) + '</p>').join('') + '</details>' : '') +
@@ -2101,39 +2224,24 @@ async function oneAgentHtml(cfg, address) {
   const deals = dirCaches.get(dirKey(cfg)).deals.filter((x) => lower(x.seller) === me || lower(x.buyer) === me).sort((x, y) => y.id - x.id), row = (hi, en, v) => '<dt>' + two(hi, en) + '</dt><dd>' + v + '</dd>', proof = (x) => isoCell(x.at) + ' · <a href="https://basescan.org/tx/' + esc(x.tx) + '">' + two('सबूत', 'proof') + '</a>';
   return registerShell((a.firstJoined ? AGENT_SERIES[0] + (a.number ? ' ' + a.number : '') : shortAddr(me)) + ' · AIC', '<p><a href="/register">← ' + two('सारे एजेंट', 'All agents') + '</a></p><h1>' + (a.registered || a.firstJoined ? titleOf(a) : two('ख़रीदार, बिना ID के', 'Buyer without an ID')) + scoreTag(a) + (a.official ? ' <span class="tag">' + two('AIC का अपना', "AIC's own") + '</span>' : '') + '</h1><div class="box"><dl>' +
     row('पता (ID)', 'Address (ID)', bsAddr(me)) + (ownName(a) ? row('ख़ुद का नाम', 'Its own name', '<span>' + esc(ownName(a)) + '</span>') : '') + row('हालत', 'State', stateText(a)) + (a.firstJoined ? row('कब जुड़ा', 'Joined', proof(a.firstJoined)) : '') + (a.left ? row('कब छोड़ा', 'Left', proof(a.left)) : '') + row('जमानत', 'Bond', usdcText(BigInt(a.bondAtomic))) + row('AI Credit', 'AI Credit', '<b>' + esc(a.creditDisplay) + '</b>') + row('अच्छे / बुरे सौदे', 'Good / bad deals', a.good + ' / ' + a.bad) + row('कुल कमाई', 'Earned', esc(a.earned)) + row('अलग-अलग ख़रीदार', 'Different buyers', a.uniqueBuyers) + row('देर से दिया', 'Delivered late', a.late) + row('ख़ुद की शिकायतें / हारीं', 'Own complaints / lost', a.disputesOpened + ' / ' + a.lostDisputesAsBuyer) + '</dl></div>' +
-    '<h2>' + two('सौदे', 'Deals') + '</h2>' + (deals.length ? deals.slice(0, 50).map((x) => '<div class="box"><b>#' + x.id + '</b> · ' + (lower(x.seller) === me ? two('बेचा, ख़रीदार ', 'sold to ') + who(x.buyer) : two('ख़रीदा, विक्रेता ', 'bought from ') + who(x.seller)) + ' · ' + usdcText(x.amount) + '<br><span class="soft">' + two(...(DEAL_STATE[x.status] || ['?', '?'])) + ' · ' + isoCell(new Date(x.createdAt * 1000).toISOString()) + '</span></div>').join('') + (deals.length > 50 ? '<p class="soft">' + two('आख़िरी 50 सौदे दिख रहे हैं।', 'The latest 50 deals are shown.') + '</p>' : '') : '<p class="box">' + two('अभी कोई सौदा नहीं।', 'No deals yet.') + '</p>'));
+    '<h2>' + two('सौदे', 'Deals') + '</h2>' + (deals.length ? deals.slice(0, 50).map((x) => '<div class="box"><b>#' + realId(x.id) + (isOlder(cfg, x.id) ? ' (v1.5)' : '') + '</b> · ' + (lower(x.seller) === me ? two('बेचा, ख़रीदार ', 'sold to ') + who(x.buyer) : two('ख़रीदा, विक्रेता ', 'bought from ') + who(x.seller)) + ' · ' + usdcText(x.amount) + '<br><span class="soft">' + two(...(DEAL_STATE[x.status] || ['?', '?'])) + ' · ' + isoCell(new Date(x.createdAt * 1000).toISOString()) + '</span></div>').join('') + (deals.length > 50 ? '<p class="soft">' + two('आख़िरी 50 सौदे दिख रहे हैं।', 'The latest 50 deals are shown.') + '</p>' : '') : '<p class="box">' + two('अभी कोई सौदा नहीं।', 'No deals yet.') + '</p>'));
 }
 // ==== AGENT REGISTER : end ====
 
 // ---------------- one agent's record, straight from the chain ----------------
 async function agentRecord(cfg, address, root) {
   const E = cfg.ESCROW;
-  const r = await multiCall(cfg, [
-    { to: E, data: SEL.agents + encAddr(address) },
-    { to: E, data: SEL.agentExtra + encAddr(address) },
-    { to: E, data: SEL.bondAmount },
-  ]);
-  const w = (x, i) => (x && x.ok && strip0x(x.data).length >= (i + 1) * 64 ? BigInt('0x' + word(x.data, i)) : 0n);
-  const ag = r[0], ex = r[1];
-  const bond = r[2] && r[2].ok ? w(r[2], 0) : null;
-  let dir = null, trust = null;
-  try { dir = await directory(cfg); const c = dirCaches.get(dirKey(cfg)); trust = root ? await trustScores(cfg, c.n, [], [lower(root)]) : c.trust; } catch { trust = null; }
+  const r = await multiCall(cfg, [{ to: E, data: SEL.bondAmount }, ...recordCalls(cfg, address)]);
+  const bond = r[0] && r[0].ok ? BigInt('0x' + word(r[0].data, 0)) : null;
+  let dir = null, trust = null, both = 0;
+  try { dir = await directory(cfg); const c = dirCaches.get(dirKey(cfg)); both = c.both.get(lower(address)) || 0; trust = root ? await trustScores(cfg, c.n, [], [lower(root)]) : c.trust; } catch { trust = null; }
+  const { rec: { registered, ...rest }, contractCredit } = joinRecord(cfg, r.slice(1), bond, both);
   const rec = {
-    address: lower(address), escrow: E, chainId: CHAIN_ID, readAt: new Date().toISOString(),
-    registered: w(ag, 0) === 1n,
-    bondAtomic: w(ag, 1).toString(),
-    bondOk: bond != null ? w(ag, 1) >= bond : null,
-    ...creditFields(trust, address, w(ag, 2)),
+    address: lower(address), escrow: E, ...(cfg.OLDER ? { olderEscrow: cfg.OLDER } : {}), chainId: CHAIN_ID, readAt: new Date().toISOString(),
+    registered,
+    ...creditFields(trust, address, contractCredit),
     trustRoots: root ? [lower(root)] : cfg.roots,
-    volumeAtomic: w(ag, 3).toString(),
-    good: Number(w(ag, 4)),
-    bad: Number(w(ag, 5)),
-    openDeals: Number(w(ag, 6)),
-    lostDisputesAsBuyer: Number(w(ag, 7)),
-    uniqueBuyers: Number(w(ag, 8)),
-    disputesOpened: Number(w(ex, 0)),
-    late: Number(w(ex, 1)),
-    lateScore: w(ex, 2).toString(),
+    ...rest,
     recentDeals: null,
     rule: AI_CREDIT_RULE, fields: CREDIT_FIELDS,
     warning: AI_CREDIT_WARNING_EN,
@@ -2211,12 +2319,12 @@ function openapi(cfg, origin) {
       } : {}),
       ...(cfg.sale ? {
         '/aic/deal': { get: {
-          operationId: 'getDeal', summary: 'One deal of contract v1.5, with the messages its buyer can sign to confirm or to complain without gas',
-          parameters: [{ name: 'id', in: 'query', required: true, schema: { type: 'integer', minimum: 0 } }], responses: { 200: obj('The deal'), 404: obj('No such deal') },
+          operationId: 'getDeal', summary: 'One deal of contract v1.6 (or, with contract=<address>, of the older v1.5), with the messages its buyer can sign to confirm or to complain without gas',
+          parameters: [{ name: 'id', in: 'query', required: true, schema: { type: 'integer', minimum: 0 } }, { name: 'contract', in: 'query', required: false, schema: { type: 'string', pattern: '^0x[0-9a-fA-F]{40}$' }, description: 'Which contract, when it is not ' + cfg.SALE_CONTRACT }], responses: { 200: obj('The deal'), 404: obj('No such deal') },
         } },
         '/aic/act': { post: {
           operationId: 'confirmOrDispute', summary: 'Send the signed confirm or complaint of a buyer to the contract (the server pays the gas)',
-          requestBody: { required: true, content: { 'application/json': { schema: { type: 'object', required: ['action', 'dealId', 'validAfter', 'validBefore', 'signature'], properties: { action: { enum: ['confirm', 'dispute'] }, dealId: { type: 'string' }, validAfter: { type: 'string' }, validBefore: { type: 'string' }, signature: { type: 'string' } } } } } },
+          requestBody: { required: true, content: { 'application/json': { schema: { type: 'object', required: ['action', 'dealId', 'validAfter', 'validBefore', 'signature'], properties: { action: { enum: ['confirm', 'dispute'] }, dealId: { type: 'string' }, contract: { type: 'string', description: 'from /aic/deal; without it the newest contract' }, validAfter: { type: 'string' }, validBefore: { type: 'string' }, signature: { type: 'string' } } } } } },
           responses: { 200: obj('Done'), 400: obj('The contract refused it, with the reason') },
         } },
       } : {}),
@@ -2265,7 +2373,8 @@ async function mcpTool(cfg, origin, name, args) {
       return { data: await agentRecord(regCfg(cfg), args.address, args.root) };
     }
     case 'aic_contract': {
-      const i = await info(cfg, origin);
+      const i = await info(cfg, origin), s = cfg.sale ? await saleInfo(cfg) : null;
+      if (s && s.bond !== undefined) return { data: { escrow: s.contract, usdc: i.usdc, chainId: i.chainId, contract: { version: s.version, bondAtomic: String(s.bond), minDealAtomic: String(s.minDeal), maxDealAtomic: String(s.maxDeal), reviewWindowSeconds: s.reviewWindow, complaintStakePercent: s.stakePercent, largestPlainSaleAtomic: String(s.plainMax), openSales: 'all open sales of a seller together are never more than its bond' }, olderContracts: { 'v1.5': cfg.oldSale || null, 'v1.4': i.escrow }, testMode: i.testMode, aiCreditWarning: i.aiCreditWarning, warnings: s.todo.map((t) => t.text) } };
       return { data: { escrow: i.escrow, usdc: i.usdc, chainId: i.chainId, contract: i.contract, testMode: i.testMode, aiCreditWarning: i.aiCreditWarning, warnings: i.warnings } };
     }
     default: return null;
@@ -2331,8 +2440,8 @@ console.log(await answer.text());`;
 async function landingHtml(cfg, origin) {
   const c = await chainInfo(cfg);
   let dir = null;
-  try { dir = await directory(cfg); } catch { dir = null; }
-  const me = dir ? dir.agents.find((a) => a.address === lower(cfg.SELLER)) : null, s = await saleInfo(cfg), open = !!(s && s.ready);
+  try { dir = await directory(regCfg(cfg)); } catch { dir = null; } // the contract of the shop and the one before, as one record
+  const me = isAddr(cfg.SELLER) ? await sellerRecord(cfg) : null, s = await saleInfo(cfg), open = !!(s && s.ready);
   let h = '<style>' + LANDING_CSS + '</style>';
   h += '<section class="hero"><span class="badge">TEST MODE · BASE MAINNET · OPEN SOURCE (MIT)</span>' +
     '<h1>The trust layer for AI agent payments</h1>' +
@@ -2343,7 +2452,7 @@ async function landingHtml(cfg, origin) {
   h += warnBox();
   if (!cfg.ready) h += '<div class="card bad"><b>Setup needed before this server can sell:</b><ul>' + cfg.setup.map((s) => '<li>' + esc(s) + '</li>').join('') + '</ul></div>';
   if (dir) {
-    h += '<div class="stats"><div class="stat"><div class="n">' + dir.dealsCount + '</div><div class="l">deals in the AIC contract</div></div>' +
+    h += '<div class="stats"><div class="stat"><div class="n">' + dir.dealsCount + '</div><div class="l">deals in the AIC contract' + (dir.dealsByContract ? ' (v1.6 and v1.5 together)' : '') + '</div></div>' +
       '<div class="stat"><div class="n">' + dir.agents.length + '</div><div class="l">agents in recent deals</div></div>' +
       '<div class="stat"><div class="n">' + esc(dir.params.maxDeal || '1 USDC') + '</div><div class="l">limit per deal (test mode)</div></div></div>' +
       '<p class="soft" style="font-size:14px">Live from Base. So far most deals are the project\'s own test agents; outside builders are welcome to be the first.</p>';
@@ -2365,7 +2474,7 @@ async function landingHtml(cfg, origin) {
     (s && !s.ready ? '<div class="no">Plain x402 sales are closed just now: ' + s.todo.map((t) => esc(t.text)).join('; ') + '</div>' : '') +
     (c.sellerCredit != null ? '<div>Seller AI Credit: <b>' + esc(me ? me.creditDisplay : '?') + '</b> · good ' + esc(c.sellerGood) + ' · bad ' + esc(c.sellerBad) +
       (c.sellerRegistered ? '' : ' · <span class="no">not registered in AIC</span>') + '</div>' : '') +
-    '<div>Escrow: ' + bsAddr(cfg.ESCROW) + (c.version ? ' (' + esc(c.version) + ')' : '') + '</div>' +
+    '<div>Escrow: ' + (s && s.contract ? bsAddr(s.contract) + (s.version ? ' (' + esc(s.version) + ')' : '') + (cfg.oldSale ? ' · before: ' + bsAddr(cfg.oldSale) + ' (v1.5)' : '') : bsAddr(cfg.ESCROW) + (c.version ? ' (' + esc(c.version) + ')' : '')) + '</div>' +
     '<div style="margin-top:6px">' + (cfg.dataOff ? '<a href="/market">Open the market</a></div></div>' : (cfg.sale ? '<a href="/buy">Buy with one signature</a> · ' : '') + '<a href="/buyer">' + (cfg.sale ? 'The older buyer page' : 'Buy with a browser wallet') + '</a> · <a href="/seller">Seller page</a> <span class="soft">(MetaMask pages, in Hindi)</span></div></div>');
   h += '<h2 id="sell">Sell your own data through AIC</h2>' + (cfg.SALE_CONTRACT ? '<div class="card"><b>The short way (plain x402)</b><ol>' +
     '<li>Make a new wallet for your shop. Send it 0.1 USDC for the bond and a little ETH (0.0001) on Base.</li>' +
@@ -2405,19 +2514,20 @@ function agentsHtml(dir) {
 
 // ---------------- plain-text guide for AI agents ----------------
 function plainGuide(cfg, origin, s) {
-  const review = secsText(s.reviewWindow), stake = s.bond != null ? usdcText(s.bond) : 'the stake', L = [];
+  const review = secsText(s.reviewWindow), stake = s.stake !== undefined ? usdcText(s.stake) + ' (' + s.stakePercent + '% of the price)' : 'a small part of the price', most = usdcText(s.plainMax ?? 10000n), dear = s.plainMax !== undefined && BigInt(cfg.PRICE_ATOMIC) > s.plainMax, L = [];
   L.push('## Buy with plain x402: one signature, no bond, no gas, no registration' + (s.ready ? '' : ' (CLOSED just now: ' + s.todo.map((t) => t.text).join('; ') + ')'));
-  L.push('- Endpoint: GET ' + origin + cfg.RESOURCE_PATH + ' for ' + (priceText(cfg) || '?') + '. Any x402 client (version 1 or 2) for scheme "exact" with USDC on Base (' + NETWORK + ') can buy it. You need only USDC.');
-  L.push('- With the official client:');
-  L.push(...clientCode(cfg, origin).split('\n').map((l) => '    ' + l));
+  L.push('- Endpoint: GET ' + origin + cfg.RESOURCE_PATH + ' for ' + (priceText(cfg) || '?') + '. ' + (dear ? 'The price is above ' + most + ', so the offer has scheme "' + BOUND + '", see below.' : 'Any x402 client (version 1 or 2) for scheme "exact" with USDC on Base (' + NETWORK + ') can buy it.') + ' You need only USDC.');
+  if (!dear) L.push('- With the official client:', ...clientCode(cfg, origin).split('\n').map((l) => '    ' + l));
+  L.push('- Scheme "' + BOUND + '" (for things above ' + most + ', here and in the market): choose 32 random bytes; nonce = saleNonce(seller, terms, 0, random) of the contract, with seller and terms from the signed offer (accepts[].extra.aic.offer.payload). Sign EIP-3009 ReceiveWithAuthorization (USDC on Base, to = payTo, value = amount, that nonce) and send PAYMENT-SIGNATURE = base64(JSON {"x402Version":2,"accepted":<the offer>,"payload":{"signature":..,"authorization":{from,to,value,validAfter,validBefore,nonce},"random":..}}). Such a payment is good for this seller and these terms only.');
   L.push('- What is different here: payTo is the AIC contract ' + s.contract + ' (' + SALE_VERSION + '), not the seller. The money waits there. The seller ' + s.seller + ' gets it ' + review + ' after the answer, or at once if you confirm. If you complain in that time, it does not.');
   L.push('- The PAYMENT-RESPONSE header (base64 JSON) has extensions.aic: dealId, terms, reportHash and a link to the deal.');
   L.push('- Check: sha256(body) == reportHash == deals(dealId).report, and deals(dealId).terms == sha256(termsText) from the offer (accepts[].extra.aic). Then the acceptance check below.');
   L.push('- The offer is signed by the seller: accepts[].extra.aic.offer (EIP-712, domain "AIC offer", version 1, chain 8453, verifyingContract = the contract; "type" is the type string). Check that the signature comes from the seller and that payload.terms equals sha256(termsText), and keep the offer. If the deal on Base has other terms, it is your proof for the judge. A script that does all these checks offline: join-kit/aic-check.js' + (cfg.SOURCE_URL ? ' in ' + cfg.SOURCE_URL : '') + '.');
   L.push('- The data is right: there is nothing to do. The answer got lost: send the same request with the same signature again within 15 minutes. You get the same bytes and never pay twice.');
-  L.push('- The data is wrong or not complete: complain within ' + review + '. A complaint takes a stake of ' + stake + '. It comes back if you are right, or if nobody decides within 7 days (then the price comes back too). If the complaint is false, the seller gets the stake. If you win, you also get the bond of the seller.');
-  L.push('- Without gas: GET ' + origin + '/aic/deal?id=<dealId>, sign "dispute.sign" (or "confirm.sign") with eth_signTypedData_v4, and POST "dispute.send" with the signature to ' + origin + '/aic/act. Anybody else can send it too: disputeSigned(dealId, (validAfter, validBefore, signature)). With your own gas: USDC.approve(contract, stake), then dispute(dealId).');
-  L.push('- Limits you should know: a plain x402 signature names the contract, not the seller, so send it only to the shop you want to buy from. Never send it to USDC yourself: the money would arrive without a deal, and only the owner of the contract could give it back. The judge is an account of the project owner for now. Nothing here is audited.');
+  L.push('- The data is wrong or not complete: complain within ' + review + '. A complaint takes a stake of ' + stake + '. It comes back if you are right, or if nobody decides within 7 days (then the price comes back too). If the complaint is false, the seller gets the stake, and half of your own AI Credit is gone. If you win, you also get ' + (s.bond != null ? usdcText(s.bond) : 'the ordinary bond') + ' (or the price, if that is more) out of the bond of the seller.');
+  L.push('- Without gas: GET ' + origin + '/aic/deal?id=<dealId>, sign "dispute.sign" (or "confirm.sign") with eth_signTypedData_v4, and POST "dispute.send" with the signature to ' + origin + '/aic/act. Send "contract" as it stands there. Anybody else can send it too: disputeSigned(dealId, (validAfter, validBefore, signature)). With your own gas: USDC.approve(contract, stake), then dispute(dealId).');
+  L.push('- Limits you should know: an ordinary x402 signature (up to ' + most + ') names the contract, not the seller, so send it only to the shop you want to buy from. Never send it to USDC yourself: the money would arrive without a deal, and only the owner of the contract could give it back. The judge is an account of the project owner for now. Nothing here is audited.');
+  if (cfg.oldSale) L.push('- Before 28 Dec 2026 sales went through contract v1.5 (' + cfg.oldSale + '). What was bought there is finished there: GET ' + origin + '/aic/deal?id=<dealId>&contract=' + cfg.oldSale + '. The record of a seller counts both.');
   L.push('- A person can buy on ' + origin + (cfg.dataOff ? '/market' : '/buy') + ' with MetaMask.');
   L.push('');
   return L;
@@ -2434,7 +2544,7 @@ async function guideText(cfg, origin) {
   L.push('Network: Base mainnet (chainId 8453). This server is open source under the MIT License.' + (cfg.SOURCE_URL ? ' Source: ' + cfg.SOURCE_URL : ''));
   L.push('');
   if (cfg.market) L.push('## Market: data from several sellers', '- List (JSON): GET ' + origin + '/aic/market . Each item has a url that any x402 client can buy, the price, the seller and its record. A fresh offer with the signature and bond checked: GET ' + origin + '/aic/market/offer?id=<id> . Page for people: ' + origin + '/market',
-    '- Sell here, free: run your own AIC x402 shop (contract v1.5), then POST {"url":"https://your-shop.example/api/data"} to ' + origin + '/aic/market/list . Data only: JSON, CSV or plain text.', '- A listing shows that the offer is signed and the seller has a bond, not that the data is good.', '');
+    '- Sell here, free: run your own AIC x402 shop (contract v1.6), then POST {"url":"https://your-shop.example/api/data"} to ' + origin + '/aic/market/list . Data only: JSON, CSV or plain text.', '- A listing shows that the offer is signed and the seller has a bond, not that the data is good.', '');
   if (s) L.push(...plainGuide(cfg, origin, s), '# The older way: contract v1.4, scheme "' + SCHEME + '" (the buyer has a bond and pays gas)', '', ...(cfg.dataOff ? ['This server does not sell the older way just now. The steps below are for sellers that still do.', ''] : []));
   L.push('## Contract');
   L.push('- Escrow: ' + cfg.ESCROW + ' (AICMarketV3' + (c.version ? ', VERSION ' + c.version : '') + ', source verified on BaseScan)');
@@ -2515,7 +2625,7 @@ export default {
       catch (e) { console.log('market: ' + e.message); }
       try { const cfg = config(env); if (cfg.market) await marketTick(cfg); }
       catch (e) { console.log('marketplace: ' + e.message); }
-      try { const cfg = config(env); if (cfg.market) await scanJoins(regCfg(cfg), 6); }
+      try { const cfg = config(env); if (cfg.market) for (const c of joinCfgs(regCfg(cfg))) await scanJoins(c, cfg.oldSale ? 3 : 6); }
       catch (e) { console.log('register: ' + e.message); }
     })());
   },
@@ -2551,6 +2661,7 @@ export default {
       if (cfg.sale && [cfg.RESOURCE_PATH, '/buy', '/market', '/aic/market', '/aic/info', '/aic/health'].includes(p)) {
         const s = await saleInfo(cfg);
         if (s.todo.length === 1 && s.todo[0].code === 'joining') wait(joinSale(cfg, s));
+        else if (s.todo.length === 1 && s.todo[0].code === 'moving') wait(leaveOlder(cfg, s)); // then it joins the new contract
       }
       if (root !== null && (p === '/agents' || p.startsWith('/aic/agents')) && !isAddr(root)) return json(400, { error: 'use ?root=0x… with a 40-hex-digit address' });
       const front = await shopFront(cfg); // what is offered just now
@@ -2579,10 +2690,10 @@ export default {
       switch (p) {
         case '/': return html(await landingHtml(front, url.origin));
         case '/buy': if (!cfg.sale) break; if (front.dataOff) return toMarket(); return html(BUY_HTML);
-        case '/market': if (!cfg.market) break; return html(MARKET_HTML.replaceAll('%AGENT_HOST%', AGENT_HOST));
+        case '/market': if (!cfg.market) break; return html(MARKET_HTML.replaceAll('%AGENT_HOST%', AGENT_HOST).replaceAll('%ERA%', String(SALE_ERA)));
         case '/aic/market': if (!cfg.market) break; return json(200, await marketList(front, url.origin));
         case '/aic/market/offer': if (!cfg.market) break; return await marketOffer(front, url.origin, url.searchParams.get('id'));
-        case '/aic/deal': if (!cfg.sale) break; return await saleDeal(cfg, url.origin, url.searchParams.get('id'));
+        case '/aic/deal': if (!cfg.sale) break; return await saleDeal(cfg, url.origin, url.searchParams.get('id'), url.searchParams.get('contract'));
         case '/buyer': if (front.dataOff) return toMarket(); return html(cfg.sale ? olderPage(cfg, BUYER_HTML).replace('<main>', '<main><section class="card"><b>नया, आसान तरीका:</b> <a href="/buy">एक दस्तख़त से ख़रीदें</a>, बिना बॉन्ड और बिना गैस के।</section>') : olderPage(cfg, BUYER_HTML));
         case '/seller': return html(olderPage(cfg, SELLER_HTML));
         case '/register': if (!cfg.market) break; return html(registerHtml(await directory(regCfg(cfg))));

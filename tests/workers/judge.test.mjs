@@ -174,7 +174,7 @@ for (const [k, v] of [['pairDeals', 'pairDeals(address,address)'], ['deals', 'de
 
 // ---------- 5) deal 22: full run ----------
 let r = await get('/');
-ok(r.status === 200 && r.text.includes('सौदा #22') && r.text.includes('जूरी की राय लें') && r.text.includes('aic-judge-0.3.1') && r.text.includes('Agent B'), 'home page shows the open dispute, the button and the ranking');
+ok(r.status === 200 && r.text.includes('सौदा #22') && r.text.includes('जूरी की राय लें') && r.text.includes('aic-judge-0.4') && r.text.includes('Agent B'), 'home page shows the open dispute, the button and the ranking');
 r = await run(22);
 ok(r.status === 200 && r.text.includes('जूरी बैठ गई है') && r.text.includes('location.replace("/case?id=22")') && r.text.endsWith('</html>'), 'the button opens a waiting page that moves on to the case page');
 let c = kvj('judge15:case:22');
@@ -281,7 +281,21 @@ r = await run(24); ok(r.text.includes('हैश ऑन-चेन हैश स�
 addJob(25, real.get(22)); deals[25].terms = '0x' + '88'.repeat(32);
 r = await run(25); ok(r.text.includes('काम के लेख का हैश') && seen.length === 0, 'same for the task text');
 addJob(26, { ...real.get(22), title: 'नया काम' });
-r = await run(26); ok(r.text.includes('सवाल अभी नहीं बने हैं') && seen.length === 0, 'a task without a question list gets no opinion');
+// v0.4: a task without a question list: an AI writes the questions, from the task alone
+{ const isList = (i) => i.messages[0].content.startsWith('You prepare a checklist for a jury'), wrapOf = { [GPT]: responses, [MIS]: plain, [GLM]: chat, [GEM]: chat, [QWE]: chat };
+  const lists = (text) => { reset(); for (const id of Object.keys(brains)) { const f = brains[id]; brains[id] = (i) => (isList(i) ? wrapOf[id](text) : f(i)); } };
+  lists('I cannot do that.'); r = await run(26); ok(r.text.includes('सवाल अभी नहीं बन पाए') && seen.length === 3 && seen.every((x) => isList(x.input)) && !kvj('judge15:case:26').first, 'three models without readable questions: no opinion');
+  // English, a pattern left open, and a question that comes twice are dropped
+  lists('Q|क्या जवाब में किसी साइट का नाम लिखा है?|साइट का नाम\n2. Q|क्या जवाब में AIC के बारे में कुछ बताया गया है?|AIC की बात\n* Q|क्या जवाब में नतीजा गिनने का तरीका लिखा है?|नतीजे की गिनती\nQ|Is this in Hindi?|no\nQ|क्या जवाब में ... लिखा है?|नमूना\nQ|क्या जवाब में किसी साइट का नाम लिखा है?|दोबारा');
+  fresh(26); await run(26); c = kvj('judge15:case:26'); const made = seen.filter((x) => isList(x.input)), given = made[0].input.messages[1].content;
+  ok(made.length === 1 && given.includes(real.get(22).task.slice(0, 60)) && !given.includes(real.get(22).result.slice(0, 60)), 'one AI writes the questions; it sees the task, never the answer');
+  ok(c.first && c.first.judges.length === 3 && c.list.auto && c.list.q.map((q) => q.label).join() === 'साइट का नाम,AIC की बात,नतीजे की गिनती' && c.first.total === 3, 'then three judges answer them: ' + JSON.stringify(c.list));
+  r = await get('/case?id=26'); ok(r.text.includes('ने सिर्फ़ काम का लेख पढ़कर बनाए') && r.text.includes('क्या जवाब में किसी साइट का नाम लिखा है?'), 'the page shows the questions and who wrote them');
+  fresh(26); seen = []; await run(26); ok(seen.length === 3 && !seen.some((x) => isList(x.input)), 'the same task gets the same questions again');
+  // an order of the owner is private: only the count is kept
+  kv.set('v15:job:26', JSON.stringify({ ...kvj('v15:job:26'), order: { id: 5 } })); fresh(26); await run(26); c = JSON.stringify(kvj('judge15:case:26')); r = await get('/case?id=26');
+  ok(kvj('judge15:case:26').own === true && kvj('judge15:case:26').first.total === 3 && !/साइट का नाम|फेसबुक/.test(c) && r.text.includes('यह मालिक का अपना आदेश है') && !/साइट का नाम|फेसबुक/.test(r.text), 'questions and lines of a private order are not stored and not shown');
+  reset(); }
 addDeal({ status: 3, resolveBy: NOW + D }); r = await run(27); ok(r.text.includes('मैनेजर की याददाश्त में नहीं'), 'a deal of strangers: no text to read yet');
 addDeal({ status: 1 }); r = await run(28); ok(r.text.includes('कोई शिकायत नहीं'), 'no dispute, not finished: nothing to judge');
 r = await run(99); ok(r.text.includes('सौदा #99 नहीं मिला'), 'unknown deal');

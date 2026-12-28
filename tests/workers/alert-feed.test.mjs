@@ -170,13 +170,14 @@ ok(m.length === 1 && !m[0].quiet && /Manager पर ध्यान दें/.t
 ok((await next()).length === 0, 'low gas told once');
 people[MGR].bond = 0; m = await next(); ok(m.length === 1 && /बॉन्ड कम है: 0 USDC, चाहिए 0.1 USDC/.test(m[0].text) && /topUpBond/.test(m[0].text), 'bond short as well: ' + JSON.stringify(m));
 keepAlive(); await next(D - 1800); keepAlive(); m = (await next(1800)).filter((x) => /ध्यान दें/.test(x.text)); ok(m.length === 1, 'reminder after 24 h: ' + JSON.stringify(m));
-ethOf[MGR] = 1208820199351438n; people[MGR].bond = 100000; keepAlive(); m = (await next()).filter((x) => x.quiet); ok(m.length === 1 && /👍 Manager में पैसा, गैस और बॉन्ड अब ठीक हैं/.test(m[0].text), 'fixed: ' + JSON.stringify(m));
+ethOf[MGR] = 1208820199351438n; people[MGR].bond = 100000; keepAlive(); m = await next(); ok(!m.some((x) => /👍|ठीक हैं/.test(x.text)), 'fixed: since v1.4 nothing is sent about it ' + JSON.stringify(m));
+ethOf[MGR] = 100000000000000n; keepAlive(); m = (await next()).filter((x) => /ध्यान दें/.test(x.text)); ok(m.length === 1, 'but it was noted: the next shortage is told at once ' + JSON.stringify(m)); ethOf[MGR] = 1208820199351438n; keepAlive(); await next();
 
-// 10) the manager stops: told once, and again only after it worked in between
+// 10) the manager stops: since v1.4 (TELL_IDLE = false) nothing is sent, however long it takes
 await cron(); m = (await next(3 * H + 60)).filter((x) => /रुका हुआ/.test(x.text));
-ok(m.length === 1 && !m[0].quiet && /आख़िरी काम \(नंबर \d+\)/.test(m[0].text), 'stopped: ' + JSON.stringify(m));
+ok(m.length === 0, 'stopped: ' + JSON.stringify(m));
 ok((await next(2 * H)).filter((x) => /रुका हुआ/.test(x.text)).length === 0, 'stopped told once');
-deals.push(mk(AGA, MGR, 1)); await next(); m = (await next(3 * H)).filter((x) => /रुका हुआ/.test(x.text)); ok(m.length === 1 && /जवाब Agent A ने अभी नहीं दिया/.test(m[0].text), 'stuck on an answer: ' + JSON.stringify(m));
+deals.push(mk(AGA, MGR, 1)); await next(); m = (await next(3 * H)).filter((x) => /रुका हुआ/.test(x.text)); ok(m.length === 0, 'stuck on an answer: ' + JSON.stringify(m));
 deals[deals.length - 1].status = 4; await next();
 
 // 11) the nightly summary, once, with the day's gain in AI Credit

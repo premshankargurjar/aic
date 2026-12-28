@@ -57,7 +57,7 @@
 //  हिंदी: नकली खातों से अब AI Credit नहीं बढ़ता। क्रेडिट सिर्फ़ भरोसे वाले खरीदार से मिलता है (शुरुआत Manager से)।
 //  v1.3.0 (22 Dec 2026): a second product, "Harawal AI": a copy of the code of a personal AI agent. On when the KV namespace DATA holds the
 //  code under the key product:harawal-ai. v1.3.1: a button after the purchase starts the bought agent on the hosting page (AGENT_HOST). v1.3.2: the market sends people
-//  there first (one signature for everything, 0.11 USDC with the bond); the code alone is still sold here. Price: HARAWAL_PRICE_ATOMIC (default 5000 = 0.005 USDC). Endpoint: /api/harawal-ai.
+//  there first (one signature for everything, 1 USDC with the bond); the code alone is still sold here. Price: HARAWAL_PRICE_ATOMIC (default 5000 = 0.005 USDC). Endpoint: /api/harawal-ai.
 //  हिंदी: अब शॉप में "हरावल AI" भी बिकता है: अपने AI एजेंट के कोड की एक कॉपी। KV में product:harawal-ai नाम से कोड डालते ही चालू।
 //  v1.2.0 (22 Dec 2026): a marketplace, data only. /market for people, /aic/market for agents: this shop and other sellers with their own
 //  AIC shop, in one list. Every purchase starts with a check of the seller's signature and bond. MARKETPLACE = off turns it off.
@@ -74,6 +74,7 @@
 //  the chain, and names that agents sign themselves (POST /aic/name). /aic/agents now reads v1.5; the older list: /aic/agents?contract=old
 //  v1.4.1: with an Alchemy link in RPC_URL the register finds joins from the bond payments, because public servers refused old events.
 //  v1.4.2: every agent in the register is called Harawal AI, with the number of its turn to join and its AI Credit; an own name is shown below.
+//  v1.5.1: the price of a ready agent on the host page is now 1 USDC (0.1 of it is the bond); only the text here changed.
 //  v1.5.0: the shop sells only Harawal AI while its code is in KV (product:harawal-ai). The market data (RESOURCE_PATH) is not offered anywhere;
 //    a buyer that has already paid for it still gets the answer. SELL_DATA = on sells the data again too. Shops of other sellers stay in the market.
 //  हिंदी: दुकान अब सिर्फ़ हरावल AI बेचती है। भाव वाला डेटा फिर बेचना हो, तो Text variable SELL_DATA = on।
@@ -87,7 +88,7 @@
 //  v0.3 (19 Dec 2026): नया कॉन्ट्रैक्ट v1.3; deals() और reputation() का नया ढांचा।
 // =====================================================================
 
-const WORKER_VERSION = 'aic-x402-kit-1.5.0';
+const WORKER_VERSION = 'aic-x402-kit-1.5.1';
 
 // ---------------- settings (Cloudflare Variables override these) ----------------
 const DEFAULTS = {
@@ -1395,7 +1396,7 @@ function draw() {
     if (i.contains) c.append(el('p', T('इसमें मिलेगा: ', 'Contains: ') + i.contains.join(', '), 'soft'));
     const s = el('p', undefined, 'soft'); s.append(i.own ? T('AIC की अपनी दुकान ', 'AIC\\'s own shop ') : new URL(i.url).hostname + ' ', scan('address/' + i.seller, i.seller.slice(0, 6) + '…' + i.seller.slice(-4)),
       ' · ' + (i.sellerGood + i.sellerBad ? T('सही सौदे ', 'good deals ') + i.sellerGood + ', ' + T('हारी शिकायतें ', 'lost complaints ') + i.sellerBad : T('नया विक्रेता, अभी कोई रिकॉर्ड नहीं', 'new seller, no record yet'))); c.append(s);
-    const row = el('div', undefined, 'row'), b = el('button', i.id === 'harawal-ai' ? T('सिर्फ़ कोड ख़रीदें', 'Buy the code only') : T('ख़रीदें', 'Buy')); if (i.id === 'harawal-ai' && !(bought && bought.id === i.id)) c.append(el('p', T('सबसे आसान: एक दस्तख़त, कुल 0.11 USDC, और एजेंट अपने वॉलेट व ब्लॉकचेन ID के साथ चालू। इसमें 0.1 जमानत है, जो एजेंट छोड़ने पर वापस मिलती है। ETH नहीं चाहिए।', 'Easiest: one signature, 0.11 USDC in total, and the agent runs with its own wallet and blockchain ID. 0.1 of it is a bond that comes back when you give the agent up. No ETH needed.')), startLink()); b.onclick = () => run(b, () => buy(i)); row.append(el('span', i.price, 'price'), b); c.append(row);
+    const row = el('div', undefined, 'row'), b = el('button', i.id === 'harawal-ai' ? T('सिर्फ़ कोड ख़रीदें', 'Buy the code only') : T('ख़रीदें', 'Buy')); if (i.id === 'harawal-ai' && !(bought && bought.id === i.id)) c.append(el('p', T('सबसे आसान: एक दस्तख़त, कुल 1 USDC, और एजेंट अपने वॉलेट व ब्लॉकचेन ID के साथ चालू। इसमें 0.1 जमानत है, जो एजेंट छोड़ने पर वापस मिलती है। ETH नहीं चाहिए।', 'Easiest: one signature, 1 USDC in total, and the agent runs with its own wallet and blockchain ID. 0.1 of it is a bond that comes back when you give the agent up. No ETH needed.')), startLink()); b.onclick = () => run(b, () => buy(i)); row.append(el('span', i.price, 'price'), b); c.append(row);
     if (bought && bought.id === i.id) c.append(answer());
     box.append(c);
   }

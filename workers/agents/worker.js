@@ -1,5 +1,11 @@
 // =====================================================================
-//  AIC Agents Worker v1.3   (Cloudflare Workers मुफ़्त प्लान + Cron Trigger)
+//  AIC Agents Worker v1.3.1   (Cloudflare Workers मुफ़्त प्लान + Cron Trigger)
+//
+//  v1.3.1 (22 Dec 2026): लेन-देन की सूची (eth_getLogs) अब पहले PublicNode (base-rpc.publicnode.com) से पढ़ी जाती है।
+//  मुफ़्त Alchemy एक बार में सिर्फ़ 10 ब्लॉक देता है, इसलिए eth_getLogs के लिए वो अब सबसे आख़िर में है।
+//  PublicNode बिना चाबी बड़ी खिड़की देता है, इसलिए पास-पास की खिड़कियाँ जोड़कर एक ही अनुरोध (5000 ब्लॉक तक)।
+//  PublicNode न चले तो पहले जैसा: drpc से 100 ब्लॉक, फिर 10-10 के टुकड़े। बाकी काम (सौदे, बॉन्ड, ट्रांजैक्शन)
+//  पहले जैसे, Alchemy (RPC_URL) से। कोई नई चाबी या सेटिंग नहीं।
 //
 //  v1.3 (22 Dec 2026): अब नए कॉन्ट्रैक्ट AICMarketV3 v1.5 (0x6611f74c…89db) पर। पहले पुराने v1.4 का खुला सौदा पूरा, फिर वहाँ से
 //  निकलकर बॉन्ड वापस, फिर v1.5 में जुड़ना, सब अपने-आप। aic-manager v0.7 लगाने के बाद ही लगाएँ (पुराना मैनेजर इन्हें v1.4 में
@@ -57,7 +63,7 @@
 //  Both agents belong to the AIC project owner. These are test deals, not customer activity.
 // =====================================================================
 
-const WORKER_VERSION = 'aic-agents-1.3';
+const WORKER_VERSION = 'aic-agents-1.3.1';
 const VERSION = WORKER_VERSION;
 
 // v0.7: AI Credit की चेतावनी (20 Dec 2026 की सुरक्षा जाँच के बाद), पेज पर हमेशा दिखती है।
@@ -93,6 +99,9 @@ const LOG_MAX_TRIES = 5;              // बड़ी खिड़की वा�
 const LOG_WINDOW = 9n;                // छोटी खिड़की: from से to तक 10 ब्लॉक (Alchemy मुफ़्त प्लान की सीमा)
 const LOG_MAX_WINDOWS = 12;           // एक बारी में ज़्यादा से ज़्यादा इतनी छोटी खिड़कियाँ
 const LOG_SMALL_RPC = /alchemy\.com|infura\.io/i; // इनके मुफ़्त प्लान eth_getLogs में बहुत छोटी खिड़की देते हैं
+// v1.3.1: eth_getLogs के लिए पहले ये (बिना चाबी, बड़ी खिड़की)। PublicNode पुराना इतिहास (archive) नहीं रखता, पर हाल के सौदों के लिए काफ़ी।
+const LOG_BIG_RPCS = ['https://base-rpc.publicnode.com'];
+const LOG_BIG_CHUNK = 5000n;          // एक बड़े eth_getLogs में ज़्यादा से ज़्यादा इतने ब्लॉक (सीमा बदलती रहती है, इसलिए सावधानी से)
 const MAX_SUBREQ = 46;               // मुफ़्त प्लान: एक बारी में 50 से कम अनुरोध
 const FALLBACK_RPCS = ['https://base-rpc.publicnode.com', 'https://base.drpc.org', 'https://1rpc.io/base', 'https://base.meowrpc.com', 'https://mainnet.base.org', 'https://base.llamarpc.com']; // पहला न चले तो बारी-बारी से
 const RECEIPT_TRIES = 6;
@@ -819,17 +828,29 @@ function smallUrls(cfg) {
   return all.map((u, i) => ({ u, i })).sort((a, b) => rank(a.u) - rank(b.u) || a.i - b.i).map((x) => x.u);
 }
 // key: किस तरह का अनुरोध (जो RPC एक तरह का मना करे, उससे वो तरह इस बारी में फिर नहीं)
-async function smallRpc(cfg, ls, method, params, what, key = method) {
+// v1.3.1: eth_getLogs का क्रम: PublicNode, drpc, बाकी सार्वजनिक, और Alchemy/Infura सबसे आख़िर में
+function logOrder(cfg) {
+  const all = [...LOG_BIG_RPCS, 'https://base.drpc.org', cfg.rpc, ...FALLBACK_RPCS].filter((u, i, a) => u && a.indexOf(u) === i);
+  return [...all.filter((u) => !LOG_SMALL_RPC.test(u)), ...all.filter((u) => LOG_SMALL_RPC.test(u))];
+}
+function lsInit(cfg, ls) {
   if (!ls.urls) { ls.urls = smallUrls(cfg); ls.bad = new Set(); ls.good = null; }
-  const good = ls.good && !ls.bad.has(key + ' ' + ls.good) ? ls.good : null;
-  const order = good ? [good, ...ls.urls.filter((u) => u !== good)] : ls.urls;
+  if (!ls.logUrls) { ls.logUrls = logOrder(cfg); ls.goodLog = null; }
+}
+async function smallRpc(cfg, ls, method, params, what, key = method) {
+  lsInit(cfg, ls);
+  const isLog = method === 'eth_getLogs';
+  const urls = isLog ? ls.logUrls : ls.urls;
+  const g0 = isLog ? ls.goodLog : ls.good;
+  const good = g0 && !ls.bad.has(key + ' ' + g0) ? g0 : null;
+  const order = good ? [good, ...urls.filter((u) => u !== good)] : urls;
   let last = null;
   for (const url of order) {
     if (ls.bad.has(key + ' ' + url)) continue;
     if (budgetLeft(cfg) < 1) { noteErr(ls, url, what, 'इस बारी की अनुरोध सीमा पूरी (' + (cfg.subreq || 0) + ')'); break; }
     try {
       const r = await rpcOnce(cfg, url, method, params);
-      if (r !== undefined && r !== null) { ls.good = url; return r; }
+      if (r !== undefined && r !== null) { if (isLog) ls.goodLog = url; else ls.good = url; return r; }
       last = new RpcError('खाली जवाब'); noteErr(ls, url, what, last);
     } catch (e) { last = e; noteErr(ls, url, what, e); }
     ls.bad.add(key + ' ' + url);
@@ -916,6 +937,31 @@ async function findChangeBlock(cfg, st, d, start, rate, ls) {
     return [lo + 1n, hi];
   } catch (e) { noteErr(ls, cfg.rpc, 'eth_call', e); return null; }
 }
+// v1.3.1: बड़ी खिड़की (5000 ब्लॉक तक) एक अनुरोध में, सिर्फ़ PublicNode से। न चले तो null (फिर पुराना रास्ता)।
+async function bigLogs(cfg, ls, f, t) {
+  lsInit(cfg, ls);
+  for (const url of LOG_BIG_RPCS) {
+    if (ls.bad.has('logsBig ' + url)) continue;
+    if (budgetLeft(cfg) < 1) return null;
+    try {
+      const r = await rpcOnce(cfg, url, 'eth_getLogs', [{ address: cfg.escrow, fromBlock: '0x' + f.toString(16), toBlock: '0x' + t.toString(16) }]);
+      if (Array.isArray(r)) { ls.goodLog = url; ls.bigOk = (ls.bigOk || 0) + 1; return r; }
+      noteErr(ls, url, 'getLogs ' + (t - f + 1n), 'अजीब जवाब');
+    } catch (e) { noteErr(ls, url, 'getLogs ' + (t - f + 1n), e); }
+    ls.bad.add('logsBig ' + url);
+  }
+  return null;
+}
+// पास-पास की खिड़कियाँ (नई पहले) जोड़कर समूह, हर समूह LOG_BIG_CHUNK ब्लॉक तक
+function groupWindows(wins) {
+  const groups = [];
+  for (const [f, t] of wins) {
+    const g = groups[groups.length - 1];
+    if (g && g.t - f + 1n <= LOG_BIG_CHUNK) { if (f < g.f) g.f = f; g.parts.push([f, t]); continue; }
+    groups.push({ f, t, parts: [[f, t]] });
+  }
+  return groups;
+}
 // [from,to] की सूची: पहले 100 ब्लॉक एक बार में (drpc मुफ़्त), न चले तो 10-10 के टुकड़े (Alchemy मुफ़्त)
 async function logsRange(cfg, ls, f, t) {
   const q = (a, b, key, what) => smallRpc(cfg, ls, 'eth_getLogs', [{ address: cfg.escrow, fromBlock: '0x' + a.toString(16), toBlock: '0x' + b.toString(16) }], what, key);
@@ -968,13 +1014,21 @@ async function readEscrowWindows(cfg, st, ls) {
   }
   const logs = [];
   let okCount = 0;
-  for (const [f, t] of wins.slice(0, LOG_MAX_WINDOWS)) {
+  let stop = false;
+  for (const g of groupWindows(wins.slice(0, LOG_MAX_WINDOWS))) {
     if (budgetLeft(cfg) < 1) { noteErr(ls, cfg.rpc, 'getLogs', 'इस बारी की अनुरोध सीमा पूरी (' + (cfg.subreq || 0) + ')'); break; }
-    try { logs.push(...(await logsRange(cfg, ls, f, t))); okCount++; } catch { if (!ls.urls || ls.urls.every((u) => ls.bad.has('logs10 ' + u))) break; }
+    // v1.3.1: पहले पूरा समूह एक अनुरोध में (PublicNode)
+    const big = await bigLogs(cfg, ls, g.f, g.t);
+    if (big) { logs.push(...big); okCount += g.parts.length; continue; }
+    for (const [f, t] of g.parts) {
+      if (budgetLeft(cfg) < 1) { noteErr(ls, cfg.rpc, 'getLogs', 'इस बारी की अनुरोध सीमा पूरी (' + (cfg.subreq || 0) + ')'); stop = true; break; }
+      try { logs.push(...(await logsRange(cfg, ls, f, t))); okCount++; } catch { if (!ls.logUrls || ls.logUrls.every((u) => ls.bad.has('logs10 ' + u))) { stop = true; break; } }
+    }
+    if (stop) break;
   }
   const seen = new Set();
   const uniq = logs.filter((l) => { const k = lower(l.transactionHash) + ':' + l.logIndex; if (seen.has(k)) return false; seen.add(k); return true; });
-  if (recent.length && wins.length && okCount > 0 && !uniq.length) noteErr(ls, ls.good || cfg.rpc, 'getLogs', 'खिड़कियाँ पढ़ीं पर सौदे का कोई इवेंट नहीं मिला (रफ़्तार ' + rate.toFixed(2) + ' ब्लॉक/सेकंड)');
+  if (recent.length && wins.length && okCount > 0 && !uniq.length) noteErr(ls, ls.goodLog || ls.good || cfg.rpc, 'getLogs', 'खिड़कियाँ पढ़ीं पर सौदे का कोई इवेंट नहीं मिला (रफ़्तार ' + rate.toFixed(2) + ' ब्लॉक/सेकंड)');
   const failed = wins.length ? okCount === 0 || (recent.length > 0 && !uniq.length) : false;
   return { logs: uniq, from: from24, failed };
 }
@@ -1028,7 +1082,7 @@ async function readActivity(cfg, st) {
   }
   items.sort((a, b) => (a.bn === b.bn ? b.idx - a.idx : a.bn > b.bn ? -1 : 1));
   const from = esc.failed ? appr.from : appr.failed ? esc.from : (esc.from > appr.from ? esc.from : appr.from);
-  return { items, hours: Math.round(Number(latest - from) / (ls.rate || 1 / BLOCK_SECONDS) / 3600), failed: !!(esc.failed || appr.failed), debug: ls.debug, via: viaWindows ? 'windows' : (ls.url ? hostOf(ls.url) : ''), rpcHost: hostOf(cfg.rpc), usedHost: ls.good ? hostOf(ls.good) : '', subStart: ls.startSub, subEnd: cfg.subreq || 0 };
+  return { items, hours: Math.round(Number(latest - from) / (ls.rate || 1 / BLOCK_SECONDS) / 3600), failed: !!(esc.failed || appr.failed), debug: ls.debug, via: viaWindows ? 'windows' : (ls.url ? hostOf(ls.url) : ''), rpcHost: hostOf(cfg.rpc), usedHost: ls.goodLog ? hostOf(ls.goodLog) : (ls.good ? hostOf(ls.good) : ''), subStart: ls.startSub, subEnd: cfg.subreq || 0 };
 }
 
 async function blockHash(cfg, n) {

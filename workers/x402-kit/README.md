@@ -21,7 +21,9 @@ This server is a ready-made x402 seller that uses AIC. Anyone can run a copy wit
 - a plain-text guide at **`/llms.txt`** with every step and the live contract limits;
 - **`/aic/agents/<address>`** to check any agent's record straight from the chain before paying.
 
-Try it: `curl -i https://<server>/api/signals` answers HTTP 402 with the exact payment request.
+Try it on the live shop: `curl -i https://aic-x402.prem-s-gurjar.workers.dev/api/harawal-ai` answers HTTP 402 with the exact payment request. A plain GET takes no payment.
+
+The live shop sells only Harawal AI now, so its old data endpoint `/api/signals` answers HTTP 410 and points to the new one. On your own copy of this kit, `/api/signals` is still the default paid endpoint (`RESOURCE_PATH`), and the examples below use it with `<server>` standing for your copy.
 
 ## How a purchase works (plain x402)
 

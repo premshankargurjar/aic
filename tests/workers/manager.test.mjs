@@ -86,7 +86,7 @@ globalThis.fetch = async (url, opt) => {
   return new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, result: res }), { status: 200 });
 };
 const kv = new Map();
-const env = { MANAGER_KEY: KM, AGENT_A_KEY: KA, AGENT_B_KEY: KB, GEMINI_KEY: 'g', RPC_URL: 'https://base-mainnet.g.alchemy.com/v2/TESTKEY', MAX_JOBS_PER_DAY: '24', DAILY_BUDGET_CENTS: '24',
+const env = { MANAGER_KEY: KM, AGENT_A_KEY: KA, AGENT_B_KEY: KB, GEMINI_KEY: 'g', WORK_ON: 'list', RPC_URL: 'https://base-mainnet.g.alchemy.com/v2/TESTKEY', MAX_JOBS_PER_DAY: '24', DAILY_BUDGET_CENTS: '24',
   TASKS: { get: async (x) => (kv.has(x) ? kv.get(x) : null), put: async (x, v) => { calls.put = (calls.put || 0) + 1; kv.set(x, v); }, delete: async (x) => { kv.delete(x); } },
   AI: { run: async () => ({ response: '{"pass": true, "score": 7, "reason": "ok"}' }) } };
 globalThis.setTimeout = ((orig) => (fn, ms) => orig(fn, 0))(setTimeout);
@@ -105,7 +105,7 @@ ok(!kv.has('v15:registry') && !calls.put && !calls.tr && !calls.getLogs.length, 
 await scan();
 ok(calls.getLogs.length === 0 && calls.tr === 1, 'transfers are enough, events are not read');
 html = await (await get('/')).text();
-ok(html.includes('aic-manager-1.3'), 'footer version');
+ok(html.includes('aic-manager-1.7'), 'footer version');
 ok(html.includes('एस्क्रो में जमा बॉन्ड') && !html.includes('मुफ़्त सेवा'), 'page says where the list comes from, no error note');
 ok(html.includes('कैसे जुड़ें / How to join') && html.includes('0.1 USDC बॉन्ड'), 'how to join section');
 ok(html.includes('AIC के सभी एजेंट (5)'), 'agents count 5');

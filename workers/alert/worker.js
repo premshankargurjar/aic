@@ -1,6 +1,19 @@
 // =====================================================================
-//  AIC Alert Worker v1.5   (Cloudflare Workers मुफ़्त प्लान + Cron + KV)
+//  AIC Alert Worker v1.7   (Cloudflare Workers मुफ़्त प्लान + Cron + KV)
 //  20 Dec 2026, Prem Shankar Gurjar का प्रयोग
+//
+//  v1.7 (1 Jan 2027): X (Twitter) के लिए एजेंटों की लिखी पोस्ट आपके Telegram पर (aic-manager v1.7 के साथ)। कोई नई सेटिंग नहीं चाहिए।
+//   - मैनेजर की पास की हुई हर पोस्ट आपके बॉट की निजी चैट में आती है: अंग्रेज़ी लेख, साथ में AIC की एक फ़ोटो, और बटन: "X पर डालें" और "कॉपी"।
+//   - हर पोस्ट के अंत में "Test mode. Not audited." और GitHub का लिंक कोड जोड़ता है। चैनल पर यह पोस्ट अपने-आप नहीं जाती; X पर डालना आपके हाथ में है।
+//   - एक बारी में ज़्यादा से ज़्यादा 2 पोस्ट; 3 दिन से पुरानी पोस्ट नहीं भेजी जाती।
+//   English: posts for X that the agents wrote and the manager passed come to the owner's private chat, with a photo and buttons.
+//
+//  v1.6 (28 Dec 2026): AI सिग्नल आपके Telegram पर (aic-x402 v1.8.0 के साथ)।
+//   - हर नया सिग्नल आपके बॉट की निजी चैट में: BTC और ETH कहाँ तक जाएँगे, उस समय का भाव, उल्टी हद और कारण। बाद में हर नतीजा भी।
+//   - बॉट को "सिग्नल" लिखें, तो ताज़ा सिग्नल और अब तक का हिसाब उसी समय।
+//   - चल रहे सिग्नल का भाव सिर्फ़ आपकी निजी चैट में जाता है, चैनल या किसी पेज पर नहीं, क्योंकि वही दुकान में बिकता है।
+//   - एक नई Binding: KV namespace, नाम DATA, दुकान वाला ही (aic-shop-kv)। न जोड़ें, तो सब कुछ पहले जैसा।
+//   English: the owner gets every AI signal of the shop in his private chat, and later its result. One new binding: DATA = the KV of the shop.
 //
 //  v1.5 (28 Dec 2026): नया कॉन्ट्रैक्ट v1.6 (0xFc00Fdb8…2918) और पुराना v1.5, दोनों पर एक साथ नज़र। कोई नई सेटिंग नहीं चाहिए।
 //   - एक ही लेजर: /ledger, बाज़ार बुलेटिन, रात का हिसाब और AI Credit में दोनों कॉन्ट्रैक्ट के सौदे जुड़कर दिखते हैं, पुराने पहले, नए बाद में।
@@ -113,6 +126,7 @@
 //  Cloudflare में ज़रूरी:
 //   - Binding: KV namespace, नाम STATE (यहाँ याद रहता है कि किस शिकायत की सूचना जा चुकी)
 //   - Binding: KV namespace, नाम TASKS: मैनेजर वाला ही (aic-tasks)। यहाँ से सिर्फ़ पढ़ा जाता है, कुछ लिखा नहीं जाता।
+//   - चाहें तो Binding: KV namespace, नाम DATA: दुकान वाला ही (aic-shop-kv), AI सिग्नल के लिए। यहाँ से भी सिर्फ़ पढ़ा जाता है।
 //   - Cron Trigger: हर 15 मिनट (*/15 * * * *)
 //   - Telegram के लिए Secret TELEGRAM_TOKEN (BotFather से मिला टोकन),
 //     या ntfy के लिए Text variable NTFY_TOPIC (ntfy ऐप में बनाया लंबा, अनोखा नाम)
@@ -136,7 +150,7 @@
 //  night at 9 pm IST. It holds no wallet key and sends no transactions.
 // =====================================================================
 
-const WORKER_VERSION = 'aic-alert-1.5';
+const WORKER_VERSION = 'aic-alert-1.7';
 
 // ---------------- सेटिंग ----------------
 const DEFAULTS = {
@@ -286,6 +300,7 @@ function readConfig(env) {
     ntfyBad: topic !== '' && !topicOk,
     kv: env.STATE && typeof env.STATE.get === 'function' && typeof env.STATE.put === 'function' ? env.STATE : null,
     tasks: env.TASKS && typeof env.TASKS.get === 'function' ? env.TASKS : null, // मैनेजर वाली याददाश्त, सिर्फ़ पढ़ने के लिए
+    shopKv: env.DATA && typeof env.DATA.get === 'function' ? env.DATA : null, // v1.6: दुकान की याददाश्त (AI सिग्नल), सिर्फ़ पढ़ने के लिए
     usdc: DEFAULTS.USDC,
     sale: g('SALE_CONTRACT') !== 'off', // दुकान पर अलग नज़र; Text variable SALE_CONTRACT = off से बंद (पता अब नहीं चाहिए, दुकान इसी कॉन्ट्रैक्ट पर है)
     saleShop: /^0x[0-9a-fA-F]{40}$/.test(g('SALE_SHOP')) ? g('SALE_SHOP') : DEFAULTS.SALE_SHOP,
@@ -331,6 +346,7 @@ async function loadState(cfg) {
     market: s.market && typeof s.market === 'object' ? s.market : null, // v1.3: बाज़ार बुलेटिन कहाँ तक गया
     photos: s.photos && typeof s.photos === 'object' ? s.photos : null, // Telegram पर चढ़ चुकी फ़ोटो
     told: Array.isArray(s.told) ? s.told : [], // किन आदेशों का जवाब भेज चुके
+    xTold: Array.isArray(s.xTold) ? s.xTold : [], // v1.7: X की कौन-सी पोस्ट मालिक को भेज चुके
   };
   if (lower(st.escrow) === OLD_ESCROW && lower(cfg.escrow) !== OLD_ESCROW) { // v1.5 से v1.6: पुराना खाता चलता रहता है, नए की गिनती शुरू से
     st.escrow = cfg.escrow; st.scanOld = st.scanFrom === ERA ? 0 : st.scanFrom; st.scanFrom = ERA; st.reset = true;
@@ -345,8 +361,8 @@ async function saveState(cfg, st, now, force) {
   if (!force && !st.reset && now - (st.savedAt || 0) < SAVE_EVERY) return false;
   st.savedAt = now;
   delete st.reset;
-  const { escrow, scanFrom, scanOld, disputes, sales, saleFrom, feed, plain, tgChat, lastRun, lastCron, savedAt, testAt, runAt, channelErr, share, hook, told, concept, market, photos } = st;
-  const data = { v: 1, escrow, scanFrom, scanOld, disputes, sales, saleFrom, feed, plain, tgChat, lastRun, lastCron, savedAt, testAt, runAt, channelErr, share, hook, told, concept, market, photos };
+  const { escrow, scanFrom, scanOld, disputes, sales, saleFrom, feed, plain, tgChat, lastRun, lastCron, savedAt, testAt, runAt, channelErr, share, hook, told, xTold, concept, market, photos } = st;
+  const data = { v: 1, escrow, scanFrom, scanOld, disputes, sales, saleFrom, feed, plain, tgChat, lastRun, lastCron, savedAt, testAt, runAt, channelErr, share, hook, told, xTold, concept, market, photos };
   try { await cfg.kv.put('state', JSON.stringify(data)); unsaved = null; return true; }
   catch (e) { unsaved = data; st.saveErr = 'याददाश्त (KV) में लिख नहीं पाए: ' + String((e && e.message) || e).slice(0, 120); return false; }
 }
@@ -1748,6 +1764,80 @@ async function detectTelegramChat(token) {
   }
 }
 
+// ---------------- v1.6: AI सिग्नल मालिक के Telegram पर ----------------
+// दुकान (aic-x402) हर सिग्नल और उसका नतीजा अपनी KV (aic-shop-kv) में रखती है। यहाँ वह सिर्फ़ पढ़ी जाती है (Binding DATA), कुछ लिखा नहीं जाता।
+// चल रहे सिग्नल का भाव दुकान में बिकता है, इसलिए वह सिर्फ़ मालिक की निजी चैट में जाता है: चैनल, /live, /api या किसी पेज पर नहीं।
+// English: the shop keeps every AI signal and its result in its KV. The owner, and only he, gets each new one with its prices, and later what became of it.
+const SIG_TOLD = 'signals:told', SIG_LINES = 14, COINS = ['ETH', 'BTC'], OLD_CALL = { BUY: 'खरीदो', SELL: 'बेचो', WAIT: 'रुको' };
+const priceOf = (v) => { const [a, b] = String(Number(Number(v).toFixed(v > 10000 ? 0 : 2))).split('.'); return a.replace(/\B(?=(\d{3})+$)/g, ',') + (b ? '.' + b : ''); };
+const shopGet = async (cfg, key) => JSON.parse((await cfg.shopKv.get(key)) || 'null');
+async function readSignals(cfg) { // null = यहाँ कोई सिग्नल नहीं, या DATA में कोई और KV जुड़ी है
+  const s = await shopGet(cfg, 'signals:v1');
+  return s && Number.isInteger(s.n) && Array.isArray(s.open) && Array.isArray(s.rows) ? { ...s, rows: s.rows.filter((r) => !r.void) } : null;
+}
+const endOf = (r, i) => (r.to ? r.o[i] : r.r ? (r.r[i] ? 1 : -1) : null); // null = चल रहा है, 1 = सही, -1 = उल्टा, 0 = नहीं पहुँचा
+const callText = (r, i) => COINS[i] + ' ' + (r.to ? priceOf(r.to[i]) + ' तक' : OLD_CALL[r.s[i]] || r.s[i]);
+const shortSignal = (r) => 'सिग्नल ' + r.n + ': ' + callText(r, 1) + ', ' + callText(r, 0) + ' (' + fmtTime(r.until) + ' तक)';
+function endLine(r, i) { // एक नतीजा, एक पंक्ति
+  const end = endOf(r, i), c = COINS[i], tail = ' (सिग्नल ' + r.n + ')';
+  if (!r.to) return (end === 1 ? '✅ ' : '❌ ') + c + ' "' + (OLD_CALL[r.s[i]] || r.s[i]) + '": 24 घंटे में भाव ' + (r.m[i] > 0 ? '+' : '') + r.m[i] + '%, ' + (end === 1 ? 'सही' : 'गलत') + tail;
+  if (end === 1) return '✅ ' + c + ' ' + priceOf(r.to[i]) + ' तक पहुँच गया, ' + fmtTime(r.w[i][1]) + tail;
+  if (end === -1) return '❌ ' + c + ' ' + priceOf(r.to[i]) + ' से पहले उल्टी तरफ़ ' + priceOf(r.w[i][2]) + ' पर गया, ' + fmtTime(r.w[i][1]) + tail;
+  return '➖ ' + c + ' 24 घंटे में ' + priceOf(r.to[i]) + ' तक नहीं पहुँचा' + tail;
+}
+async function fullSignal(cfg, r) {
+  let why = []; try { why = JSON.parse((await shopGet(cfg, 'signal:' + r.n)).text).signals; } catch { why = []; } // कारण न मिले, तो बाकी सब फिर भी
+  const then = nowSec() - r.at < 900 ? 'अभी का भाव ' : 'उस समय का भाव ', part = (i) => {
+    const w = why[i] || {}, reason = cutAt(String(w.reasonHi || w.reason || '').replace(/\s+/g, ' ').trim(), 240), end = endOf(r, i), [mine, of] = String(r.g[i]).split(' of ');
+    const up = r.to && r.to[i] > r.p[i], far = r.to ? (Math.abs(r.to[i] / r.p[i] - 1) * 100).toFixed(1) : '';
+    return (r.to ? (up ? '⬆️' : '⬇️') + ' <b>' + COINS[i] + ' ' + priceOf(r.to[i]) + ' तक ' + (up ? 'जाएगा' : 'गिरेगा') + '</b>\n' + then + priceOf(r.p[i]) + ', निशाना ' + far + '% ' + (up ? 'ऊपर' : 'नीचे') + '\nउल्टी हद ' + priceOf(r.no[i])
+      : '🔹 <b>' + COINS[i] + ': ' + (OLD_CALL[r.s[i]] || esc(r.s[i])) + '</b>\n' + then + priceOf(r.p[i])) + (of ? ' · ' + esc(of) + ' में से ' + esc(mine) + ' AI की राय' : '') + (reason ? '\n' + esc(reason) : '') + (end === null ? '' : '\n' + endLine(r, i).replace(/ \(सिग्नल \d+\)$/, ''));
+  };
+  return '🎯 <b>AI सिग्नल ' + r.n + '</b>\n\n' + part(1) + '\n\n' + part(0) + '\n\n' + fmtTime(r.until) + ' तक के लिए। यह AI का अंदाज़ा है, गलत भी निकलता है।';
+}
+function signalTally(s) {
+  const k = s.sum ? [0, 1, 2].map((j) => s.sum[0][j] + s.sum[1][j]) : [0, 0, 0], all = k[0] + k[1] + k[2];
+  return all ? 'पूरे हुए सिग्नलों में अब तक: ' + all + ' में से ' + k[0] + ' सही, ' + k[1] + ' उल्टे, ' + k[2] + ' नहीं पहुँचे।' : '';
+}
+const signalButtons = (cfg, r) => ({ inline_keyboard: [[...(r && r.tx ? [{ text: '🔏 मुहर देखें', url: 'https://basescan.org/tx/' + r.tx }] : []), { text: '📊 सारे नतीजे', url: (cfg.shop || DEFAULTS.SHOP_URL) + '/signals' }]] });
+async function sendHtml(cfg, chat, html, quiet, kb) { // सजावट न चले, तो वही बात सादे लेख में
+  const c = await sendTelegram(cfg.tgToken, chat, html, quiet, true, kb);
+  return !c.ok && /parse|entit|tag/i.test(c.err) ? sendTelegram(cfg.tgToken, chat, plainOf(html), quiet, false, kb) : c;
+}
+// हर जाँच में: नया सिग्नल पूरा, और जो नतीजे तब से आए, सब एक ही संदेश में। कुछ नया न हो, तो कोई संदेश नहीं।
+async function tellSignals(cfg, st, now) {
+  const chat = cfg.tgChatEnv || (st.tgChat && st.tgChat.id); if (!cfg.shopKv || !cfg.tgToken || !chat) return '';
+  const s = await readSignals(cfg); if (!s) return '';
+  const saved = await cfg.kv.get(SIG_TOLD), was = JSON.parse(saved || 'null'), first = !was, told = was ? structuredClone(was) : { n: 0, open: {} };
+  if (s.n < told.n) return ''; // KV ने पुरानी नक़ल दी, अगली बारी में
+  const all = [...s.rows, ...s.open], fresh = first ? s.open : all.filter((r) => r.n > told.n), newest = fresh.filter((r) => s.open.includes(r)).pop(), others = fresh.filter((r) => r !== newest && s.open.includes(r)), ends = [];
+  for (const r of fresh) told.open[r.n] = [0, 0];
+  told.n = s.n;
+  for (const n of Object.keys(told.open).map(Number).sort((a, b) => a - b)) {
+    const r = all.find((x) => x.n === n), mark = told.open[n];
+    if (r) for (const i of [1, 0]) if (!mark[i] && endOf(r, i) !== null) { ends.push(endLine(r, i)); mark[i] = 1; }
+    if (mark[0] && mark[1] || (!r && n < s.n - 200)) delete told.open[n];
+  }
+  if (!first && !newest && !others.length && !ends.length) return '';
+  const tally = signalTally(s), html = [
+    ...(first ? ['🔔 अब हर नया AI सिग्नल यहीं आएगा, और बाद में उसका नतीजा भी। कभी भी ताज़ा हाल देखने के लिए लिखें: सिग्नल'] : []), ...(newest ? [await fullSignal(cfg, newest)] : []),
+    ...(others.length ? ['पहले से चल रहे:\n' + others.slice(-SIG_LINES).map(shortSignal).join('\n')] : []),
+    ...(ends.length ? ['📊 <b>नतीजे</b>\n' + ends.slice(-SIG_LINES).join('\n') + (ends.length > SIG_LINES ? '\nऔर ' + (ends.length - SIG_LINES) + ' नतीजे पेज पर' : '')] : []), ...(tally ? [tally] : []),
+  ].join('\n\n'), h = istHour(now);
+  await cfg.kv.put(SIG_TOLD, JSON.stringify(told)); // निशान पहले: बीच में कुछ टूटे, तो वही संदेश बार-बार न जाए
+  const res = await sendHtml(cfg, chat, html, !first && (!newest || h >= 22 || h < 7), signalButtons(cfg, newest)); // रात 10 से सुबह 7 तक, और सिर्फ़ नतीजे हों तो, बिना आवाज़
+  if (!res.ok) { await sleep(1100); await cfg.kv.put(SIG_TOLD, saved || 'null'); throw new Error(res.err); } // नहीं पहुँचा: अगली बारी में फिर
+  return newest ? 'AI सिग्नल ' + newest.n : 'AI सिग्नल के नतीजे (' + ends.length + ')';
+}
+// मालिक बॉट को "सिग्नल" लिखे, तो ताज़ा हाल। "सिग्नल पर पोस्ट लिखो" जैसा काम पहले की तरह मैनेजर का आदेश है।
+const isSignalAsk = (t) => /सिग्नल|सिगनल|सिंगल|signal/.test(t) && t.split(' ').length <= 5 && !/लिख|बना|पोस्ट|सुझा|बदल|नाम|write|make|post|name/.test(t); // माइक से बोलने पर कभी "सिंगल" लिखा आता है
+async function signalAnswer(cfg) {
+  if (!cfg.shopKv) return { html: 'AI सिग्नल यहाँ देखने के लिए aic-alert वर्कर में एक Binding चाहिए: Settings → Bindings → Add → KV namespace, नाम DATA, और दुकान वाला aic-shop-kv चुनें।' };
+  const s = await readSignals(cfg); if (!s || !(s.open.length || s.rows.length)) return { html: 'अभी तक कोई AI सिग्नल नहीं मिला।' };
+  const newest = s.open[s.open.length - 1], others = s.open.slice(0, -1), ends = s.rows.slice(-4).reverse().flatMap((r) => [endLine(r, 1), endLine(r, 0)]), tally = signalTally(s);
+  return { kb: signalButtons(cfg, newest), html: [newest ? await fullSignal(cfg, newest) : 'अभी कोई सिग्नल नहीं चल रहा। नया हर 2 घंटे पर बनता है।', ...(others.length ? ['और चल रहे:\n' + others.slice(-5).reverse().map(shortSignal).join('\n') + (others.length > 5 ? '\nऔर ' + (others.length - 5) + ' पुराने' : '')] : []), ...(ends.length ? ['📊 <b>पिछले नतीजे</b>\n' + ends.join('\n')] : []), ...(tally ? [tally] : [])].join('\n\n') };
+}
+
 // ---------------- v1.1: Telegram से मैनेजर को आदेश ----------------
 const HOOK_PATH = '/tg', ORDER_MAX = 1200, ORDER_TTL = 8 * 86400;
 const hookSecret = async (token) => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode('aic-alert-orders|' + token))), (b) => b.toString(16).padStart(2, '0')).join('').slice(0, 48);
@@ -1774,7 +1864,7 @@ async function ensureHook(cfg, st) {
   }
   return JSON.stringify(st.hook) !== before;
 }
-const ORDER_HELP = 'जो काम चाहिए, बस लिखकर भेज दीजिए। जैसे:\n• बारिश पर आठ पंक्ति की कविता लिखो\n• AIC के बारे में 100 शब्द की पोस्ट अंग्रेज़ी में लिखो\n\nमैनेजर उसे अगले काम में लगा देगा, और जवाब यहीं आएगा, आम तौर पर 15 से 30 मिनट में।\n\nये भी भेज सकते हैं:\n• हाल: कौन सा आदेश कहाँ पहुँचा\n• काम रोको: नए काम बंद\n• काम चालू करो: फिर शुरू\n\nध्यान रखें: आदेश और जवाब मैनेजर के पेज पर सबको दिखते हैं, इसलिए निजी बात, पासवर्ड या चाबी मत लिखिए। एजेंट सिर्फ़ लिख सकते हैं; वे वेब नहीं देखते और पैसा नहीं भेजते।';
+const ORDER_HELP = 'जो काम चाहिए, बस लिखकर भेज दीजिए। जैसे:\n• बारिश पर आठ पंक्ति की कविता लिखो\n• AIC के बारे में 100 शब्द की पोस्ट अंग्रेज़ी में लिखो\n\nमैनेजर उसे अगले काम में लगा देगा, और जवाब यहीं आएगा, आम तौर पर 15 से 30 मिनट में।\n\nये भी भेज सकते हैं:\n• सिग्नल: BTC और ETH का ताज़ा AI सिग्नल और नतीजे\n• हाल: कौन सा आदेश कहाँ पहुँचा\n• काम रोको: नए काम बंद\n• काम चालू करो: फिर शुरू\n\nध्यान रखें: आदेश और जवाब मैनेजर के पेज पर सबको दिखते हैं, इसलिए निजी बात, पासवर्ड या चाबी मत लिखिए। एजेंट सिर्फ़ लिख सकते हैं; वे वेब नहीं देखते और पैसा नहीं भेजते।';
 const orderState = (o, d, job) => (o.cancelled ? '❌ रद्द' : !d ? '⏳ इंतज़ार में' : job && job.verdict ? '✅ जवाब आ गया' : d.deal == null ? '📤 एजेंट को दिया जा रहा है' : '✍️ एजेंट लिख रहा है (काम #' + noOf(d.deal) + ')');
 async function ordersList(cfg, max) {
   const l = await cfg.tasks.list({ prefix: 'v15:order:' }), ids = (l.keys || []).map((k) => Number(k.name.slice(10))).filter(Number.isSafeInteger).sort((a, b) => b - a).slice(0, max);
@@ -1814,6 +1904,10 @@ async function onTelegram(request, env) {
   const text = typeof m.text === 'string' ? m.text.replace(/[\u0000-\u0009\u000b-\u001f\u007f]+/g, ' ').trim() : '', t = text.toLowerCase().replace(/[।.!?]+$/, '').replace(/\s+/g, ' ').trim();
   if (!text) { await say('अभी सिर्फ़ लिखा हुआ आदेश चलता है। बोलकर देना हो, तो कीबोर्ड के माइक से बोलिए, वह ख़ुद लिख देगा।'); return done(); }
   if (/^(\/start|\/help|मदद|help)$/.test(t)) { await say(ORDER_HELP); return done(); }
+  if (isSignalAsk(t)) {
+    try { const a = await signalAnswer(cfg); await sendHtml(cfg, me, a.html, false, a.kb); } catch (e) { await say('सिग्नल अभी पढ़ नहीं पाए, थोड़ी देर में फिर लिखिए। (' + String((e && e.message) || e).slice(0, 100) + ')'); }
+    return done();
+  }
   if (!cfg.tasks || typeof cfg.tasks.put !== 'function') { await say('मैनेजर की याददाश्त (TASKS) इस वर्कर से नहीं जुड़ी, इसलिए आदेश नहीं पहुँचा।'); return done(); }
   try {
     const stop = /^(\/rok|(नए |सारे |सब )?काम (रोको|रोक दो|बंद करो|बंद कर दो)|रोको|रुको)$/.test(t), go = /^(\/chalu|(नए |सारे |सब )?काम (चालू करो|चालू कर दो|शुरू करो|शुरू कर दो)|चालू करो)$/.test(t);
@@ -1857,6 +1951,70 @@ async function orderAnswers(cfg, st, chain, now) {
   return n;
 }
 
+// ---------------- v1.7: X (Twitter) के लिए एजेंटों की लिखी पोस्ट, मालिक के Telegram पर ----------------
+// मैनेजर v1.7 पास हुई पोस्ट 'v15:xposts' में रखता है: { deal, n, art, topic, body, by, score, at }। यहाँ से वह फ़ोटो और बटन के साथ
+// सिर्फ़ मालिक की अपनी चैट में जाती है, चैनल पर नहीं। X पर डालना मालिक के हाथ में है। फ़ोटो न जाए, तो लेख फिर भी जाए।
+// पोस्ट = एजेंट का लेख + "Test mode. Not audited." + लिंक। X की सीमा 280 (लिंक 23 गिना जाता है); कॉपी बटन 256 अक्षर तक लेता है।
+const X_OWN_LINK = 'https://github.com/premshankargurjar/aic', X_OWN_TAIL = 'Test mode. Not audited.', X_OWN_AGE = 3 * 86400, X_OWN_ONCE = 2;
+function ownX(body) {
+  const b = String(body || '').replace(/\s+/g, ' ').trim(), bare = b + '\n\n' + X_OWN_TAIL, full = bare + '\n' + X_OWN_LINK;
+  return { full, bare, ok: b.length >= 40 && xSize(full) <= X_MAX && !/https?:|www\.|[@#]\w/i.test(b) && !/[^\u0000-\u024f\u2010-\u2027]/.test(b) };
+}
+function ownXButtons(x) {
+  const fits = x.full.length <= COPY_LIMIT, rows = [[{ text: '𝕏 पर डालें', url: 'https://x.com/intent/post?text=' + encodeURIComponent(x.full) }],
+    [{ text: fits ? '📋 पोस्ट कॉपी करें' : '📋 पोस्ट कॉपी करें (बिना लिंक)', copy_text: { text: fits ? x.full : x.bare.slice(0, COPY_LIMIT) } }]];
+  if (!fits) rows.push([{ text: '🔗 लिंक कॉपी करें', copy_text: { text: X_OWN_LINK } }]);
+  return { inline_keyboard: rows };
+}
+async function ownXArt(cfg, p) { // [फ़ोटो का नाम (दोबारा न चढ़ानी पड़े), PNG के टुकड़े]
+  const k = Math.abs(Number(p.deal) || 0);
+  if (p.art === 'live') {
+    let m = null; try { m = JSON.parse((await cfg.kv.get(MARKET_KEY)) || 'null'); } catch { m = null; }
+    if (m && Array.isArray(m.agents) && m.agents.length && Array.isArray(m.deals)) try { return [null, boardPng(m, 'en', k % 12)]; } catch { /* बोर्ड न बने, तो पोस्टर */ }
+  }
+  const name = (Object.hasOwn(ART, p.art + '_en') ? p.art : 'flow') + '_en', theme = k % 4;
+  return [name + '_' + theme, posterPng(name, theme)];
+}
+async function sendOwnX(cfg, st, chat, p) {
+  const x = ownX(p.body), kb = ownXButtons(x);
+  if (!x.ok) return { ok: false, skip: true };
+  let sent = null;
+  try {
+    const [key, parts] = await ownXArt(cfg, p), known = key && st.photos && st.photos[key];
+    const go = async (photo) => {
+      const f = new FormData();
+      f.set('chat_id', String(chat)); f.set('caption', x.full); f.set('reply_markup', JSON.stringify(kb));
+      if (typeof photo === 'string') f.set('photo', photo); else f.set('photo', new Blob(photo, { type: 'image/png' }), 'aic.png');
+      return (await fetch('https://api.telegram.org/bot' + cfg.tgToken + '/sendPhoto', { method: 'POST', body: f, signal: AbortSignal.timeout(20000) })).json();
+    };
+    let j = await go(known || parts);
+    if (!j.ok && known) { delete st.photos[key]; j = await go(parts); }
+    if (j.ok) {
+      const ph = j.result && j.result.photo, id = ph && ph.length && ph[ph.length - 1].file_id;
+      if (id && key) st.photos = { ...(st.photos || {}), [key]: id };
+      sent = { ok: true, photo: true };
+    }
+  } catch { /* नीचे: बिना फ़ोटो */ }
+  if (!sent) { const c = await sendTelegram(cfg.tgToken, chat, x.full, false, false, kb); sent = c.ok ? { ok: true, photo: false } : { ok: false, err: c.err }; }
+  if (sent.ok) await sendTelegram(cfg.tgToken, chat, '✍️ ' + String(p.by || 'AIC एजेंट') + ' · ' + String(p.score) + '/10 · विषय: ' + cutAt(String(p.topic || ''), 80) + '\n' + (sent.photo ? 'X पर फ़ोटो भी लगानी हो, तो ऊपर की फ़ोटो सेव करके पोस्ट में जोड़ लीजिए।' : 'इस बार फ़ोटो नहीं जा पाई, सिर्फ़ लेख है।') + ' ठीक न लगे, तो मत डालिए।', true);
+  return sent;
+}
+async function xAnswers(cfg, st, now) {
+  const chat = cfg.tgChatEnv || (st.tgChat && st.tgChat.id);
+  if (!cfg.tgToken || !chat || !cfg.tasks) return 0;
+  const list = await tasksGet(cfg, 'v15:xposts');
+  if (!Array.isArray(list)) return 0;
+  let n = 0;
+  for (const p of [...list].reverse()) { // पुरानी पहले
+    if (!p || typeof p.body !== 'string' || !Number.isSafeInteger(p.deal) || st.xTold.includes(p.deal)) continue;
+    const old = now - (Number(p.at) || 0) > X_OWN_AGE;
+    if (!old && n >= X_OWN_ONCE) continue;
+    const r = old ? { skip: true } : await sendOwnX(cfg, st, chat, p);
+    if (r.ok || r.skip) { st.xTold = [...st.xTold, p.deal].slice(-80); if (r.ok) n++; else st.xSkipped = true; }
+  }
+  return n;
+}
+
 // ---------------- एक जाँच ----------------
 // opts.dry: सिर्फ़ देखना (पेज के लिए): कोई सूचना नहीं, हालत में कोई बदलाव नहीं।
 async function check(env, source, opts = {}) {
@@ -1873,6 +2031,10 @@ async function check(env, source, opts = {}) {
       const t = await detectTelegramChat(cfg.tgToken);
       if (t.chat) { st.tgChat = t.chat; important = true; } else if (t.err) r.tgError = t.err;
     }
+    if (cfg.shopKv) try { // चेन पढ़ने से पहले: वहाँ गड़बड़ हो, तो भी सिग्नल पहुँचे
+      if (opts.dry) { const s = await readSignals(cfg); r.signals = s ? { last: s.n, told: (JSON.parse((await cfg.kv.get(SIG_TOLD)) || 'null') || { n: 0 }).n } : null; }
+      else { const x = await tellSignals(cfg, st, now); if (x) r.sent.push(x); }
+    } catch (e) { r.failed.push('AI सिग्नल: ' + String((e && e.message) || e).slice(0, 160)); }
     const chain = await readChain(cfg, st);
     r.count = chain.count;
     r.version = chain.version;
@@ -1880,6 +2042,9 @@ async function check(env, source, opts = {}) {
       if (source === 'cron' && await ensureHook(cfg, st)) important = true;
       const n = await orderAnswers(cfg, st, chain, now); if (n) { important = true; r.sent.push('आदेश के जवाब (' + n + ')'); }
     } catch (e) { r.failed.push('आदेश: ' + String((e && e.message) || e).slice(0, 160)); }
+    if (!opts.dry) try { // v1.7
+      const n = await xAnswers(cfg, st, now); if (n || st.xSkipped) { important = true; delete st.xSkipped; } if (n) r.sent.push('X की पोस्ट (' + n + ')');
+    } catch (e) { r.failed.push('X की पोस्ट: ' + String((e && e.message) || e).slice(0, 160)); }
     const feedOn = cfg.updates !== 'off' && !opts.dry;
     const jobs = feedOn ? await readJobs(cfg, st, chain, now) : new Map();
     const events = [...buildEvents(cfg, st, chain, now, jobs), ...buildSaleEvents(cfg, st, chain, now)];
@@ -2014,6 +2179,8 @@ function setupList(r, now) {
     : okLi(cfg.live ? 'AIC लाइव चालू: सौदा या शिकायत होने पर ही पोस्ट। सबके लिए पेज: <a href="/live">/live</a>' : cfg.updates === 'day' ? 'अपडेट: रात 9 बजे का हिसाब और ज़रूरी बातें (UPDATES = day)' : 'सारे अपडेट चालू: हर 15 मिनट में एक संदेश, अगर कुछ नया हो'));
   if (cfg.updates !== 'off') li.push(cfg.tasks ? okLi('मैनेजर की याददाश्त (KV: TASKS) जुड़ी है: काम के नाम, अंक और जूरी की राय भी आएगी')
     : warnLi('काम के नाम, अंक और जूरी की राय के लिए: Settings → Bindings → Add → KV namespace, नाम <b>TASKS</b>, और मैनेजर वाला <b>aic-tasks</b> चुनें।'));
+  li.push(!cfg.shopKv ? warnLi('AI सिग्नल भी अपने Telegram पर चाहिए, तो: Settings → Bindings → Add → KV namespace, नाम <b>DATA</b>, और दुकान वाला <b>aic-shop-kv</b> चुनें।')
+    : r.signals ? okLi('AI सिग्नल आपके Telegram पर चालू (KV: DATA): ' + (r.signals.told ? 'सिग्नल ' + r.signals.told + ' तक भेजे जा चुके' : 'पहला संदेश अगली जाँच में जाएगा')) : warnLi('DATA जुड़ी है, पर उसमें कोई AI सिग्नल नहीं मिला। दुकान वाला <b>aic-shop-kv</b> ही चुना है न?'));
   if (cfg.live) li.push(cfg.channelBad ? badLi('TELEGRAM_CHANNEL ठीक नहीं: @ से शुरू होने वाला चैनल का नाम डालें।') : cfg.channel ? (st && st.channelErr ? badLi('Telegram चैनल पर पोस्ट नहीं गई: ' + esc(st.channelErr) + '। बॉट को चैनल का Admin बनाएँ।') : okLi('सबके लिए Telegram चैनल: ' + esc(cfg.channel)))
     : warnLi('चाहें तो सबके लिए Telegram चैनल: चैनल बनाकर बॉट को Admin बनाएँ, फिर Text variable <b>TELEGRAM_CHANNEL</b> में @चैनल_का_नाम डालें।'));
   if (cfg.live) for (const k of Object.keys(SHARE_NAME)) {
@@ -2131,7 +2298,7 @@ export default {
       const r = await check(env, 'api', { dry: true });
       const pub = {
         worker: r.worker, escrow: r.cfg.escrow, oldEscrow: OLD_ESCROW, version: r.version || null, deals: r.count ?? null, error: r.error,
-        channels: { telegram: !!r.cfg.tgToken, ntfy: !!r.cfg.ntfyTopic }, kv: !!r.cfg.kv, tasks: !!r.cfg.tasks, updates: r.cfg.live ? 'live' : r.cfg.updates, feedStarted: !!(r.st && r.st.feed),
+        channels: { telegram: !!r.cfg.tgToken, ntfy: !!r.cfg.ntfyTopic }, kv: !!r.cfg.kv, tasks: !!r.cfg.tasks, signals: r.cfg.shopKv ? r.signals || 'none found' : null, updates: r.cfg.live ? 'live' : r.cfg.updates, feedStarted: !!(r.st && r.st.feed),
         lastCron: r.st ? r.st.lastCron || null : null, waiting: r.waiting,
         sellers: r.cfg.sellers, sales: r.sales.map((d) => ({ id: noOf(d.id), contract: isOld(d.id) ? 'v1.5' : 'v1.6', amount: d.amount.toString(), buyer: d.buyer, seller: d.seller, status: d.status === 1 ? 'Funded' : 'Delivered', deliverBy: d.deliverBy, reviewBy: d.reviewBy || null })),
         open: r.open.map((d) => ({ id: noOf(d.id), contract: isOld(d.id) ? 'v1.5' : 'v1.6', amount: d.amount.toString(), buyer: d.buyer, seller: d.seller, arbiter: d.arbiter || null, resolveBy: d.resolveBy })),

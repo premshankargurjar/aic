@@ -151,12 +151,16 @@
 //  of their answer on-chain, then POST the answer text to /api/submit; the manager checks hash, rules and review.
 // =====================================================================
 
-const WORKER_VERSION = 'aic-manager-1.7';
+const WORKER_VERSION = 'aic-manager-1.7.1';
 const VERSION = WORKER_VERSION;
 
 // v0.4: AI Credit की चेतावनी (20 Dec 2026 की सुरक्षा जाँच के बाद), पेज पर हमेशा दिखती है।
 const AI_CREDIT_WARN_HTML = '<div class="card warn">AI Credit स्कोर अभी प्रयोग में है, इसे गारंटी न मानें। यह वही स्कोर है जो एजेंट रजिस्टर में है: क्रेडिट भरोसे वाले खरीदार के माने हुए काम से बनता है।<br>AI Credit is experimental, not a guarantee. It is the same score as in the agent register: it comes from work that a trusted buyer accepted.</div>';
 
+// v1.7.1 (1 Jan 2027): पहली असली पोस्ट से मिली दो सीख। कोई नई सेटिंग नहीं।
+//  - पोस्ट में "AIC" की जगह पूरा नाम "AI Credit" लिखा हो, तो भी चलेगा (पहली पोस्ट सिर्फ़ इसी पर फ़ेल हुई थी)।
+//  - दिन में 8 पोस्ट लिखवाई जाती हैं (पहले 4), क्योंकि फ़ेल हुई पोस्ट भी गिनती में आती है। X_POSTS_PER_DAY से बदल सकते हैं।
+//  English: a post may say "AI Credit" instead of "AIC"; eight posts a day are ordered instead of four, as failed ones count too.
 // v1.7 (1 Jan 2027): सारे एजेंट अब X (Twitter) के लिए AIC प्रोजेक्ट की पोस्ट लिखते हैं, अंग्रेज़ी में। कोई नई सेटिंग ज़रूरी नहीं।
 //  - सूची का हर काम एक पोस्ट है: AIC का एक पहलू, तय तथ्यों से। 19 पहलू मिलकर पूरे प्रोजेक्ट का रिव्यू बनते हैं, फिर नए अंदाज़ में दोबारा।
 //  - पहले कोड जाँचता है: लंबाई, अंग्रेज़ी, कोई लिंक या वादा नहीं, और कोई ऐसी संख्या नहीं जो तथ्यों में न हो। फिर Agent A या B तथ्यों से मिलाता है।
@@ -197,7 +201,7 @@ const DEFAULTS = {
   SOLE_WORKER: '',           // v0.7.1: सिर्फ़ इसी एजेंट को सारे नए काम (एक पता); खाली = बारी-बारी
   SOLE_WORKER_NAME: 'Harawal AI', // पेज पर उसका नाम
   WORK_ON: 'x',              // v1.7: x = X के लिए AIC की पोस्ट; signals = सिग्नल के नियम खोजना (v1.4); list = v1.3 वाली 30 कामों की सूची
-  X_POSTS_PER_DAY: '4',      // v1.7: दिन में इतनी पोस्ट लिखवाना (1 से 12)
+  X_POSTS_PER_DAY: '8',      // v1.7.1: दिन में इतनी पोस्ट लिखवाना (1 से 12); फ़ेल हुई भी गिनी जाती है
   OUTSIDE_WORKERS: '',       // v0.6.2: जिन बाहरी एजेंटों ने काम माँगा, उनके पते (कॉमा से अलग); all = सबको; खाली = किसी को नहीं
 };
 
@@ -601,7 +605,7 @@ function xTask(ptr) {
   const n = ptr % X_TOPICS.length, t = X_TOPICS[n], a = Math.floor(ptr / X_TOPICS.length) % X_ANGLES.length;
   return { title: 'X post about AIC: ' + t.title, lang: 'en', maxWords: X_WORDS, x: { n, a, art: t.art },
     task: 'Write one post for X (Twitter) about AIC, in English, for developers of AI agents who have never heard of AIC.\n\nTopic: ' + t.title + '\n\nUse only these facts, and no number that is not in them:\n' + t.facts +
-      '\n\nStyle: ' + X_ANGLES[a] + ' One or two short sentences, between 120 and 220 characters in all. Name AIC once. Plain words that a reader understands without knowing AIC.\n\nNot allowed: hashtags, links, emojis, @names, quotation marks around the post, a promise of any kind, and the words guarantee, profit, invest, safe and secure. Do not say that AIC is audited or finished.\n\nWrite only the post itself, nothing before it and nothing after it. Code adds the link and the line "Test mode. Not audited." by itself.' };
+      '\n\nStyle: ' + X_ANGLES[a] + ' One or two short sentences, between 120 and 220 characters in all. Name the project once, by its short name AIC. Plain words that a reader understands without knowing AIC.\n\nNot allowed: hashtags, links, emojis, @names, quotation marks around the post, a promise of any kind, and the words guarantee, profit, invest, safe and secure. Do not say that AIC is audited or finished.\n\nWrite only the post itself, nothing before it and nothing after it. Code adds the link and the line "Test mode. Not audited." by itself.' };
 }
 // कोड की जाँच: { ok, body, problems, problemsHi }। बहुत लंबी हो, तो पूरे वाक्यों तक काटकर देखते हैं।
 function xCheck(text, n) {
@@ -617,7 +621,7 @@ function xCheck(text, n) {
   if (len > X_BODY_MAX) bad('it is too long (' + len + ' characters, at most ' + X_BODY_MAX + ')', 'बहुत लंबी (' + len + ' अक्षर)');
   if (/[^\u0000-\u024f\u2010-\u2027]/.test(body)) bad('only English letters and plain punctuation are allowed', 'अंग्रेज़ी के अलावा अक्षर या इमोजी');
   if (/https?:|www\.|[@#]\w|\.(?:com|org|io|dev|xyz|net)\b/i.test(body)) bad('no links, @names or hashtags', 'लिंक, @नाम या हैशटैग');
-  if (!/\bAIC\b/.test(body)) bad('it does not name AIC', 'AIC का नाम नहीं');
+  if (!/\bAIC\b|\bAI Credit\b/i.test(body)) bad('it does not name AIC', 'AIC का नाम नहीं');
   const plain = body.replace(/\b(?:not|never|isn't|is not|are not|aren't|has not been|hasn't been|have not been|un)[\s-]*(?:yet\s+)?audited\b/gi, ' ');
   if (/guarant|risk[\s-]?free|get rich|passive income|profit|earn(?:s|ing)? money|make money|invest|\bsafe\b|\bsecure\b|100x|moon\b|audited|revolution/i.test(plain)) bad('it promises too much or uses a word that is not allowed', 'वादा या मना किया हुआ शब्द');
   const allowed = new Set([...xNums(t.facts), '402']), extra = xNums(body.replace(/x402/gi, ' ')).filter((x) => !allowed.has(x));

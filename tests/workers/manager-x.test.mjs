@@ -119,6 +119,7 @@ c = xCheck(LONG, 1); ok(c.ok && c.body === GOOD, 'too long: cut back to whole se
 ok(!xCheck('AIC ' + 'is a very long word salad without any full stop '.repeat(6), 1).ok, 'too long and nothing to cut: fails');
 for (const [bad, why] of [[GOOD + ' https://x.com/a', 'a link'], [GOOD + ' #x402', 'a hashtag'], [GOOD + ' @base', 'a name'], [GOOD + ' 🚀', 'an emoji'], [GOOD + ' भरोसा', 'Hindi'], [GOOD.replace(/AIC/g, 'Our tool'), 'no AIC'],
   [GOOD + ' It is guaranteed.', 'a promise'], [GOOD + ' Pure profit.', 'profit'], [GOOD + ' It is safe.', 'safe'], [GOOD + ' Fully audited.', 'audited'], [GOOD + ' Used by 5000 agents.', 'an invented number'], [GOOD + ' Fees are 2%.', 'another number']]) ok(!xCheck(bad, 1).ok, 'not allowed: ' + why);
+ok(xCheck(GOOD.replace('AIC', 'AI Credit'), 1).ok && xCheck(GOOD.replace('AIC', 'ai credit'), 1).ok, 'the full name AI Credit is as good as AIC');
 ok(xCheck(GOOD + ' Not audited yet.', 1).ok && xCheck(GOOD + ' It has not been audited.', 1).ok && xCheck(GOOD + ' Still unaudited.', 1).ok, 'saying that it is not audited is fine');
 ok(xCheck('An AIC buyer who gets wrong data can complain within 1 day, with a stake of 10% of the price. The judge has 7 days to decide.', 6).ok && !xCheck('An AIC buyer who gets wrong data can complain within 2 days, with a stake of 10% of the price. The judge has 7 days.', 6).ok, 'numbers of the facts pass, others do not');
 // --- a whole round: Manager -> Agent A writes -> code and Agent B check -> the post is kept for the owner ---
@@ -143,12 +144,13 @@ ok(xp.length === 1 && xp[0].deal === id1 && xp[0].body === GOOD && xp[0].art ===
 ok(gemAsked + cfAsked.length - asked0 === 1, 'one AI call for the check');
 await cron(); ok(lastEst().data.startsWith(SEL.confirm), 'the Manager pays');
 deals[deals.length - 1].status = 4;
-html2 = await (await get('/')).text(); ok(html2.includes('X के लिए पोस्ट') && html2.includes(GOOD.slice(0, 60)) && html2.includes('aic-manager-1.7'), 'the page shows the post');
+html2 = await (await get('/')).text(); ok(html2.includes('X के लिए पोस्ट') && html2.includes(GOOD.slice(0, 60)) && html2.includes('aic-manager-1.7.1'), 'the page shows the post');
 // four a day
 const n0 = calls.est.length; await cron(); ok(calls.est.length === n0 && !kv.has('v15:pending'), 'no second post right after the first');
-html2 = await (await get('/')).text(); ok(/दिन में 4 काम/.test(html2), 'the page says four a day');
-NOW += 21700; LATEST += 100000; await cron(); let pend3 = JSON.parse(kv.get('v15:pending') || 'null');
-ok(pend3 && pend3.x.n === 1 && pend3.title.endsWith(X_TOPICS[1].title), 'six hours later the next topic: ' + (pend3 && pend3.title));
+html2 = await (await get('/')).text(); ok(/दिन में 8 काम/.test(html2), 'the page says eight a day');
+NOW += 7200; LATEST += 36000; await cron(); ok(!kv.has('v15:pending'), 'two hours later: not yet');
+NOW += 3700; LATEST += 18000; await cron(); let pend3 = JSON.parse(kv.get('v15:pending') || 'null');
+ok(pend3 && pend3.x.n === 1 && pend3.title.endsWith(X_TOPICS[1].title), 'three hours after the first, the next topic: ' + (pend3 && pend3.title));
 // a post with an invented number: no payment by the Manager, no complaint, nothing for the owner
 deals.push({ buyer: M, seller: pend3.worker, amount: 1000, terms: pend3.taskHash, report: '0x' + '00'.repeat(32), createdAt: NOW - 30, deliverBy: NOW + 86000, reviewBy: 0, resolveBy: 0, status: 1 });
 const id2 = U16 + deals.length - 1, BAD = GOOD + ' Already used by 5000 agents.';

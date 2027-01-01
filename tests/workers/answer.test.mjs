@@ -97,7 +97,7 @@ ch.st.deals[Number(id)].status = 5; d = await s.j('/aic/deal?id=' + id); ok(!d.a
 r = await post(s, { dealId: id, contract: E16, at: ch.now, signature: psign(B1, 'AIC answer\nDeal: ' + id + '\nContract: ' + E16 + '\nTime: ' + ch.now) }); ok(r.status === 410 && (await r.json()).code === 'refunded', 'a refunded deal gets nothing');
 ch.st.deals[Number(id)].status = 4; r = await post(s, { dealId: id, contract: E16, at: ch.now, signature: psign(B1, 'AIC answer\nDeal: ' + id + '\nContract: ' + E16 + '\nTime: ' + ch.now) }); ok(r.status === 200, 'a finished deal still does');
 // the guide and the list of endpoints
-t = await s.t('/llms.txt'); ok(/POST "answer\.send"/.test(t) && /PaidBySignature/.test(t), 'the guide explains it'); r = await s.j('/openapi.json'); ok(r.paths['/aic/answer'] && r.paths['/aic/answer'].post.operationId === 'getAnswerAgain' && r.info.version === 'aic-x402-kit-1.8.2', 'OpenAPI');
+t = await s.t('/llms.txt'); ok(/POST "answer\.send"/.test(t) && /PaidBySignature/.test(t), 'the guide explains it'); r = await s.j('/openapi.json'); ok(r.paths['/aic/answer'] && r.paths['/aic/answer'].post.operationId === 'getAnswerAgain' && r.info.version === 'aic-x402-kit-1.8.3', 'OpenAPI');
 // Harawal AI, the product of the live shop: bought, lost, and fetched again hours later
 { newChain(); kv.clear(); const CODE = '// Harawal AI test copy\nexport default {};\n// ==== HARAWAL AI : end ====\n'; kv.set('product:harawal-ai', CODE);
   const hs = await ready({ DATA }), hb = X.addressOf(B1); fund(hb, 50000); let q = await hs.go('/api/harawal-ai'); ok(q.status === 402, 'Harawal AI is offered: ' + q.status); const ha = offerOf(q);

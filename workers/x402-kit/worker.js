@@ -32,6 +32,9 @@
 //  हिंदी: यह AIC का खुला (ओपन सोर्स) x402 सर्वर है। कोई भी बेचने वाला अपना पता डालकर इसकी
 //  अपनी कॉपी चला सकता है, और कोई भी AI एजेंट खरीद सकता है। अभी टेस्ट मोड: सौदा 1 USDC तक।
 //
+//  v1.8.3 (1 Jan 2027): the same for people. On /market a deal now has the button "Get my data again": one signature in the wallet (personal_sign,
+//   no payment, nothing on Base), and the page shows the data and says whether its hash is the one in the deal. A deal is found by its number.
+//  हिंदी: बाज़ार वाले पेज पर अब "अपना माल दोबारा लें" बटन है। सौदे का नंबर डालिए, वॉलेट से एक दस्तख़त कीजिए, और वही माल दोबारा मिल जाता है।
 //  v1.8.2 (1 Jan 2027): a buyer that lost the answer gets it again later, without a payment. POST /aic/answer {dealId, at, signature}: the buyer
 //   signs a short text with its own wallet (personal_sign; /aic/deal?id=N gives the text), and gets the same bytes, as long as this shop holds
 //   them (45 days, in KV). Only the buyer of the deal, and only for a deal of this shop. The same payment sent again still works for 15 minutes
@@ -116,7 +119,7 @@
 //  v0.3 (19 Dec 2026): नया कॉन्ट्रैक्ट v1.3; deals() और reputation() का नया ढांचा।
 // =====================================================================
 
-const WORKER_VERSION = 'aic-x402-kit-1.8.2';
+const WORKER_VERSION = 'aic-x402-kit-1.8.3';
 
 // ---------------- settings (Cloudflare Variables override these) ----------------
 const DEFAULTS = {
@@ -1894,6 +1897,8 @@ input{width:100%;min-height:46px;border:1px solid #8fa197;border-radius:10px;pad
 <div class="row"><span id="who" class="soft"></span><button id="connect" data-en="Connect wallet">वॉलेट जोड़ें</button></div>
 <h2 data-en="For sale">बिकने वाला सामान</h2>
 <div id="items"></div>
+<p class="soft" data-en="Bought something before? Enter the number of your deal to see it, or to get your data again.">पहले कुछ ख़रीदा था? अपने सौदे का नंबर डालिए: सौदा दिखेगा, और खोया हुआ माल दोबारा मिल सकेगा।</p>
+<form id="find" class="row"><input id="dealno" inputmode="numeric" maxlength="15" aria-label="Deal number / सौदे का नंबर" placeholder="#"><button class="plain" data-en="Show my deal">मेरा सौदा देखें</button></form>
 <section id="dealbox" class="item" hidden></section>
 <h2 id="sell" data-en="Sell your data here">अपना डेटा यहाँ बेचें</h2>
 <div class="item">
@@ -1936,7 +1941,7 @@ function draw() {
     const s = el('p', undefined, 'soft'); s.append(i.own ? T('AIC की अपनी दुकान ', 'AIC\\'s own shop ') : new URL(i.url).hostname + ' ', scan('address/' + i.seller, i.seller.slice(0, 6) + '…' + i.seller.slice(-4)),
       ' · ' + (i.sellerGood + i.sellerBad ? T('सही सौदे ', 'good deals ') + i.sellerGood + ', ' + T('हारी शिकायतें ', 'lost complaints ') + i.sellerBad : T('नया विक्रेता, अभी कोई रिकॉर्ड नहीं', 'new seller, no record yet'))); c.append(s);
     const row = el('div', undefined, 'row'), b = el('button', i.id === 'harawal-ai' ? T('सिर्फ़ कोड ख़रीदें', 'Buy the code only') : T('ख़रीदें', 'Buy')); if (i.id === 'harawal-ai' && !(bought && bought.id === i.id)) c.append(el('p', T('सबसे आसान: एक दस्तख़त, कुल 1 USDC, और एजेंट अपने वॉलेट व ब्लॉकचेन ID के साथ चालू। इसमें 0.1 जमानत है, जो एजेंट छोड़ने पर वापस मिलती है। ETH नहीं चाहिए।', 'Easiest: one signature, 1 USDC in total, and the agent runs with its own wallet and blockchain ID. 0.1 of it is a bond that comes back when you give the agent up. No ETH needed.')), startLink()); b.onclick = () => run(b, () => buy(i)); row.append(el('span', i.price, 'price'), b); c.append(row);
-    if (bought && bought.id === i.id) c.append(answer());
+    if (bought && bought.id === i.id && !bought.again) c.append(answer());
     box.append(c);
   }
   drawDeal();
@@ -1978,6 +1983,12 @@ function drawDeal() {
   const st = { Delivered: T('डेटा मिल गया, आपके जवाब का इंतज़ार', 'delivered, waiting for you'), Released: T('पैसा बेचने वाले को मिल गया', 'the seller is paid'), Disputed: T('शिकायत दर्ज है, जज फ़ैसला करेगा', 'complaint open, the judge decides'), Refunded: T('पैसा वापस मिल गया', 'money returned') }[d.status] || d.status;
   box.append(el('h3', T('सौदा #', 'Deal #') + d.dealId), el('p', usdc(d.amountAtomic) + ' · ' + st));
   if (d.status === 'Delivered' && !mine) box.append(el('p', T('जवाब देने के लिए वही वॉलेट जोड़िए जिससे ख़रीदा था।', 'To answer, connect the wallet that bought it.'), 'soft'));
+  if (d.answer) { // v1.8.3: the data once more, for the buyer alone
+    const own = me && d.buyer.toLowerCase() === me.toLowerCase(), a = el('div', undefined, 'acts'), g = el('button', T('अपना माल दोबारा लें', 'Get my data again'), 'plain');
+    if (bought && bought.again && bought.deal === d.dealId) box.append(answer());
+    g.onclick = () => run(g, again); a.append(g);
+    box.append(a, el('p', own ? T('माल खो गया हो, तो यहाँ से वही माल दोबारा मिलेगा। वॉलेट में एक दस्तख़त होगा; पैसा नहीं लगता और ब्लॉकचेन पर कुछ नहीं जाता।', 'Lost your data? Here you get the same data again. One signature in your wallet; it costs nothing, and nothing goes to the blockchain.') : T('माल दोबारा लेने के लिए वही वॉलेट जोड़िए जिससे ख़रीदा था।', 'To get the data again, connect the wallet that bought it.'), 'soft'));
+  }
   if (!mine) return;
   const acts = el('div', undefined, 'acts'), y = el('button', T('सही है, पैसा दे दो', 'It is right, pay the seller')), n = el('button', T('गलत है, शिकायत करो', 'It is wrong, complain'), 'plain');
   y.onclick = () => run(y, () => act('confirm')); n.onclick = () => run(n, () => act('dispute')); acts.append(y, n);
@@ -2044,6 +2055,20 @@ async function buy(i) {
   draw(); say(T('हो गया। यह रहा आपका डेटा, सौदा #', 'Done. Here is your data, deal #') + bought.deal);
   document.querySelector('.got').scrollIntoView({ block: 'center' });
 }
+// v1.8.3: the buyer signs a short text (no payment) and gets the bytes of the deal again; the hash is compared with the deal on Base
+async function again() {
+  if (!me) await connect();
+  await showDeal(deal.dealId); if (!deal || !deal.answer) throw new Error(T('इस सौदे का माल दोबारा नहीं मिल सकता।', 'The data of this deal cannot be fetched again.'));
+  if (deal.buyer.toLowerCase() !== me.toLowerCase()) throw new Error(T('यह सौदा किसी और वॉलेट का है। वही वॉलेट जोड़िए जिससे ख़रीदा था।', 'This deal belongs to another wallet. Connect the wallet that bought it.'));
+  say(T('वॉलेट में दस्तख़त कीजिए। इसमें कोई पैसा नहीं लगता।', 'Sign in your wallet. This costs nothing.'));
+  const signature = await ethereum.request({ method: 'personal_sign', params: ['0x' + hex(new TextEncoder().encode(deal.answer.sign)), me] }); say(T('माल ला रहे हैं…', 'Fetching your data…'));
+  const r = await fetch('/aic/answer', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...deal.answer.send, signature }) }), text = await r.text();
+  if (r.status !== 200) { let why = text.slice(0, 300); try { why = JSON.parse(text).error; } catch { /* plain text */ } throw new Error(T('नहीं मिला: ', 'It did not work: ') + why); }
+  let kind = 'own'; try { const v = JSON.parse(text); if (v && Array.isArray(v.signals) && v.until) kind = 'ai-signal'; } catch { if (text.trimEnd().endsWith('// ==== HARAWAL AI : end ====')) kind = 'harawal-ai'; }
+  bought = { id: kind, text, again: true, deal: String(deal.dealId), match: deal.report === '0x' + hex(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text)))) }; // compared with the chain, not with the word of the seller
+  draw(); say(bought.match ? T('यह रहा आपका माल, सौदा #', 'Here is your data, deal #') + bought.deal : T('माल आया, पर उसका हैश सौदे से नहीं मिला। इसे इस्तेमाल न करें।', 'The data came, but its hash is not the one in the deal. Do not use it.'), !bought.match);
+  const got = document.querySelector('.got'); if (got) got.scrollIntoView({ block: 'center' });
+}
 async function act(name) {
   await showDeal(deal.dealId); if (!deal || !deal[name]) throw new Error(T('इस सौदे में अब यह नहीं हो सकता।', 'This is not possible any more.'));
   say(T('वॉलेट में दस्तख़त कीजिए।', 'Sign in your wallet.'));
@@ -2055,6 +2080,7 @@ async function act(name) {
 }
 $('lang').onclick = () => { en = !en; try { localStorage.setItem('aic-lang', en ? 'en' : 'hi'); } catch { /* no storage */ } say(''); draw(); };
 $('connect').onclick = () => run($('connect'), async () => { await connect(); say(T('वॉलेट जुड़ गया।', 'Wallet connected.')); });
+$('find').onsubmit = (ev) => { ev.preventDefault(); const v = $('dealno').value.trim().replace('#', ''); if (!/^[0-9]{1,15}$/.test(v)) { say(T('सौदे का नंबर अंकों में लिखिए।', 'Write the number of the deal in digits.'), true); return; } say(''); history.replaceState(null, '', '/market?deal=' + v); showDeal(v).then(() => $('dealbox').scrollIntoView({ block: 'center' })).catch(() => say(T('सौदा नहीं पढ़ पाए, दोबारा दबाइए।', 'The deal could not be read, press again.'), true)); };
 $('add').onsubmit = (ev) => { ev.preventDefault(); const b = $('add').querySelector('button'); run(b, async () => {
   say(T('दुकान जाँच रहे हैं…', 'Checking the shop…'));
   const r = await fetch('/aic/market/list', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url: $('link').value.trim() }) }), j = await r.json();

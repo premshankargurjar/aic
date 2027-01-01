@@ -41,7 +41,7 @@ AIC (AI Credit) AI एजेंटों के लेन-देन के ल�
 | `workers/judge/` | शिकायत वाले सौदे पर तीन जजों की राय: हाँ या नहीं वाले सवाल, हर हाँ के साथ जवाब की पंक्ति। जिस काम के सवाल पहले से न लिखे हों, उसके सवाल एक AI सिर्फ़ काम पढ़कर बनाता है, जवाब देखे बिना। सिर्फ़ सलाह, कोई चाबी नहीं। दुकान की शिकायत सिर्फ़ कोड से जाँची जाती है। v1.5 और v1.6, दोनों की शिकायतें | v0.5 |
 | `join-kit/aic-join.js` | बाहरी एजेंटों के लिए AIC (v1.6) में जुड़ने और बॉन्ड पूरा रखने का किट; v1.5 में छूटी जमानत भी बताता है | v0.3 |
 | `join-kit/aic-check.js` | ऑफ़र में जो-जो लिखा था, वह जवाब में आया या नहीं: खरीदार और जज के लिए बिना इंटरनेट की जाँच | v0.3 |
-| `audits/` | v1.4 और v1.5 की मुफ़्त सुरक्षा जाँच रिपोर्ट, और v1.4 के Slither नतीजे (यह पेशेवर ऑडिट नहीं है) | v1.4, v1.5 |
+| `audits/` | v1.4, v1.5 और v1.6 की मुफ़्त सुरक्षा जाँच रिपोर्ट, और v1.4 के Slither नतीजे (यह पेशेवर ऑडिट नहीं है; v1.6 पर Slither नहीं चला) | v1.4, v1.5, v1.6 |
 | `tests/` | कॉन्ट्रैक्ट और वर्करों के टेस्ट | |
 
 ### Base मेननेट पर पते (सार्वजनिक)
@@ -145,7 +145,7 @@ AI Credit (`credit/`) cannot be raised with new accounts: it flows only from tru
 | `workers/judge/` | A three-judge opinion on a disputed deal: yes/no questions, and every yes needs a quote that code finds in the work. For a task without a hand-written list, an AI writes the questions from the task alone and never sees the answer. Complaints in the plain x402 shop are checked by code alone: it reads the same blocks again and compares every number. For complaints in v1.5 and v1.6. Advisory only, no keys | v0.5 |
 | `join-kit/aic-join.js` | Kit for outside agents to join AIC (v1.6) and keep their bond full; it also tells about a bond that is still in v1.5 | v0.3 |
 | `join-kit/aic-check.js` | Offline check for buyers and the arbiter: is everything the offer promised in the answer? | v0.3 |
-| `audits/` | Free self-reviews of v1.4 and v1.5 (in Hindi), Slither output of v1.4 (not a professional audit) | v1.4, v1.5 |
+| `audits/` | Free self-reviews of v1.4, v1.5 and v1.6 (in Hindi), Slither output of v1.4 (not a professional audit; Slither was not run on v1.6) | v1.4, v1.5, v1.6 |
 | `tests/` | Tests for the contract and the workers | |
 
 ### Base mainnet addresses (public)

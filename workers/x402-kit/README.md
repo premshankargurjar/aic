@@ -43,6 +43,7 @@ const answer = await wrapFetchWithPayment(fetch, client)('https://<server>/api/s
 Good to know:
 
 - **Nobody pays twice.** The same payment sent again within 15 minutes gets exactly the same bytes, so a client that lost the answer can simply repeat its request. This works even if another copy of the server answers.
+- **Lost the answer later?** After those 15 minutes the buyer of a deal asks with a signature of its own wallet: `GET /aic/deal?id=N` gives the text to sign (`answer.sign`, with personal_sign) and the body to send (`answer.send`), and `POST /aic/answer` returns the same bytes. No payment, nothing on Base. A shop with a KV namespace keeps the bytes of every sale for 45 days, and compares their sha256 with `deals(id).report` before it hands them out. Only the buyer of the deal can ask, only for a deal of this shop, and a refunded deal gets nothing. Why not simply the same payment again for longer: a used payment is public on Base, so it says nothing about who is asking. To find a deal again, read the event `PaidBySignature(id, buyer, nonce, bound)` of the contract with your address and the nonce of your payment. (Added in v1.8.2; tested on a pretend chain, see `tests/workers/answer.test.mjs`.)
 - **No gas for the buyer, also later.** `/aic/deal?id=N` gives the messages a buyer can sign to confirm or to complain, and `POST /aic/act` sends the signature to the contract. Anybody else can send it too.
 - **Check it yourself:** `sha256(body)` = `reportHash` in the `PAYMENT-RESPONSE` header = `deals(id).report`, and `deals(id).terms` = `sha256(termsText)` of the offer (`accepts[].extra.aic`).
 - **A limit of plain x402:** the ordinary signature names the contract, not the seller. So a buyer should send it only to the shop it wants to buy from, and the contract takes it only up to 0.01 USDC.
@@ -129,6 +130,7 @@ This server runs the same check on its own data and answers HTTP 502 instead of 
 | `/buy` | Page for a browser wallet such as MetaMask: buy with one signature, then confirm or complain (currently in Hindi) |
 | `/aic/deal?id=N` | One deal of contract v1.6, with the messages its buyer can sign. Both contracts count from 0, so for an older deal add `&contract=0x6611f74ccc619555C7E5F1249919d30B3D3889db` (v1.5) |
 | `POST /aic/act` | Sends a buyer's signed confirm or complaint to the contract; this server pays the gas |
+| `POST /aic/answer` | The answer of a deal once more, for its buyer alone: `{dealId, at, signature}`, signed as `/aic/deal` says. The same bytes, without a payment |
 | `/buyer`, `/seller` | The same for the older way (currently in Hindi) |
 
 ## Use it from an AI assistant (MCP)

@@ -1,5 +1,5 @@
 // =====================================================================
-//  AIC x402 Kit v1.6.0 (open source, MIT License)
+//  AIC x402 Kit v1.8.1 (open source, MIT License)
 //  Copyright (c) 2026 Prem Shankar Gurjar
 //
 //  An x402 (HTTP 402) seller server for AI agents. The buyer's payment goes into an AIC
@@ -32,6 +32,26 @@
 //  हिंदी: यह AIC का खुला (ओपन सोर्स) x402 सर्वर है। कोई भी बेचने वाला अपना पता डालकर इसकी
 //  अपनी कॉपी चला सकता है, और कोई भी AI एजेंट खरीद सकता है। अभी टेस्ट मोड: सौदा 1 USDC तक।
 //
+//  v1.8.2 (1 Jan 2027): a buyer that lost the answer gets it again later, without a payment. POST /aic/answer {dealId, at, signature}: the buyer
+//   signs a short text with its own wallet (personal_sign; /aic/deal?id=N gives the text), and gets the same bytes, as long as this shop holds
+//   them (45 days, in KV). Only the buyer of the deal, and only for a deal of this shop. The same payment sent again still works for 15 minutes
+//   only, because a used payment is public on Base and proves nothing about who asks. Asked by Hermes (Calibrated Ghosts) in issue #2. Nothing to set.
+//  हिंदी: पैसे देकर जवाब खो देने वाला खरीदार अब बाद में भी वही माल दोबारा ले सकता है, नए पैसे के बिना। बस अपने वॉलेट से एक छोटा दस्तख़त।
+//  v1.8.1 (28 Dec 2026): a signal also when an AI model gets stuck. The first try of v1.8.0 made none: only two models gave a usable answer, and these
+//   two did not agree. Now the models are asked to think less, so that they are not cut off before they answer, and up to two more models step in
+//   until there are three usable answers. If it fails all the same, /aic/signals names the reason ("problem"). Nothing to set.
+//  हिंदी: कोई AI अटक जाए, तो भी सिग्नल बने। AI से अब कम सोचकर सीधा जवाब माँगा जाता है, और दो और AI उसकी जगह लेने को तैयार रहते हैं। कोई नई सेटिंग नहीं।
+//  v1.8.0 (28 Dec 2026): the AI signals name a price. Every 2 hours three AI models say which price ETH and BTC will reach within 24 hours, up
+//   or down. Just as far on the other side is the limit. The price of every 1500th block (about 5 minutes) decides what is reached first: right,
+//   opposite, or not reached. Signals of v1.7.0 are finished by their own rule and stay in the record. Nothing to set. SIGNAL_NEURONS is the part
+//   of the free Workers AI of a day that the signals may use (3000 of 10000).
+//  हिंदी: AI सिग्नल अब "खरीदो, बेचो, रुको" नहीं कहते, सीधा भाव बताते हैं: अगले 24 घंटे में BTC और ETH कहाँ तक जाएँगे। हर 2 घंटे पर नया सिग्नल।
+//   निशाना पहले छुआ तो सही, उतनी ही दूर उल्टी हद पहले छुई तो उल्टा, और कुछ नहीं छुआ तो "नहीं पहुँचा"। कोई नई सेटिंग नहीं।
+//  v1.7.0 (28 Dec 2026): AI signals, a third product. The hash of every signal is written to Base before it is sold, and everybody sees later if it
+//   was right: /signals for people, /aic/signals as JSON. It costs 0.01 USDC at /api/ai-signal, with any x402 client.
+//   To turn it on: Bindings -> Add -> Workers AI, variable name AI. (SIGNALS = off turns it off, SIGNAL_PRICE_ATOMIC is the price.)
+//  हिंदी: तीसरा सामान, AI सिग्नल। बिकने से पहले हर सिग्नल की मुहर ब्लॉकचेन पर लगती है और बाद में सही-गलत सबको दिखता है (/signals)।
+//   चालू करने के लिए सिर्फ़ Workers AI का Binding जोड़ें, नाम AI।
 //  v1.6.0 (28 Dec 2026): contract v1.6 (0xFc00Fdb8…2918). Nothing to set: an older address of SALE_CONTRACT in Cloudflare counts as the new one.
 //   - The server moves by itself: it posts its bond in v1.6, collects what is finished in v1.5, and takes its bond there back.
 //   - One record: the register, AI Credit, good and bad deals count both contracts together. "Harawal AI N" keeps its number for ever.
@@ -96,7 +116,7 @@
 //  v0.3 (19 Dec 2026): नया कॉन्ट्रैक्ट v1.3; deals() और reputation() का नया ढांचा।
 // =====================================================================
 
-const WORKER_VERSION = 'aic-x402-kit-1.6.0';
+const WORKER_VERSION = 'aic-x402-kit-1.8.2';
 
 // ---------------- settings (Cloudflare Variables override these) ----------------
 const DEFAULTS = {
@@ -119,6 +139,9 @@ const DEFAULTS = {
   TRUST_ROOTS: '0xd701cBa5cEF6670605CC78bf31571d0Bc7Fa7153', // buyers whose confirmed deals give full AI Credit, comma separated (default: the AIC manager)
   MARKETPLACE: 'on', // the market pages /market and /aic/market (they need SELLER_KEY and the KV binding DATA); off = no market
   HARAWAL_PRICE_ATOMIC: '5000', // price of one copy of Harawal AI, 5000 = 0.005 USDC
+  SIGNALS: 'on', // AI signals (they need the Workers AI binding AI, SELLER_KEY and the KV binding DATA); off = none
+  SIGNAL_PRICE_ATOMIC: '10000', // price of one AI signal, 10000 = 0.01 USDC: the most that an ordinary x402 signature can pay
+  SIGNAL_NEURONS: '3000', // so much of the free Workers AI of a day (10000 neurons for all workers of the account together) may the signals use; then they wait for the next day
   REGISTER_FROM_BLOCK: '73400000', // the agent register reads joins and leaves in OLD_SALE_CONTRACT from this block on (a little before the contract was made)
   REGISTER_FROM_NEW: '76364000', // and in SALE_CONTRACT from this one
   OFFICIAL_NAMES: '0x2c5d28C456270B33f28BFD33120014A501DdFe53=AIC Shop, 0xd701cBa5cEF6670605CC78bf31571d0Bc7Fa7153=AIC Manager, 0xf19c3CbA7daEf06B3ff4169e0735a639fc1E9eE1=Agent A, 0x121c1135724a0259a4C560cCBD2a0af3A1e8F89f=Agent B', // agents of the operator, shown with a mark; nobody else can take these names
@@ -248,6 +271,8 @@ function config(env) {
   if (c.SOURCE_URL && !/^https:\/\/\S+$/.test(c.SOURCE_URL)) c.SOURCE_URL = '';
   if (c.sale && c.sale.seller && lower(c.sale.seller) === lower(c.SELLER)) c.sale.setup.push('SELLER_KEY must belong to a new, separate wallet, not to SELLER');
   c.market = !!(c.sale && c.kv && isAddr(c.SALE_CONTRACT) && lower(c.MARKETPLACE) !== 'off');
+  c.ai = env && env.AI && typeof env.AI.run === 'function' ? env.AI : null;
+  c.signals = !!(c.ai && c.kv && c.sale && c.sale.key && isAddr(c.SALE_CONTRACT) && lower(c.SIGNALS) !== 'off' && /^[1-9][0-9]{0,6}$/.test(c.SIGNAL_PRICE_ATOMIC) && BigInt(c.SIGNAL_PRICE_ATOMIC) <= TEST_MODE_MAX_PRICE_ATOMIC);
   c.official = new Map(c.OFFICIAL_NAMES.split(/[,;\n]+/).map((x) => x.split('=').map((y) => y.trim())).filter((x) => isAddr(x[0]) && x[1]).map((x) => [lower(x[0]), x[1].slice(0, 40)]));
   c.setup = setup;
   c.ready = setup.length === 0;
@@ -791,12 +816,13 @@ function reasonOf(e) {
 }
 
 // ---------------- is the shop open? (remembered for a minute) ----------------
-let saleMem = null;
+let saleMem = null; // one entry for each price
 async function saleInfo(cfg, fresh) {
   const sale = cfg.sale;
   if (!sale) return null;
   const key = lower([sale.contract, cfg.oldSale, sale.seller, cfg.PRICE_ATOMIC, cfg.RPC_URL].join('|'));
-  if (!fresh && saleMem && saleMem.key === key && Date.now() - saleMem.at < (saleMem.ready ? 60000 : 4000)) return saleMem;
+  const mem = saleMem && saleMem[key];
+  if (!fresh && mem && Date.now() - mem.at < (mem.ready ? 60000 : 4000)) return mem;
   const s = { key, at: Date.now(), ready: false, contract: sale.contract, seller: sale.seller, todo: sale.setup.map((text) => ({ code: 'setting', text })) };
   const need = (code, text) => s.todo.push({ code, text });
   if (!s.todo.length) {
@@ -831,7 +857,7 @@ async function saleInfo(cfg, fresh) {
     } catch (e) { need('rpc', 'Base could not be read just now: ' + e.message); }
   }
   s.ready = !s.todo.length;
-  saleMem = s;
+  saleMem = { ...saleMem, [key]: s };
   return s;
 }
 // The server joins by itself as soon as the wallet holds the bond and a little ETH: it signs, nobody has to approve anything.
@@ -956,6 +982,7 @@ async function plainOffer(cfg, origin, s) {
         terms, termsText: saleTermsText(cfg), termsRule: 'terms = sha256(utf8(termsText)), the same as deals(dealId).terms', offer: signOffer(cfg, s, origin + cfg.RESOURCE_PATH, terms),
         acceptance: cfg.acceptance, acceptanceRule: cfg.acceptance ? ACCEPTANCE_RULE : null,
         reviewWindowSeconds: s.reviewWindow, complaintStakeAtomic: s.stake.toString(), complaintStakePercent: s.stakePercent, guide: origin + '/llms.txt',
+        ...(cfg.seal ? { seal: { ...cfg.seal, note: 'You get exactly the text with this sha256. It was written to Base before it went on sale. A target that is not reached is no reason for a complaint; a text with another sha256 is.' } } : {}),
       },
     },
   };
@@ -971,13 +998,14 @@ async function saleOffer(cfg, origin, s) {
 }
 // The description that x402 directories read (/.well-known/x402.json). A buyer still pays by the fresh, signed offer of the 402 answer.
 async function manifest(cfg, origin) {
-  const s = await saleInfo(cfg), resources = [];
-  if (s && s.ready) {
+  const resources = [];
+  for (const c of [cfg, await signalShop(cfg, origin).catch(() => null)]) {
+    const s = c && await saleInfo(c); if (!s || !s.ready) continue;
     resources.push({
-      url: origin + cfg.RESOURCE_PATH, type: 'http', method: 'GET',
-      description: cfg.PRODUCT_NAME + ': ' + cfg.PRODUCT_DESCRIPTION + ' Test mode, not audited. The payment waits in the AIC escrow contract on Base until the buyer confirms or ' + secsText(s.reviewWindow) + ' pass without a complaint.',
-      mimeType: cfg.DATA_MODE === 'demo' ? 'application/json' : cfg.DATA_TYPE,
-      accepts: [{ scheme: BigInt(cfg.PRICE_ATOMIC) <= s.plainMax ? 'exact' : BOUND, network: NETWORK, amount: cfg.PRICE_ATOMIC, asset: cfg.USDC, payTo: s.contract, maxTimeoutSeconds: SALE_TIMEOUT, extra: { name: USDC_NAME, version: USDC_DOMAIN_VERSION } }],
+      url: origin + c.RESOURCE_PATH, type: 'http', method: 'GET',
+      description: c.PRODUCT_NAME + ': ' + c.PRODUCT_DESCRIPTION + ' Test mode, not audited. The payment waits in the AIC escrow contract on Base until the buyer confirms or ' + secsText(s.reviewWindow) + ' pass without a complaint.',
+      mimeType: c.DATA_MODE === 'demo' ? 'application/json' : c.DATA_TYPE,
+      accepts: [{ scheme: BigInt(c.PRICE_ATOMIC) <= s.plainMax ? 'exact' : BOUND, network: NETWORK, amount: c.PRICE_ATOMIC, asset: cfg.USDC, payTo: s.contract, maxTimeoutSeconds: SALE_TIMEOUT, extra: { name: USDC_NAME, version: USDC_DOMAIN_VERSION } }],
     });
   }
   return { x402Version: 2, name: 'AIC x402', description: 'x402 shop with escrow for AI agents on Base (test mode, not audited).', documentation: origin + '/llms.txt', openapi: origin + '/openapi.json', source: cfg.SOURCE_URL || null, resources };
@@ -1073,7 +1101,9 @@ async function plainAnswer(cfg, origin, s, p, v, sale, d) {
     success: true, transaction: sale.tx, network: v === 1 ? 'base' : NETWORK, payer: p.from, amount: p.value,
     extensions: { aic: {
       dealId: sale.id, contract: s.contract, seller: s.seller, terms: await saleTerms(cfg), reportHash: await bodyHash(d.body), hashAlgorithm: 'sha256(response body bytes)',
+      ...(cfg.seal ? { seal: cfg.seal } : {}),
       reviewWindowSeconds: s.reviewWindow, deal: origin + '/aic/deal?id=' + sale.id + (lower(s.contract) === lower(cfg.sale.contract) ? '' : '&contract=' + s.contract),
+      lost: 'Lost these bytes later? Their buyer gets them again without a payment: "deal" shows how (POST ' + origin + ANSWER_PATH + ').',
       next: 'If the data is right, there is nothing to do. If it is wrong or not complete, complain within the review time; the link in "deal" shows how.',
     } },
   };
@@ -1108,7 +1138,7 @@ async function plainPay(cfg, origin, header, v) {
     if (BigInt(p.validBefore) < BigInt(nowSeconds() + 10)) return await again('the payment signature has expired');
     const terms = await saleTerms(cfg), refused = async (e) => {
       const why = reasonOf(e);
-      if (/used or canceled|already used/i.test(why)) return again('this payment signature was already used (the same answer comes again only for ' + SAME_ANSWER_SECONDS / 60 + ' minutes)');
+      if (/used or canceled|already used/i.test(why)) return again('this payment signature was already used (the same answer comes again only for ' + SAME_ANSWER_SECONDS / 60 + ' minutes; later its buyer asks with a signature of its wallet: POST ' + origin + ANSWER_PATH + ', see /aic/deal?id=<dealId>)');
       return no('the payment was refused: ' + (/exceeds balance/i.test(why) ? 'not enough USDC on Base' : why) + '. Nothing was taken.');
     };
     let d, tx, report;
@@ -1130,6 +1160,7 @@ async function plainPay(cfg, origin, header, v) {
     const sale = { id: BigInt(log.topics[1]).toString(), tx, report };
     if (sold.size > 500) sold.clear();
     sold.set(pay, sale);
+    await keepAnswer(cfg, s, report, d);
     return await plainAnswer(cfg, origin, s, p, v, sale, d);
   } finally { busyBuyers.delete(buyer); }
 }
@@ -1155,6 +1186,7 @@ async function saleDeal(cfg, origin, idText, contract) {
   if (!r[0].ok) return json(404, { error: `deal #${idText} was not found in ${E}` });
   const d = decodeDeal(r[0].data), stake = BigInt(r[1].data), until = nowSeconds() + 3600, open = d.status === 2 && nowSeconds() <= d.reviewBy;
   const time = (t) => (t ? new Date(t * 1000).toISOString() : null), sign = (action, value) => ({ sign: actTypedData(cfg, { contract: E }, action, id, d.buyer, value, until), send: { action, dealId: idText, contract: E, validAfter: '0', validBefore: String(until), signature: '<the signature>' } });
+  const at = nowSeconds(), lost = d.status >= 2 && d.status !== 5 && BigInt(d.report) !== 0n;
   return json(200, {
     dealId: idText, contract: E, status: STATUS[d.status] || String(d.status), buyer: d.buyer, seller: d.seller, amountAtomic: d.amount.toString(), terms: d.terms, report: d.report,
     createdAt: time(d.createdAt), reviewEndsAt: time(d.reviewBy), decisionBy: time(d.resolveBy), judge: '0x' + word(r[2].data, 0).slice(24), complaintStakeAtomic: stake.toString(),
@@ -1163,7 +1195,59 @@ async function saleDeal(cfg, origin, idText, contract) {
       dispute: { why: 'The data is wrong or not complete. The stake comes back if you are right, or if nobody decides within 7 days. If the complaint is false, the seller gets it.', ...sign('dispute', stake) },
       how: 'Sign "sign" with eth_signTypedData_v4, then POST "send" as JSON to ' + origin + '/aic/act. No gas needed. The nonce must be the same as nonceFor(2 or 3, dealId, 0) in the contract. You can also call confirm(dealId), or USDC.approve and dispute(dealId), with your own gas.',
     } : {}),
+    ...(lost ? { answer: { why: 'Lost the answer? The buyer of this deal gets the same bytes again. No payment, nothing on Base.', sign: answerText(E, idText, at), send: { dealId: idText, contract: E, at, signature: '<the signature>' },
+      how: 'Sign the text "sign" with personal_sign (EIP-191) of the buyer wallet, then POST "send" as JSON to ' + origin + ANSWER_PATH + ' within ' + ANSWER_SIGN_SECONDS / 60 + ' minutes. The body of the answer is the data, and sha256(body) is "report". A shop keeps the bytes for ' + ANSWER_KEEP / 86400 + ' days.' } } : {}),
   });
+}
+// ---------------- the answer of a deal once more, for its buyer alone ----------------
+// A buyer that lost the answer asks again with a fresh signature of its own wallet. No payment, nothing on Base.
+// The payment itself is no proof of who asks: once used it is public on Base. So the same payment gets the answer again for 15 minutes only,
+// and after that only this way. The bytes are kept under their own hash, so the same goods are kept once, however often they are sold.
+const ANSWER_KEEP = 60 * 60 * 24 * 45, ANSWER_SIGN_SECONDS = 600, ANSWER_PATH = '/aic/answer';
+const answerKey = (contract, report) => 'answer:' + lower(contract) + ':' + lower(report);
+const answerText = (contract, idText, at) => 'AIC answer\nDeal: ' + idText + '\nContract: ' + lower(contract) + '\nTime: ' + at;
+const keptAnswers = new Map(); // key -> when this isolate wrote it
+async function keepAnswer(cfg, s, report, d) {
+  try {
+    const key = answerKey(s.contract, report);
+    if (!cfg.kv || Date.now() - (keptAnswers.get(key) || 0) < 86400000) return;
+    await cfg.kv.put(key, JSON.stringify({ body: d.body, type: d.type, at: Date.now() }), { expirationTtl: ANSWER_KEEP });
+    if (keptAnswers.size > 200) keptAnswers.clear();
+    keptAnswers.set(key, Date.now());
+  } catch { /* the sale is made; the buyer has its answer */ }
+}
+// The bytes with exactly this hash, or null: the kept copy, or the goods of today when they are still the same.
+async function answerBytes(cfg, origin, contract, report) {
+  const hit = async (d) => (d && typeof d.body === 'string' && lower(await bodyHash(d.body)) === lower(report) ? { body: d.body, type: d.type || cfg.DATA_TYPE } : null);
+  let d = cfg.kv ? await hit(await cfg.kv.get(answerKey(contract, report), 'json').catch(() => null)) : null;
+  if (d) return d;
+  const shops = [cfg];
+  try { shops.push(await agentShop(cfg)); } catch { /* not sold here */ }
+  for (const back of [0, 1]) { try { shops.push(await signalShop(cfg, origin, back)); } catch { /* no such signal */ } }
+  for (const a of shops) {
+    if (a && a.DATA_MODE === 'static' && !a.stored && (d = await hit({ body: a.DATA_TEXT, type: a.DATA_TYPE }))) return d;
+  }
+  return null;
+}
+async function saleAnswer(cfg, origin, request) {
+  const bad = (status, code, error) => json(status, { ok: false, code, error });
+  let b; try { b = JSON.parse((await request.text()).slice(0, 2000)); } catch { b = null; }
+  if (!b || !/^[0-9]{1,15}$/.test(String(b.dealId)) || !Number.isInteger(b.at) || !/^0x[0-9a-fA-F]{128}(00|01|1b|1c)$/i.test(b.signature || '')) return bad(400, 'format', 'send JSON: {dealId, at (seconds), signature}. GET ' + origin + '/aic/deal?id=<dealId> gives the text to sign');
+  const E = saleAt(cfg, b.contract), idText = String(b.dealId);
+  if (!E) return bad(400, 'contract', 'contract must be ' + cfg.sale.contract + (cfg.oldSale ? ' or ' + cfg.oldSale : ''));
+  if (Math.abs(nowSeconds() - b.at) > ANSWER_SIGN_SECONDS) return bad(400, 'time', 'the signature is too old: sign again with at = now, in seconds');
+  const text = enc.encode(answerText(E, idText, b.at)), h = bytesToHex(keccak256(new Uint8Array([...enc.encode('\x19Ethereum Signed Message:\n' + text.length), ...text])));
+  const sg = strip0x(b.signature), v = parseInt(sg.slice(128), 16), v27 = (v < 27 ? v + 27 : v).toString(16);
+  const r = await saleCalls(cfg, [{ to: E, data: SEL.deals + encUint(BigInt(idText)) }, { to: '0x' + '1'.padStart(40, '0'), data: '0x' + h + v27.padStart(64, '0') + sg.slice(0, 128) }]);
+  if (!r[0].ok) return bad(404, 'deal', `deal #${idText} was not found in ${E}`);
+  const d = decodeDeal(r[0].data), s = await saleInfo(cfg);
+  if (!(r[1].ok && strip0x(r[1].data).length === 64 && BigInt(r[1].data) === BigInt(d.buyer))) return bad(401, 'signature', 'the signature is not from the buyer of this deal');
+  if (!s.seller || lower(d.seller) !== lower(s.seller)) return bad(404, 'seller', 'this deal was not sold by this shop');
+  if (d.status === 5) return bad(410, 'refunded', 'the money of this deal went back to the buyer');
+  if (d.status < 2 || BigInt(d.report) === 0n) return bad(409, 'no answer', 'this deal has no delivered answer');
+  const a = await answerBytes(cfg, origin, E, d.report);
+  if (!a) return bad(404, 'gone', 'this shop does not hold these bytes any more. "report" in the deal still proves what was sold: ' + origin + '/aic/deal?id=' + idText);
+  return new Response(a.body, { status: 200, headers: { 'Content-Type': a.type, 'AIC-Deal': idText, 'AIC-Contract': E, 'AIC-Report': lower(d.report), 'Cache-Control': 'no-store', ...CORS, 'Access-Control-Expose-Headers': CORS['Access-Control-Expose-Headers'] + ', AIC-Deal, AIC-Contract, AIC-Report' } });
 }
 // sends a buyer's signed "confirm" or complaint about a deal of this shop
 async function saleAct(cfg, request) {
@@ -1266,6 +1350,384 @@ async function agentShop(cfg) {
 }
 // ==== HARAWAL AI : end of the product ====
 
+// ==== AI SIGNALS (the third product of this shop) : start ====
+// Every 2 hours three AI models of three different makers get the numbers of the market data above, and nothing else. Each names alone, for ETH
+// and for BTC, one price that will be reached within the next 24 hours. Two of three decide if it goes up or down; the target is the middle of
+// their prices. Just as far away on the other side is the limit. Right = the target is reached first; opposite = the limit is reached first;
+// not reached = neither of them in 24 hours. The price counts at every 1500th block of Base (about every 5 minutes).
+// Before a signal is sold, the wallet of the shop writes the sha256 of its exact text to Base ("the seal"). Every seal also names the one
+// before and the newest results. So nobody, also not the seller, can change a signal later, or leave out a wrong one.
+// A buyer gets exactly the sealed text, so the report in the deal is the same hash. On when Workers AI is bound as AI, besides SELLER_KEY and the
+// KV binding DATA; the Cron Trigger makes and checks the signals (every 30 minutes is good). SIGNALS = off turns it off.
+// Signals of v1.7.0 (BUY, SELL or WAIT) are still checked by their own rule and stay in the record.
+// हिंदी: हर 2 घंटे पर तीन अलग कंपनियों के AI असली भाव देखकर बताते हैं कि BTC और ETH अगले 24 घंटे में किस भाव तक जाएँगे। बिकने से पहले हर सिग्नल की
+// मुहर (हैश) Base पर लगती है। भाव निशाने तक पहले पहुँचा तो सही, उतनी ही दूर उल्टी हद तक पहले गया तो उल्टा, और कहीं नहीं पहुँचा तो "नहीं पहुँचा"।
+const SIGNAL_PATH = '/api/ai-signal', SIGNAL_KEY = 'signals:v1', SIGNAL_DAYS = 'market:days:v1';
+const SIGNAL_EVERY = 7200, SIGNAL_AHEAD = 86400; // a new one every 2 hours (at even hours UTC), each for the next 24 hours
+const SIGNAL_TRY = 5400, SIGNAL_TRIES = 2; // tries for 90 minutes, but only 2 times when the models did answer: that costs a part of the free AI of the day, which other workers need too (see SIGNAL_NEURONS)
+const SIGNAL_SEAL = 900, SIGNAL_FRESH = 14400; // the seal comes within 15 minutes after the prices were read, or not at all; for sale for 4 hours at most, usually until the next one
+const SIGNAL_STEP = 1500, SIGNAL_READ = 24; // every 1500th block counts, 24 of them at most in one run
+const SIGNAL_NEAR = 1, SIGNAL_FAR = 8, SIGNAL_VOTES = 2, SIGNAL_ROWS = 60, SIGNAL_FEW = 100; // a target is 1% to 8% away
+const SIGNAL_PAIRS = ['ETH/USDC', 'BTC/USDC'], SIGNAL_ACCEPTANCE = '{"required":["ETH/USDC","BTC/USDC"],"observe":"signals[].pair"}';
+const SIGNAL_RULE = 'Each call names a target: a price that will be reached within 24 hours. The limit is just as far away on the other side. The price counts at every block of Base whose number can be divided by 1500 (about every 5 minutes), after the block of the signal and not later than "until". right = the target is reached first; opposite = the limit is reached first; not reached = neither of them in that time. A blind guess gets about as many right as opposite.';
+const SIGNAL_NOTE = 'Made by AI models from public prices only: no news, no order book. Forecasts are often wrong; look at the record before you trust one. Not financial advice.';
+// limit = what this model calls its length setting; extra = keeps the thinking short, because a model that thinks too long is cut off before it answers;
+// alt = also try the "responses" form; price = neurons for a million tokens [read, written].
+// The first three are asked, the others step in, one after the other, until there are three usable answers: then two of them always agree on up or down.
+const ADVISERS = [
+  { id: '@cf/openai/gpt-oss-20b', name: 'gpt-oss-20b', maker: 'OpenAI', limit: 'max_tokens', out: 3000, extra: { reasoning_effort: 'low' }, alt: true, price: [18182, 27273] },
+  { id: '@cf/mistralai/mistral-small-3.1-24b-instruct', name: 'Mistral Small 3.1', maker: 'Mistral', limit: 'max_tokens', out: 800, price: [31876, 50488] },
+  { id: '@cf/zai-org/glm-4.7-flash', name: 'GLM-4.7 Flash', maker: 'Z.ai', limit: 'max_completion_tokens', out: 1500, extra: { chat_template_kwargs: { enable_thinking: false } }, price: [5500, 36400] },
+  { id: '@cf/google/gemma-4-26b-a4b-it', name: 'Gemma 4 26B', maker: 'Google', limit: 'max_completion_tokens', out: 1500, extra: { chat_template_kwargs: { enable_thinking: false } }, price: [9091, 27273] },
+  { id: '@cf/meta/llama-4-scout-17b-16e-instruct', name: 'Llama 4 Scout', maker: 'Meta', limit: 'max_tokens', out: 800, price: [24545, 77273] },
+];
+const isoOf = (t) => new Date(t * 1000).toISOString().replace('.000Z', 'Z');
+const signed2 = (x) => (x > 0 ? '+' : '') + x.toFixed(2) + '%';
+
+// ---------------- the three opinions ----------------
+const ADVICE_SYSTEM = `You are one of three independent analysts. The other two work alone, and you do not see their answers.
+You get prices of ETH and BTC that were read from public pools on the Base blockchain. These numbers are all you know. You have no news, no order book and no other data, so never mention any.
+
+For each of the two, name ONE price that it will reach at some moment in the next 24 hours. Choose the direction first: above the price now if you expect a rise, below it if you expect a fall. Your price must be at least 1% and at most 8% away from the price now.
+
+How you are checked, in public and on a blockchain: the price is read every 5 minutes. You are right if your price is reached within 24 hours, before the price has moved just as far in the other direction. So a price close by is not easier: the limit on the other side is then just as close. And a price far away is often not reached at all. Look at how far the price usually moves in a day.
+
+Write exactly two lines and nothing else, in this form:
+ETH|your price as a plain number|the reason in simple English, at most 20 words, with one or two of the numbers|the same reason in simple, everyday Hindi
+BTC|your price as a plain number|the reason in simple English, at most 20 words, with one or two of the numbers|the same reason in simple, everyday Hindi`;
+function adviceFor(x, days, markets) {
+  const line = (a) => a.map((v) => String(round(v, v > 10000 ? 0 : 1))).join(' '), pc = (v) => (v === null ? 'not known' : v + '%'), far = (m, d) => String(round(m.price * (1 + d / 100), m.price > 10000 ? 0 : 1));
+  const part = (m, k) => m.pair + (k === 'c' ? ' (BTC is cbBTC)' : '') + '\nprice now ' + m.price + '; change over 1 hour ' + pc(m.changePct.h1) + ', 4 hours ' + pc(m.changePct.h4) + ', 24 hours ' + pc(m.changePct.h24) +
+    '\n24 hour high ' + m.range24h.high + ', low ' + m.range24h.low + ', the price now is at ' + pc(m.range24h.positionPct) + ' of that range' +
+    '\naverage of the last 6 hours ' + m.averages.last6h + ', of 24 hours ' + m.averages.last24h + '; usual move in one hour ' + pc(m.hourlyVolatilityPct) + (m.hourlyVolatilityPct ? ', in a day about ' + round(m.hourlyVolatilityPct * Math.sqrt(24), 1) + '%' : '') +
+    '\nhourly prices, oldest first: ' + line(x.hours.map((h) => h[k])) + (days.length > 2 ? '\ndaily prices at 00:00 UTC, oldest first: ' + line(days.map((d) => d[k])) : '') +
+    '\nyour price for a rise: from ' + far(m, SIGNAL_NEAR) + ' to ' + far(m, SIGNAL_FAR) + '; for a fall: from ' + far(m, -SIGNAL_NEAR) + ' down to ' + far(m, -SIGNAL_FAR);
+  return [{ role: 'system', content: ADVICE_SYSTEM }, { role: 'user', content: 'Time now: ' + isoOf(x.now.t) + '\n\n' + part(markets[0], 'e') + '\n\n' + part(markets[1], 'c') + '\n\nNow write the two lines.' }];
+}
+// models answer in different forms; this finds the text in each of them
+function aiText(r) {
+  if (r == null) return '';
+  if (typeof r === 'string') return r;
+  if (r.result != null && r.response === undefined && r.choices === undefined) return aiText(r.result);
+  if (typeof r.response === 'string') return r.response;
+  const c = Array.isArray(r.choices) ? r.choices[0] : null;
+  if (c) { const v = c.message && c.message.content != null ? c.message.content : c.text; return Array.isArray(v) ? v.map((y) => (y && (y.text || y.content)) || '').join('') : String(v || ''); }
+  if (typeof r.output_text === 'string') return r.output_text;
+  if (Array.isArray(r.output)) return r.output.filter((o) => o && o.type === 'message').map((o) => (Array.isArray(o.content) ? o.content : []).map((y) => (y && y.text) || '').join('')).join('\n');
+  return r.response && typeof r.response === 'object' ? aiText(r.response) : '';
+}
+// { 'ETH/USDC': { d: distance of the named price in %, reason, reasonHi }, 'BTC/USDC': … }, or null when one of the two is missing or makes no sense
+function parseAdvice(text, prices) {
+  const out = {}, clean = String(text || '').replace(/<think>[\s\S]*?<\/think>/gi, '\n').replace(/^[\s\S]*<\/think>/i, '\n').replace(/```[a-z]*/gi, '\n');
+  for (const l of clean.split(/\r?\n/)) { // some models think aloud first: the last line on each pair counts
+    const m = l.match(/^[\s>*\-•"'`(|\d.]*(ETH|BTC)(?:\/USDC?)?["'`*)\s]*[|:]["'`*\s]*(?:USDC?|\$)?\s*(\d[\d,]*(?:\.\d+)?)(k?)\s*(?:USDC?|\$)?["'`*\s]*(?:[|:](.*))?$/i)
+      || l.match(/^[\s>*\-•"'`(|\d.]*(ETH|BTC)(?:\/USDC?)?["'`*)\s]*\|[^|\d]{0,20}(\d[\d,]*(?:\.\d+)?)(k?)(?![\d.]*%)[^|]{0,60}\|(.*)$/i); // the second form: a remark next to the price
+    if (!m) continue;
+    const i = m[1].toUpperCase() === 'ETH' ? 0 : 1, d = (Number(m[2].replace(/,/g, '')) * (m[3] ? 1000 : 1) / prices[i] - 1) * 100;
+    if (!(Math.abs(d) >= 0.05 && Math.abs(d) <= 15)) continue; // the price now once more, or a slip of the pen
+    const [en, hi] = (m[4] || '').split('|').map((s) => cut(s.replace(/^[\s"'`*|]+|[\s"'`*|]+$/g, ''), 240));
+    out[SIGNAL_PAIRS[i]] = { d: Math.sign(d) * Math.min(SIGNAL_FAR, Math.max(SIGNAL_NEAR, Math.abs(d))), reason: en || '', reasonHi: hi && /[\u0900-\u097f]/.test(hi) ? hi.replace(/व[ोॉ]ल[ािीेैॅ]*ट[ािीेैॅ]*ल[ािीेैॅ]*टी/g, 'उतार-चढ़ाव') : '' };
+  }
+  return SIGNAL_PAIRS.every((p) => out[p]) ? out : null;
+}
+async function askAdviser(ai, m, messages, prices) {
+  const base = { messages, temperature: 0, [m.limit]: m.out }, forms = m.extra ? [{ ...base, ...m.extra }, base] : [base];
+  if (m.alt) forms.push({ instructions: messages[0].content, input: messages.slice(1), max_output_tokens: m.out });
+  let last = '', cost = 0;
+  for (const input of forms) {
+    let timer;
+    try {
+      const late = new Promise((_, no) => { timer = setTimeout(() => no(new Error('no answer in time')), 110000); });
+      const r = await Promise.race([ai.run(m.id, input), late]), text = aiText(r), u = (r && (r.usage || (r.result && r.result.usage))) || {};
+      cost += ((Number(u.prompt_tokens ?? u.input_tokens) || messages.reduce((s, y) => s + y.content.length, 0) / 2.5) * m.price[0] + (Number(u.completion_tokens ?? u.output_tokens) || text.length / 2.5) * m.price[1]) / 1e6;
+      const say = parseAdvice(text, prices);
+      if (say) return { m, say, cost };
+      const done = Number(u.completion_tokens ?? u.output_tokens) || 0, cutOff = done >= m.out * 0.97 || /length|max/i.test(String((r && r.choices && r.choices[0] && r.choices[0].finish_reason) || ''));
+      last = cutOff ? 'it was cut off after ' + (done || m.out) + ' tokens, before a usable answer' : 'its answer was not in the asked form (' + (cut(text.replace(/\s+/g, ' ').trim(), 70) || 'empty') + ')';
+      break; // it did answer, and that costs: the same question in another form would cost it once more
+    } catch (e) {
+      last = String((e && e.message) || e).slice(0, 160);
+      if (!/schema|unknown|unexpected|additional|not allowed|invalid|unrecognized|required propert|oneOf|5006|8001|8002/i.test(last)) break; // only a refused form is tried in another form
+    } finally { clearTimeout(timer); }
+  }
+  return { m, error: last, cost };
+}
+async function askAdvisers(ai, messages, prices) {
+  const got = await Promise.all(ADVISERS.slice(0, 3).map((m) => askAdviser(ai, m, messages, prices)));
+  for (const m of ADVISERS.slice(3)) if (got.filter((x) => x.say).length < 3 && !got.some((x) => /4006|neuron|free allocation/i.test(x.error || ''))) got.push(await askAdviser(ai, m, messages, prices));
+  return { votes: got.filter((x) => x.say).slice(0, 3), errors: got.filter((x) => !x.say).map((x) => x.m.name + ': ' + x.error), cost: got.reduce((s, x) => s + x.cost, 0) };
+}
+// up or down as at least two of them say, and the middle of the prices that these two or three named
+function callOf(votes, i, price) {
+  const all = votes.map((v) => v.say[SIGNAL_PAIRS[i]]), up = all.filter((x) => x.d > 0), down = all.filter((x) => x.d < 0), mine = up.length > down.length ? up : down;
+  if (mine.length < SIGNAL_VOTES || up.length === down.length) return null;
+  const raw = price * (1 + mine.reduce((s, x) => s + x.d, 0) / mine.length / 100), target = i ? Math.round(raw / 10) * 10 : Math.round(raw * 2) / 2, best = mine.find((x) => x.reason && x.reasonHi) || mine.find((x) => x.reason) || mine[0];
+  return { price, target, limit: round(2 * price - target, 2), agree: mine.length + ' of ' + votes.length, reason: best.reason, reasonHi: best.reasonHi };
+}
+
+// ---------------- prices for the models ----------------
+// One price a day for two weeks, kept in KV. It is only extra knowledge for the models: a day that cannot be read is left out.
+async function marketDays(cfg, x) {
+  const last = Math.floor(x.now.t / 86400), first = x.hours[0], perBlock = (x.now.t - first.t) / (x.now.b - first.b), want = [];
+  for (let d = last - 13; d <= last; d++) want.push(d);
+  const have = { ...(await cfg.kv.get(SIGNAL_DAYS, 'json').catch(() => null)) }, missing = want.filter((d) => !have[d]).reverse().slice(0, 8), blocks = missing.map((d) => Math.max(1, x.now.b - Math.round((x.now.t - d * 86400) / perBlock)));
+  if (missing.length) {
+    const got = await rpcMany(cfg, blocks.map(hourCall)); let added = 0;
+    missing.forEach((d, i) => { const h = got[i] && hourOf(blocks[i], got[i]); if (h && Math.abs(h.t - d * 86400) <= 3600) { have[d] = h; added++; } });
+    if (added) await cfg.kv.put(SIGNAL_DAYS, JSON.stringify(Object.fromEntries(Object.entries(have).filter(([d]) => Number(d) > last - 16)))).catch(() => {});
+  }
+  return want.filter((d) => have[d]).map((d) => have[d]);
+}
+
+// ---------------- what the server remembers ----------------
+// n = the last number, prev = its hash, slot = the last 2 hours that have a signal, tries = [slot, tries that cost something], ai = [day, neurons used],
+// wait = made but the seal is not confirmed yet, open = sealed and still running (never shown to anybody who has not paid), rows = finished,
+// sum = [right, opposite, not reached] for each pair, pb = the last block whose price was looked at. checked, right, tally: only for signals of v1.7.0
+// A running signal: p = prices then, to = targets, no = limits, o = results (null, 1 right, -1 opposite, 0 not reached), w = [block, time, price] of the moment
+let signalMem = null;
+async function readSignals(cfg, fresh) {
+  if (!fresh && signalMem && signalMem.kv === cfg.kv && Date.now() - signalMem.at < 30000) return signalMem.st;
+  const st = { v: 1, n: 0, prev: '', slot: 0, tries: [0, 0], ai: [0, 0], lock: 0, wait: null, open: [], rows: [], sum: [[0, 0, 0], [0, 0, 0]], pb: 0, checked: 0, right: 0, tally: {}, problem: '', ...(await cfg.kv.get(SIGNAL_KEY, 'json')) }; // an error here stops the run: the numbers must never start again from 1
+  signalMem = { kv: cfg.kv, at: Date.now(), st };
+  return st;
+}
+async function saveSignals(cfg, st) { await cfg.kv.put(SIGNAL_KEY, JSON.stringify(st)); signalMem = { kv: cfg.kv, at: Date.now(), st }; }
+
+// ---------------- the check: follow the price of every running signal ----------------
+function applyPrice(st, x) { // one reading, for all of them
+  for (const r of st.open) {
+    if (!r.to || x.b <= r.b) continue;
+    [x.e, x.c].forEach((price, i) => {
+      if (r.o[i] !== null) return;
+      const v = round(price, 2), up = r.to[i] > r.p[i];
+      if (x.t > r.until) r.o[i] = 0;
+      else if (up ? v >= r.to[i] : v <= r.to[i]) { r.o[i] = 1; r.w[i] = [x.b, x.t, v]; }
+      else if (up ? v <= r.no[i] : v >= r.no[i]) { r.o[i] = -1; r.w[i] = [x.b, x.t, v]; }
+    });
+  }
+}
+// Reads the blocks since the last run, strictly in order: when one cannot be read, the rest waits for the next run. So everybody who repeats it gets the same result.
+async function followPrices(cfg, st) {
+  const running = st.open.filter((r) => r.to); if (!running.length) { st.pb = 0; return { read: 0, finished: [] }; }
+  const head = await headBlock(cfg), last = Math.floor((head.b - 15) / SIGNAL_STEP) * SIGNAL_STEP, list = []; let read = 0, stuck = false;
+  for (let b = Math.floor(Math.max(st.pb, Math.min(...running.map((r) => r.b))) / SIGNAL_STEP) * SIGNAL_STEP + SIGNAL_STEP; b <= last && list.length < SIGNAL_READ; b += SIGNAL_STEP) list.push(b);
+  for (let i = 0; i < list.length && !stuck; i += 8) {
+    if (i) await sleep(500); // free RPC plans count the calls of each second
+    const part = list.slice(i, i + 8), got = await rpcMany(cfg, part.map(hourCall));
+    for (let k = 0; k < part.length && !stuck; k++) {
+      const x = got[k] && hourOf(part[k], got[k]);
+      if (x) { applyPrice(st, x); st.pb = part[k]; read++; } else stuck = true;
+    }
+  }
+  const over = st.open.filter((r) => r.to && r.o.every((o) => o !== null));
+  for (const r of over) await finishSignal(cfg, st, r);
+  return { read, finished: over.map((r) => r.n), ...(stuck ? { problem: 'a price could not be read, it is tried again in the next run' } : {}) };
+}
+async function finishSignal(cfg, st, r) { // the result is kept next to the text, for ever; the list for the page holds the newest ones
+  const x = await cfg.kv.get('signal:' + r.n, 'json');
+  if (x) await cfg.kv.put('signal:' + r.n, JSON.stringify({ hash: x.hash, text: x.text, row: r }));
+  if (r.to) r.o.forEach((o, i) => { st.sum[i][o === 1 ? 0 : o === -1 ? 1 : 2]++; });
+  st.open = st.open.filter((o) => o.n !== r.n); st.rows.push(r); st.rows.sort((a, b) => a.n - b.n);
+  st.rows = st.rows.filter((y, i, all) => i >= all.length - SIGNAL_ROWS || !y.rt);
+}
+// The signals of v1.7.0 said BUY, SELL or WAIT, and the price exactly 24 hours later decides: at least 1% up, at least 1% down, or less than 1%.
+// The first block whose time is T or later: lo is a block before T, hi one at T or later
+async function blockAt(cfg, T, lo, hi) {
+  for (let i = 0; i < 12 && hi.b - lo.b > 1; i++) {
+    const gap = hi.b - lo.b, g = lo.b + Math.round(((T - lo.t) / Math.max(1, hi.t - lo.t)) * gap); // first near the expected place, and every third time evenly over the rest
+    const at = [...new Set((i % 3 === 2 ? [1, 2, 3, 4, 5, 6, 7, 8].map((k) => lo.b + Math.round((gap * k) / 9)) : [-3000, -200, -15, -2, 2, 15, 200, 3000].map((d) => g + d)).map((b) => Math.min(hi.b - 1, Math.max(lo.b + 1, b))))];
+    const got = await rpcMany(cfg, at.map((b) => ['eth_call', [{ to: MULTICALL, data: SELM.timestamp }, blockHex(b)]]));
+    if (got.every((x) => x === null)) throw new Error('older blocks could not be read');
+    at.forEach((b, k) => { if (got[k] === null) return; const t = Number(num(got[k], 0)); if (t < T) { if (b > lo.b) lo = { b, t }; } else if (b < hi.b) hi = { b, t }; });
+  }
+  if (hi.b - lo.b > 1) throw new Error('the block of that time was not found');
+  return hi.b;
+}
+async function checkOlder(cfg, st, r) {
+  const head = await headBlock(cfg); if (head.t < r.until) return { did: 'nothing', why: 'Base has not reached that time yet' };
+  const cb = await blockAt(cfg, r.until, { b: r.b, t: r.at }, head), got = (await rpcMany(cfg, [hourCall(cb)]))[0], x = got && hourOf(cb, got);
+  if (!x || x.t < r.until) throw new Error('the prices of block ' + cb + ' could not be read');
+  r.cb = cb; r.q = [round(x.e, 2), round(x.c, 2)]; r.m = r.q.map((v, i) => round((v / r.p[i] - 1) * 100, 2));
+  r.r = r.m.map((m, i) => ((r.s[i] === 'BUY' ? m >= 1 : r.s[i] === 'SELL' ? m <= -1 : Math.abs(m) < 1) ? 1 : 0));
+  r.r.forEach((good) => { st.right += good; st.checked++; });
+  await finishSignal(cfg, st, r); st.problem = '';
+  await saveSignals(cfg, st);
+  return { did: 'checked', number: r.n, result: r.r };
+}
+
+// ---------------- cron: one big step at a time ----------------
+async function signalTick(cfg) {
+  if (!cfg.signals) return { did: 'nothing', why: 'no signals here' };
+  const st = structuredClone(await readSignals(cfg, true)), t = nowSeconds(), slot = Math.floor(t / SIGNAL_EVERY), day = Math.floor(t / 86400);
+  if (t - st.lock < 600) return { did: 'nothing', why: 'another run is at work' };
+  const hide = (e) => String(e && e.message ? e.message : e).split(cfg.RPC_URL).join('(rpc)').replace(/https?:\/\/\S+/g, '(link)').slice(0, 600); // everybody can read this: no links with a key in them
+  try {
+    if (st.wait) return await sealSignal(cfg, st);
+    if (st.tries[0] !== slot || st.ver !== WORKER_VERSION) st.tries = [slot, 0]; // a new version of this code may try again at once
+    st.ver = WORKER_VERSION;
+    if (st.ai[0] !== day) st.ai = [day, 0];
+    const f = await followPrices(cfg, st).catch((e) => ({ read: 0, finished: [], problem: hide(e) })), older = st.open.find((r) => !r.to && t > r.until + 20);
+    if (slot > st.slot && st.tries[1] < SIGNAL_TRIES && st.ai[1] < Number(cfg.SIGNAL_NEURONS) && (noneYet(st) || t - slot * SIGNAL_EVERY < SIGNAL_TRY)) return { ...(await makeSignal(cfg, st, slot)), finished: f.finished };
+    if (older) return await checkOlder(cfg, st, older);
+    if (f.finished.length || f.read > 12) await saveSignals(cfg, st); // otherwise the next run simply reads the same few blocks again: fewer writes to KV
+    return { did: f.finished.length ? 'checked' : 'nothing', finished: f.finished, read: f.read, ...(f.problem ? { problem: f.problem } : {}), next: nextTime(cfg, st, t) };
+  } catch (e) {
+    st.problem = isoOf(t) + ' ' + hide(e); st.lock = 0;
+    await saveSignals(cfg, st);
+    return { did: 'nothing', problem: st.problem };
+  }
+}
+async function makeSignal(cfg, st, slot) {
+  st.lock = nowSeconds(); await saveSignals(cfg, st);
+  const x = await marketRead(cfg); if (x.problem) throw new Error('prices: ' + x.problem);
+  const days = await marketDays(cfg, x).catch(() => []);
+  const markets = [marketOf('ETH/USDC', POOL_ETH, 'WETH', x.now.eth, x.now.ethMean, x.hours, 'e', x.ago), marketOf('BTC/USDC', POOL_BTC, 'cbBTC', x.now.btc, x.now.btcMean, x.hours, 'c', x.ago)], prices = markets.map((m) => m.price);
+  const { votes, errors, cost } = await askAdvisers(cfg.ai, adviceFor(x, days, markets), prices);
+  if (cost) { st.tries[1]++; st.ai[1] = Math.round(st.ai[1] + cost); }
+  if (votes.length < SIGNAL_VOTES) throw new Error('only ' + votes.length + ' of the AI models gave a usable answer (' + errors.join('; ') + ')');
+  const calls = SIGNAL_PAIRS.map((p, i) => callOf(votes, i, prices[i])); if (calls.includes(null)) throw new Error('only two usable answers, and they do not agree if the price goes up or down (' + errors.join('; ') + ')');
+  st.failed = errors.map((x) => x.replace(/ \(.*$/, '')); // names and causes only: the signal is about to be sold
+  const n = st.n + 1, until = x.now.t + SIGNAL_AHEAD;
+  const text = JSON.stringify({
+    product: 'AIC AI signals', number: n, madeAt: isoOf(x.now.t), until: isoOf(until), block: x.now.b,
+    signals: calls.map((c, i) => ({ pair: SIGNAL_PAIRS[i], direction: c.target > c.price ? 'up' : 'down', price: c.price, target: c.target, limit: c.limit, movePct: round((c.target / c.price - 1) * 100, 2), agree: c.agree,
+      says: SIGNAL_PAIRS[i].slice(0, 3) + (c.target > c.price ? ' rises to ' : ' falls to ') + c.target + ' within 24 hours, before it touches ' + c.limit, reason: c.reason, reasonHi: c.reasonHi })),
+    rule: SIGNAL_RULE, opinions: votes.map((v) => ({ model: v.m.name, maker: v.m.maker, ...Object.fromEntries(SIGNAL_PAIRS.map((p) => [p, signed2(v.say[p].d)])) })),
+    markets, before: st.prev || null, record: 'GET /aic/signals on the server that sold it, or /signals for people', salt: toHex(crypto.getRandomValues(new Uint8Array(16))), chainId: CHAIN_ID, note: SIGNAL_NOTE,
+  }, null, 2) + '\n';
+  const hash = await bodyHash(text);
+  await cfg.kv.put('signal:' + n, JSON.stringify({ hash, text }));
+  st.wait = { n, hash, slot, at: x.now.t, until, b: x.now.b, p: prices, to: calls.map((c) => c.target), no: calls.map((c) => c.limit), g: calls.map((c) => c.agree), o: [null, null], w: [null, null], told: st.rows.filter((r) => !r.rt).slice(0, 4).map((r) => r.n) };
+  await saveSignals(cfg, st); // before anything is sent: from here on this number stands for this text only
+  return sealSignal(cfg, st);
+}
+const RESULT = { 1: 'right', '-1': 'opposite', 0: 'not reached' };
+const callsText = (r) => SIGNAL_PAIRS.map((p, i) => p.slice(0, 3) + (r.to ? ' to ' + r.to[i] + ' ' + RESULT[r.o[i]] : ' ' + r.s[i] + ' ' + signed2(r.m[i]) + ' ' + (r.r[i] ? 'right' : 'wrong'))).join(', ');
+const sums = (st) => st.sum[0].map((v, k) => v + st.sum[1][k]); // [right, opposite, not reached]
+function sealText(st, w) { // plain English, to be read on BaseScan: input data, view as UTF-8
+  const [good, opp, miss] = sums(st);
+  return ['AIC signal ' + w.n, 'sha256 ' + strip0x(w.hash), 'made ' + isoOf(w.at), 'until ' + isoOf(w.until), 'before ' + (st.prev ? strip0x(st.prev) : 'none'),
+    ...st.rows.filter((r) => w.told.includes(r.n)).map((r) => 'result of ' + r.n + ': ' + callsText(r)), 'so far ' + good + ' right, ' + opp + ' opposite, ' + miss + ' not reached'].join(' | ');
+}
+async function sealSignal(cfg, st) {
+  const w = st.wait, late = nowSeconds() - w.at > SIGNAL_SEAL;
+  let rc = w.tx ? await rpcSure(cfg, 'eth_getTransactionReceipt', [w.tx]) : null;
+  if (!rc && late) { // not sealed in time, so never sold. Its number is used up, because a transaction may still be on its way: no number may stand for two texts
+    st.n = w.n; st.rows.push({ n: w.n, at: w.at, until: w.until, void: 1, rt: w.tx || '-' });
+    st.wait = null; st.lock = 0; st.problem = isoOf(nowSeconds()) + ' signal ' + w.n + ' was not sealed in time and not sold';
+    await saveSignals(cfg, st);
+    return { did: 'dropped', number: w.n };
+  }
+  if (!rc) {
+    if (!w.tx) {
+      try { w.tx = await sendTx(cfg, '0x' + utfHex(sealText(st, w)), cfg.sale.seller); }
+      catch (e) { st.wait = null; throw new Error('the seal was not sent: ' + reasonOf(e)); } // surely not on Base: the number stays free
+    }
+    rc = await waitReceipt(cfg, w.tx);
+    if (!rc) { st.lock = 0; await saveSignals(cfg, st); return { did: 'waiting for the seal', number: w.n, tx: w.tx }; } // the next run looks for it
+  }
+  if (rc.status !== '0x1') { delete w.tx; throw new Error('the seal of signal ' + w.n + ' failed on Base'); }
+  const sb = Number(BigInt(rc.blockNumber)), block = await rpcSure(cfg, 'eth_getBlockByNumber', [rc.blockNumber, false]), { slot, told, ...row } = w;
+  st.open.push({ ...row, sb, st: Number(BigInt(block.timestamp)) });
+  for (const r of st.rows) if (told.includes(r.n)) r.rt = w.tx; // these results are on Base now too
+  st.rows = st.rows.filter((y, i, all) => i >= all.length - SIGNAL_ROWS || !y.rt);
+  Object.assign(st, { n: w.n, prev: w.hash, slot: w.to ? slot : 0, wait: null, lock: 0, problem: '' }); // a slot number of v1.7.0 was counted in 8 hours
+  await saveSignals(cfg, st);
+  return { did: 'sealed', number: w.n, tx: w.tx };
+}
+
+// ---------------- the product ----------------
+async function signalText(cfg, r) { // the sealed text, only when it still has the sealed hash
+  const x = await cfg.kv.get('signal:' + r.n, 'json');
+  return x && typeof x.text === 'string' && await bodyHash(x.text) === r.hash ? x.text : null;
+}
+const scoreText = (st) => { const [good, opp, miss] = sums(st), all = good + opp + miss; return all ? good + ' right, ' + opp + ' opposite, ' + miss + ' not reached so far (a blind guess gets about as many right as opposite' + (all < SIGNAL_FEW ? '; too few yet to mean anything' : '') + ')' : 'none is finished yet'; };
+const noneYet = (st) => ![...st.open, ...st.rows].some((r) => r.to); // the very first one does not wait for an even hour
+function nextTime(cfg, st, t) { // when the next one can be expected: the Cron Trigger looks every half hour
+  const slot = Math.floor(t / SIGNAL_EVERY), day = Math.floor(t / 86400), half = (Math.floor(t / 1800) + 1) * 1800;
+  if (st.ai[0] === day && st.ai[1] >= Number(cfg.SIGNAL_NEURONS)) return isoOf((day + 1) * 86400);
+  const due = slot > st.slot && !(st.tries[0] === slot && st.ver === WORKER_VERSION && st.tries[1] >= SIGNAL_TRIES) && (noneYet(st) || half - slot * SIGNAL_EVERY < SIGNAL_TRY);
+  return isoOf(due ? half : (slot + 1) * SIGNAL_EVERY);
+}
+const sealOf = (r, origin) => ({ number: r.n, sha256: r.hash, transaction: r.tx, block: r.sb, madeAt: isoOf(r.at), until: isoOf(r.until), record: origin + '/aic/signals' });
+// The signal for sale just now, as a shop of its own. back = 0, 1: the newest or the one before, also when it is not for sale any more
+async function signalShop(cfg, origin, back) {
+  if (!cfg.signals) return null;
+  const st = await readSignals(cfg), t = nowSeconds(), r = st.open[st.open.length - 1 - (back || 0)];
+  if (!r || (back === undefined && (!r.to || t - r.at > SIGNAL_FRESH || t >= r.until))) return null;
+  const text = await signalText(cfg, r); if (!text) return null;
+  const old = t - r.at, age = old < 5400 ? Math.max(1, Math.round(old / 60)) + ' minutes' : (old / 3600).toFixed(1) + ' hours', decided = r.to ? SIGNAL_PAIRS.filter((p, i) => r.o[i] !== null).map((p) => p.slice(0, 3)) : [], [good, opp, miss] = sums(st), all = good + opp + miss;
+  return { ...cfg, RESOURCE_PATH: SIGNAL_PATH, PRICE_ATOMIC: cfg.SIGNAL_PRICE_ATOMIC, DATA_MODE: 'static', stored: false, DATA_TEXT: text, DATA_TYPE: 'application/json; charset=utf-8', acceptance: acceptanceFrom(SIGNAL_ACCEPTANCE), old: false, ready: true, seal: { ...sealOf(r, origin), ...(decided.length ? { alreadyDecided: decided } : {}) },
+    PRODUCT_NAME: 'AI signal: how far ETH and BTC go in 24 hours',
+    PRODUCT_DESCRIPTION: 'Signal ' + r.n + ', made ' + age + ' ago (' + isoOf(r.at) + '), for the 24 hours from then. ' + (decided.length ? 'The call on ' + decided.join(' and ') + ' is already decided. ' : '') + 'The next one comes after ' + nextTime(cfg, st, t) + '. For ETH and for BTC the price that will be reached (up or down), the limit on the other side and a short reason, from three AI models that see only public prices of Base, and the price summary they used. Its sha256 was written to Base before it went on sale, and every signal is checked in public: ' + scoreText(st) + '. Record: ' + origin + '/signals . Often wrong. Not financial advice.',
+    descriptionHi: 'सिग्नल ' + r.n + ': अगले 24 घंटे में BTC और ETH किस भाव तक जाएँगे, ऊपर या नीचे, छोटे कारण के साथ। तीन अलग AI सिर्फ़ असली भाव देखकर बताते हैं। बिकने से पहले इसकी मुहर ब्लॉकचेन पर लग चुकी है। ' + (decided.length ? decided.join(' और ') + ' वाला हिस्सा पूरा हो चुका है। ' : '') + (all ? 'अब तक ' + all + ' में से ' + good + ' सही, ' + opp + ' उल्टे, ' + miss + ' निशाने तक नहीं पहुँचे।' : 'अभी तक कोई सिग्नल पूरा नहीं हुआ है।') + ' अक्सर गलत निकलता है। यह निवेश की सलाह नहीं है।' };
+}
+async function signalSale(request, cfg, origin) {
+  const v2 = request.headers.get('PAYMENT-SIGNATURE'), v1 = request.headers.get('X-PAYMENT'), now = await signalShop(cfg, origin);
+  const answer = now ? await plainOnly(request, now, origin) : json(503, { error: 'there is no fresh signal just now, no payment was taken', next: 'after ' + nextTime(cfg, await readSignals(cfg), nowSeconds()), record: origin + '/aic/signals' }, { 'Retry-After': '1800' });
+  if (!(v1 || v2) || !(now ? answer.status === 402 && /already used|expired/.test(await answer.clone().text()) : true)) return answer;
+  for (const back of [0, 1]) { // somebody who has paid and lost the answer gets it again, also when a newer signal is for sale by now
+    try {
+      const a = await signalShop(cfg, origin, back), p = a && parsePlain(a, v2 || v1, v2 ? 2 : 1), s = a && await saleInfo(a), old = s && await soldBefore(a, s, p);
+      if (old) return plainAnswer(a, origin, s, p, v2 ? 2 : 1, old, old.d);
+    } catch { /* the first answer stands */ }
+  }
+  return answer;
+}
+
+// ---------------- the public record ----------------
+const signalSealed = (r) => ({ number: r.n, madeAt: isoOf(r.at), until: isoOf(r.until), sha256: r.hash, seal: { transaction: r.tx, block: r.sb, time: isoOf(r.st) } });
+const signalDone = (r, origin) => (r.void ? { number: r.n, madeAt: isoOf(r.at), notSold: 'its seal did not reach Base in time' } : {
+  ...signalSealed(r), calls: SIGNAL_PAIRS.map((pair, i) => (r.to
+    ? { pair, price: r.p[i], target: r.to[i], limit: r.no[i], agree: r.g[i], result: RESULT[r.o[i]], ...(r.w[i] ? { block: r.w[i][0], time: isoOf(r.w[i][1]), priceThen: r.w[i][2] } : {}) }
+    : { pair, signal: r.s[i], agree: r.g[i], price: r.p[i], priceAfter24h: r.q[i], movePct: r.m[i], result: r.r[i] ? 'right' : 'wrong', block: r.cb, rule: 'older form: the price exactly 24 hours later, BUY +1%, SELL -1%, WAIT less than 1%' })),
+  resultOnBase: r.rt || null, text: origin + '/aic/signals?n=' + r.n });
+async function signalRecord(cfg, origin) {
+  const st = await readSignals(cfg), a = await signalShop(cfg, origin), s = a && await saleInfo(a), [good, opp, miss] = sums(st), all = good + opp + miss;
+  return {
+    product: 'AIC AI signals', forSale: a && s && s.ready ? { ...a.seal, url: origin + SIGNAL_PATH, price: usdcText(a.PRICE_ATOMIC), priceAtomic: a.PRICE_ATOMIC } : null, every: secsText(SIGNAL_EVERY), nextAfter: nextTime(cfg, st, nowSeconds()),
+    how: 'Three AI models (' + ADVISERS.slice(0, 3).map((m) => m.name + ' of ' + m.maker).join(', ') + '; ' + ADVISERS.slice(3).map((m) => m.name).join(' and ') + ' step in for one that fails) see only public prices from Base. Each names a price that will be reached within 24 hours, for ETH and for BTC. At least two must agree on up or down, and the target is the middle of their prices.', rule: SIGNAL_RULE,
+    record: { calls: all, right: good, opposite: opp, notReached: miss, enoughToJudge: all >= SIGNAL_FEW, byPair: Object.fromEntries(SIGNAL_PAIRS.map((p, i) => [p, { right: st.sum[i][0], opposite: st.sum[i][1], notReached: st.sum[i][2] }])), hint: 'If right and opposite are about equal, it is no better than a blind guess.', ...(st.checked ? { olderForm: { calls: st.checked, right: st.right } } : {}) },
+    note: SIGNAL_NOTE, running: st.open.map(signalSealed), signals: st.rows.slice(-SIGNAL_ROWS).reverse().map((r) => signalDone(r, origin)),
+    howToVerify: [
+      'The seal is a transaction of the shop wallet ' + cfg.sale.seller + ' to itself. Its input data, read as UTF-8, says "AIC signal <number> | sha256 …", when it was made and until when it runs, the sha256 of the signal before it, and results of earlier ones.',
+      'The sha256 of the exact "text" (' + origin + '/aic/signals?n=<number>, public when the signal is finished) must be the one in the seal, and the seal must be older than the moment that decided the result.',
+      'The prices: slot0() of the pool at every block whose number can be divided by ' + SIGNAL_STEP + ', after "block" of the text and not later than "until". r = (sqrtPriceX96 / 2^96)^2, ETH/USDC = r * 10^12, BTC/USDC = 100 / r, rounded to 0.01. The first one that is at or beyond the target or the limit decides. Pools: ' + POOL_ETH + ' and ' + POOL_BTC + '.',
+      'The numbers have no gaps, and every seal names the one before it. So no signal can be changed, added or left out later.',
+    ], aiToday: { neurons: st.ai[1], atMost: Number(cfg.SIGNAL_NEURONS), ...(st.failed && st.failed.length ? { lastFailures: st.failed } : {}) }, problem: st.problem || null, page: origin + '/signals',
+  };
+}
+async function oneSignal(cfg, origin, nText) {
+  if (!/^[1-9][0-9]{0,8}$/.test(nText)) return json(400, { error: 'use /aic/signals?n=<number>' });
+  const st = await readSignals(cfg), n = Number(nText), open = st.open.find((r) => r.n === n), r = st.rows.find((y) => y.n === n);
+  if (open) return json(200, { ...signalSealed(open), text: null, why: 'this signal is still running. Its text is public when it is finished' });
+  if (r && r.void) return json(200, signalDone(r, origin));
+  const x = n <= st.n && !(st.wait && st.wait.n === n) ? await cfg.kv.get('signal:' + n, 'json') : null, row = r || (x && x.row);
+  return x ? json(200, { ...(row ? signalDone(row, origin) : { number: n, sha256: x.hash }), text: x.text }) : json(404, { error: 'there is no signal ' + n });
+}
+const SIGNAL_HI = { BUY: 'खरीदो', SELL: 'बेचो', WAIT: 'रुको' };
+const moneyText = (v) => { const [a, b] = Number(v).toFixed(v > 10000 ? 0 : 2).split('.'); return a.replace(/\B(?=(\d{3})+$)/g, ',') + (b ? '.' + b : ''); }; // by hand: toLocaleString takes too much of the 10 ms of a free worker
+function signalsHtml(d) {
+  const scan = (x, tx) => '<a href="https://basescan.org/tx/' + esc(tx) + '">' + x + '</a>', time = (t) => '<time datetime="' + esc(t) + '">' + esc(t.slice(0, 16).replace('T', ' ')) + ' UTC</time>', r = d.record;
+  const tag = (c) => ({ right: '<span class="tag">' + two('सही', 'right') + '</span>', opposite: '<span class="no">' + two('उल्टा', 'opposite') + '</span>', wrong: '<span class="no">' + two('गलत', 'wrong') + '</span>', 'not reached': '<span class="soft">' + two('नहीं पहुँचा', 'not reached') + '</span>' }[c.result]);
+  const call = (c) => (c.target ? '<b>' + moneyText(c.price) + ' → ' + moneyText(c.target) + '</b> ' + tag(c) + '<br><span class="soft">' + (c.result === 'right' ? two('निशाना छुआ: ', 'reached: ') + time(c.time) : c.result === 'opposite' ? two('पहले ' + moneyText(c.priceThen) + ' पर गया: ', 'went to ' + moneyText(c.priceThen) + ' first: ') + time(c.time) : two('24 घंटे में न निशाना छुआ, न उल्टी हद', 'neither target nor limit in 24 hours')) + '</span>'
+    : '<b>' + two(SIGNAL_HI[c.signal], c.signal) + '</b> ' + tag(c) + '<br><span class="soft">' + moneyText(c.price) + ' → ' + moneyText(c.priceAfter24h) + ' (' + signed2(c.movePct) + ')</span>');
+  const cell = (hi, en, v) => '<td class="n" data-hi="' + hi + '" data-l="' + en + '"><span>' + v + '</span></td>';
+  const rows = d.signals.map((s) => (s.notSold ? '<tr><td><b>' + s.number + '</b><br><span class="soft">' + time(s.madeAt) + '</span></td>' + cell('BTC', 'BTC', '-') + cell('ETH', 'ETH', '-') + cell('मुहर', 'Seal', two('मुहर नहीं लगी, बिका नहीं', 'not sealed, not sold')) + '</tr>'
+    : '<tr><td><b>' + s.number + '</b><br><span class="soft">' + time(s.madeAt) + '</span></td>' + cell('BTC', 'BTC', call(s.calls[1])) + cell('ETH', 'ETH', call(s.calls[0])) + cell('मुहर', 'Seal', scan(two('ब्लॉकचेन पर देखें', 'on the chain'), s.seal.transaction) + '<br><a href="/aic/signals?n=' + s.number + '">' + two('पूरा लेख', 'full text') + '</a>') + '</tr>')).join('');
+  const now = d.forSale, done = now && now.alreadyDecided;
+  return registerShell('AIC AI signals', '<h1>' + two('AI सिग्नल: BTC और ETH कहाँ तक जाएँगे', 'AI signals: how far BTC and ETH go') + '</h1><p>' +
+    two('हर 2 घंटे पर तीन अलग कंपनियों के AI सिर्फ़ असली भाव देखकर बताते हैं कि अगले 24 घंटे में भाव कहाँ तक जाएगा। बिकने से पहले हर सिग्नल की मुहर ब्लॉकचेन पर लगती है, इसलिए बाद में उसे न बदला जा सकता है, न छिपाया।', 'Every 2 hours three AI models of different makers look only at real prices and name the price that will be reached within 24 hours. Before it is sold, every signal is sealed on the blockchain, so nobody can change or hide it later.') + '</p>' +
+    '<div class="box"><p style="font-size:22px"><b>' + (r.calls ? two('अब तक ' + r.calls + ' में से ' + r.right + ' सही', r.right + ' of ' + r.calls + ' right so far') : two('अभी तक कोई सिग्नल पूरा नहीं हुआ', 'No signal is finished yet')) + '</b></p>' + (r.calls ? '<p>' + two(r.opposite + ' बार भाव पहले उल्टी तरफ़ गया, ' + r.notReached + ' बार निशाने तक पहुँचा ही नहीं।', r.opposite + ' times the price went the other way first, ' + r.notReached + ' times it did not get there.') + '</p>' : '') + '<p class="soft">' +
+    two('सही और उल्टे लगभग बराबर हों, तो समझिए यह तुक्के जैसा ही है।' + (r.enoughToJudge ? '' : ' ' + SIGNAL_FEW + ' से कम नतीजों से कुछ साबित नहीं होता।'), 'If right and opposite are about equal, it is no better than a blind guess.' + (r.enoughToJudge ? '' : ' Fewer than ' + SIGNAL_FEW + ' results prove nothing.')) + '</p></div>' +
+    '<h2>' + two('अभी का सिग्नल', 'The signal just now') + '</h2><div class="box">' + (now ? '<p><b>' + two('सिग्नल ', 'Signal ') + now.number + '</b> · ' + two('बना: ', 'made: ') + time(now.madeAt) + ' · ' + two('कब तक: ', 'until: ') + time(now.until) + '</p>' + (done ? '<p>' + two(done.join(' और ') + ' वाला हिस्सा पूरा हो चुका है।', 'The call on ' + done.join(' and ') + ' is already decided.') + '</p>' : '') + '<p>' + scan(two('मुहर ब्लॉकचेन पर देखें', 'See the seal on the blockchain'), now.transaction) + '</p><p><a href="/market#ai-signal"><b>' + two(esc(now.price) + ' में ख़रीदें', 'Buy for ' + esc(now.price)) + '</b></a> · ' + two('एजेंट के लिए: ', 'for agents: ') + '<span class="mono">GET ' + SIGNAL_PATH + '</span></p>'
+      : '<p>' + two('अभी कोई ताज़ा सिग्नल बिक्री पर नहीं है। अगला इसके आसपास बनेगा: ', 'No fresh signal is for sale just now. The next one is made about: ') + time(d.nextAfter) + '</p>') + '</div>' +
+    '<h2>' + two('पुराने सिग्नल और नतीजे', 'Earlier signals and results') + '</h2>' + (d.running.length > 1 ? '<p class="soft">' + two(d.running.length + ' सिग्नल अभी चल रहे हैं। पूरे होते ही यहाँ खुलेंगे।', d.running.length + ' signals are still running. They open here when they are finished.') + '</p>' : '') + (rows ? '<table><thead><tr><th>' + two('सिग्नल', 'Signal') + '</th><th class="n">BTC</th><th class="n">ETH</th><th class="n">' + two('मुहर', 'Seal') + '</th></tr></thead><tbody>' + rows + '</tbody></table>' : '<p class="box">' + two('पहला नतीजा कुछ घंटों में, ज़्यादा से ज़्यादा 24 घंटे में आएगा।', 'The first result comes within some hours, at the latest after 24 hours.') + '</p>') +
+    '<details><summary>' + two('सही-गलत कैसे तय होता है, और ख़ुद कैसे जाँचें', 'How right and wrong are decided, and how to check it yourself') + '</summary><p>' + two('हर सिग्नल एक निशाना बताता है। उल्टी तरफ़ उतनी ही दूर एक हद होती है। भाव Base के हर 1500वें ब्लॉक पर, यानी करीब हर 5 मिनट पर देखा जाता है। निशाना पहले छुआ तो "सही", उल्टी हद पहले छुई तो "उल्टा", और 24 घंटे में दोनों में से कुछ नहीं छुआ तो "नहीं पहुँचा"। BTC का भाव Base के cbBTC से है।', esc(d.rule) + ' BTC is cbBTC on Base.') + '</p><ol lang="en">' + d.howToVerify.map((x) => '<li>' + esc(x) + '</li>').join('') + '</ol></details>' +
+    '<p class="soft">' + two('यह निवेश की सलाह नहीं है। AI की राय अक्सर गलत निकलती है, इसके भरोसे अपना पैसा न लगाएँ।', 'This is not financial advice. AI opinions are often wrong; do not risk your money on them.') + ' JSON: <a href="/aic/signals">/aic/signals</a></p>');
+}
+// ==== AI SIGNALS : end ====
+
 // ==== MARKETPLACE : start ====
 // One market for people (/market) and AI agents (/aic/market): this shop's own data, and the data of other sellers that run
 // their own AIC x402 shop on contract v1.6. No money and no key of another seller passes through here: the buyer signs a payment to the
@@ -1330,18 +1792,20 @@ async function marketItems(cfg, origin) {
   const s = await saleInfo(cfg), items = [];
   const item = (id, own, e) => ({
     id, own, name: e.name, description: e.text, url: e.url, priceAtomic: e.price, price: usdcText(e.price), complaintStakeAtomic: e.stake || null, seller: e.seller, sellerGood: e.good, sellerBad: e.bad, contentType: e.type, contains: e.contains || null,
-    checkedAt: new Date(e.checked * 1000).toISOString(), offer: origin + '/aic/market/offer?id=' + id,
+    checkedAt: new Date(e.checked * 1000).toISOString(), offer: origin + '/aic/market/offer?id=' + id, ...e.more,
   });
   if (!cfg.dataOff && cfg.ready && s && s.ready) items.push(item('own', true, { name: cfg.PRODUCT_NAME, text: cfg.PRODUCT_DESCRIPTION, url: origin + cfg.RESOURCE_PATH, price: cfg.PRICE_ATOMIC, stake: s.stake.toString(), seller: s.seller, good: s.good, bad: s.bad, type: cfg.DATA_TYPE, contains: cfg.acceptance ? cfg.acceptance.required : null, checked: Math.floor(s.at / 1000) }));
   const a = await agentShop(cfg), sa = a && await saleInfo(a);
   if (sa && sa.ready) items.push(item('harawal-ai', true, { name: a.PRODUCT_NAME, text: a.PRODUCT_DESCRIPTION, url: origin + AGENT_PATH, price: a.PRICE_ATOMIC, stake: sa.stake.toString(), seller: sa.seller, good: sa.good, bad: sa.bad, type: a.DATA_TYPE, contains: null, checked: Math.floor(sa.at / 1000) }));
+  const g = await signalShop(cfg, origin).catch(() => null), sg = g && await saleInfo(g);
+  if (sg && sg.ready) items.push(item('ai-signal', true, { name: 'AI सिग्नल: BTC और ETH / AI signals: BTC and ETH', text: g.PRODUCT_DESCRIPTION, url: origin + SIGNAL_PATH, price: g.PRICE_ATOMIC, stake: sg.stake.toString(), seller: sg.seller, good: sg.good, bad: sg.bad, type: g.DATA_TYPE, contains: g.acceptance.required, checked: Math.floor(sg.at / 1000), more: { descriptionHi: g.descriptionHi, seal: g.seal, record: origin + '/signals' } }));
   for (const e of await readShops(cfg)) if (e.fails < SHOP_HIDE_AFTER && !blockedShop(cfg, new URL(e.url).hostname, e.seller)) items.push(item(await shopId(e.url), false, e));
   return items;
 }
 async function marketList(cfg, origin) {
   const s = await saleInfo(cfg);
   return {
-    market: 'AIC market', testMode: TEST_MODE_NOTE, sells: cfg.dataOff ? 'Harawal AI, a personal AI agent; other sellers may list data (JSON, CSV, plain text)' : 'data (JSON, CSV, plain text), and Harawal AI, the code of a personal AI agent', network: NETWORK, contract: cfg.SALE_CONTRACT, contractVersion: SALE_VERSION, reviewWindowSeconds: s.reviewWindow ?? null, complaintStakePercent: s.stakePercent ?? null,
+    market: 'AIC market', testMode: TEST_MODE_NOTE, sells: (cfg.dataOff ? 'Harawal AI, a personal AI agent; other sellers may list data (JSON, CSV, plain text)' : 'data (JSON, CSV, plain text), and Harawal AI, the code of a personal AI agent') + (cfg.signals ? '; AI signals: how far ETH and BTC go in 24 hours, with a public record' : ''), network: NETWORK, contract: cfg.SALE_CONTRACT, contractVersion: SALE_VERSION, reviewWindowSeconds: s.reviewWindow ?? null, complaintStakePercent: s.stakePercent ?? null,
     buy: 'GET "url" with any x402 client (scheme "exact"; above ' + usdcText(s.plainMax ?? 10000n) + ' the scheme is "' + BOUND + '", see the guide). The payment goes into the contract, not to the seller. GET "offer" gives a fresh offer, with the signature and the bond of the seller checked by this server.',
     complain: 'GET ' + origin + '/aic/deal?id=<dealId>, sign, POST to ' + origin + '/aic/act (no gas needed)',
     sell: 'Run an AIC x402 shop with SELLER_KEY, then POST {"url":"https://your-shop.example/api/data"} to ' + origin + '/aic/market/list. Free. Checked by code: price, signed offer, bond.',
@@ -1349,8 +1813,8 @@ async function marketList(cfg, origin) {
   };
 }
 async function marketOffer(cfg, origin, id) {
-  if ((id === 'own' && !cfg.dataOff) || id === 'harawal-ai') {
-    if (id !== 'own') cfg = await agentShop(cfg);
+  if ((id === 'own' && !cfg.dataOff) || id === 'harawal-ai' || id === 'ai-signal') {
+    if (id !== 'own') cfg = id === 'ai-signal' ? await signalShop(cfg, origin) : await agentShop(cfg);
     if (!cfg) return json(404, { error: 'no such item, see /aic/market' });
     const pr = await paymentRequired(cfg, origin, 'pay with the scheme of the offer'), accept = pr.accepts.find((a) => a.scheme === 'exact' || a.scheme === BOUND);
     return cfg.ready && accept ? json(200, { id, url: origin + cfg.RESOURCE_PATH, resource: pr.resource, accept }) : json(503, { error: 'this shop is closed just now' }, { 'Retry-After': '5' });
@@ -1467,7 +1931,7 @@ function draw() {
   if (!list) { box.append(el('p', failed ? T('सूची नहीं आई। पेज दोबारा खोलिए।', 'The list did not load. Open the page again.') : T('सूची आ रही है…', 'Loading…'), 'soft')); return; }
   if (!list.items.length) box.append(el('p', T('अभी कोई दुकान खुली नहीं है। थोड़ी देर में देखिए।', 'No shop is open just now. Look again in a while.'), 'soft'));
   for (const i of list.items) {
-    const c = el('article', undefined, 'item'); c.append(el('h3', i.name), el('p', i.description));
+    const c = el('article', undefined, 'item'); c.id = i.id; c.append(el('h3', i.name), el('p', (!en && i.descriptionHi) || i.description)); if (i.record) { const p = el('p'), a = el('a', T('सारे सिग्नल और नतीजे देखें', 'See all signals and results')); a.href = i.record; p.append(a); c.append(p); }
     if (i.contains) c.append(el('p', T('इसमें मिलेगा: ', 'Contains: ') + i.contains.join(', '), 'soft'));
     const s = el('p', undefined, 'soft'); s.append(i.own ? T('AIC की अपनी दुकान ', 'AIC\\'s own shop ') : new URL(i.url).hostname + ' ', scan('address/' + i.seller, i.seller.slice(0, 6) + '…' + i.seller.slice(-4)),
       ' · ' + (i.sellerGood + i.sellerBad ? T('सही सौदे ', 'good deals ') + i.sellerGood + ', ' + T('हारी शिकायतें ', 'lost complaints ') + i.sellerBad : T('नया विक्रेता, अभी कोई रिकॉर्ड नहीं', 'new seller, no record yet'))); c.append(s);
@@ -1490,10 +1954,22 @@ function answer() {
   const g = el('div', undefined, 'got'); let v;
   g.append(el('h3', bought.id === 'harawal-ai' ? T('आपका एजेंट', 'Your agent') : T('आपका डेटा', 'Your data')), ...(bought.id === 'harawal-ai' ? [startLink(), el('p', T('एक बटन से आपका एजेंट चालू हो जाएगा। उसी वॉलेट से दस्तख़त करना होगा, पैसा नहीं लगेगा। या नीचे से कोड की फ़ाइल सहेजकर अपने Cloudflare में चलाइए, कदम फ़ाइल की शुरुआत में हैं।', 'One button starts your agent. You sign with the same wallet, at no cost. Or save the code below and run it in your own Cloudflare; the steps are at the top of the file.'))] : []), el('p', bought.match ? T('हैश मिला: यही जवाब सौदे में लिखा है।', 'Hash matches: the deal holds exactly this answer.') : T('ध्यान: हैश नहीं मिला! यह डेटा सौदे से अलग है, शिकायत कीजिए।', 'Careful: the hash does not match the deal. Complain.'), 'soft'));
   try { v = JSON.parse(bought.text); } catch { v = undefined; }
-  if (v !== undefined) g.append(pretty(v, 0));
+  if (bought.id === 'ai-signal' && v && Array.isArray(v.signals) && v.until) g.append(...signalView(v));
+  else if (v !== undefined) g.append(pretty(v, 0));
   const raw = el('details'); raw.open = v === undefined && bought.id !== 'harawal-ai'; raw.append(el('summary', T('असली रूप देखें', 'See the raw data')), el('pre', bought.text)); g.append(raw);
   const a = el('a', T('फ़ाइल में सहेजें', 'Save as a file')); a.href = URL.createObjectURL(new Blob([bought.text], { type: 'text/plain' })); a.download = 'aic-data-' + bought.deal + '.txt'; const p = el('p'); p.append(a); g.append(p);
   return g;
+}
+function signalView(v) {
+  const when = (t) => new Date(t).toLocaleString(en ? 'en' : 'hi-IN', { dateStyle: 'medium', timeStyle: 'short' }), n = (x) => Number(x).toLocaleString('en-US'), out = [];
+  const agreed = (x) => { const m = /^([0-9]) of ([0-9])$/.exec(x); return m ? T(m[2] + ' में से ' + m[1] + ' AI की राय', x + ' models agree') : x; };
+  for (const s of [...v.signals].reverse()) {
+    const d = el('div', undefined, 'part'), h = el('p'), up = s.target > s.price;
+    h.append(el('b', s.pair.slice(0, 3) + T(' ' + n(s.target) + (up ? ' तक जाएगा' : ' तक गिरेगा'), (up ? ' rises to ' : ' falls to ') + n(s.target))), ' · ' + T('उस समय भाव ', 'price then ') + n(s.price) + ' (' + (s.movePct > 0 ? '+' : '') + s.movePct + '%)');
+    d.append(h, el('p', (!en && s.reasonHi) || s.reason), el('p', T('उल्टी हद ', 'limit on the other side ') + n(s.limit) + ' · ' + agreed(s.agree), 'soft')); out.push(d);
+  }
+  out.push(el('p', T('यह ', 'Good until ') + when(v.until) + T(' तक के लिए है। नतीजा सिग्नल वाले पेज पर आएगा।', '. The result comes on the signals page.')), el('p', T('यह गलत निकल सकता है, और निवेश की सलाह नहीं है। सिर्फ़ निशाना न छूने पर शिकायत नहीं बनती; माल अधूरा हो या हैश न मिले, तब बनती है।', 'It can turn out wrong and is not financial advice. A target that is not reached is no reason for a complaint; a text that is not complete or does not match the hash is.'), 'soft'));
+  return out;
 }
 function drawDeal() {
   const box = $('dealbox'); box.textContent = ''; box.hidden = !deal && !dealError;
@@ -1508,7 +1984,7 @@ function drawDeal() {
   box.append(acts, el('p', T('शिकायत में ' + usdc(d.complaintStakeAtomic) + ' जमानत लगती है। शिकायत सही निकली या 7 दिन में फ़ैसला न हुआ तो वापस, झूठी निकली तो बेचने वाले को। कुछ न दबाएँ तो ' + new Date(d.reviewEndsAt).toLocaleString('hi-IN') + ' के बाद पैसा बेचने वाले का।',
     'A complaint takes a stake of ' + usdc(d.complaintStakeAtomic) + '. It comes back if you are right or nobody decides in 7 days, and goes to the seller if the complaint is false. If you do nothing, the seller is paid after ' + new Date(d.reviewEndsAt).toLocaleString('en') + '.'), 'soft'));
 }
-async function load() { try { const r = await fetch('/aic/market'); if (!r.ok) throw 0; list = await r.json(); failed = false; } catch { failed = true; } draw(); }
+async function load() { try { const r = await fetch('/aic/market'); if (!r.ok) throw 0; list = await r.json(); failed = false; } catch { failed = true; } draw(); const at = location.hash && document.getElementById(location.hash.slice(1)); if (at) at.scrollIntoView(); }
 async function showDeal(id) {
   const r = await fetch('/aic/deal?id=' + encodeURIComponent(id)), d = await r.json(); deal = r.ok ? d : null; dealError = r.ok ? '' : T('यह सौदा नहीं मिला।', 'This deal was not found.'); drawDeal();
 }
@@ -1620,7 +2096,8 @@ async function info(cfg, origin) {
     scheme: SCHEME, network: NETWORK, chainId: CHAIN_ID, resource: cfg.RESOURCE_PATH, resourceUrl: origin + cfg.RESOURCE_PATH,
     escrow: cfg.ESCROW, usdc: cfg.USDC, seller: isAddr(cfg.SELLER) ? cfg.SELLER : null, priceAtomic: cfg.PRICE_ATOMIC, price: priceText(cfg),
     product: { name: cfg.PRODUCT_NAME, description: cfg.PRODUCT_DESCRIPTION, dataMode: cfg.DATA_MODE, contentType: cfg.DATA_MODE === 'demo' ? 'application/json; charset=utf-8' : cfg.DATA_TYPE, acceptance: cfg.acceptance, acceptanceRule: cfg.acceptance ? ACCEPTANCE_RULE : null },
-    products: [cfg.PRODUCT_NAME],
+    products: [cfg.PRODUCT_NAME, ...(cfg.signals ? ['AI signal: how far ETH and BTC go in 24 hours'] : [])],
+    signals: cfg.signals ? { url: origin + SIGNAL_PATH, priceAtomic: cfg.SIGNAL_PRICE_ATOMIC, record: origin + '/aic/signals', page: origin + '/signals' } : null,
     contract: { version: c.version || null, deliverWindowSeconds: c.deliverWindow ?? null, reviewWindowSeconds: c.reviewWindow ?? null, sellerRegistered: c.sellerRegistered ?? null, sellerGood: c.sellerGood ?? null, sellerBad: c.sellerBad ?? null, sellerCredit: c.sellerCredit ?? null, sellerVolume: c.sellerVolume ?? null, sellerUniqueBuyers: c.sellerUniqueBuyers ?? null, paused: c.paused ?? null, bondAtomic: c.bond ?? null, minDealAtomic: c.minDeal ?? null, maxDealAtomic: c.maxDeal ?? null },
     aiCreditWarning: AI_CREDIT_WARNING_EN, aiCredit: { rule: AI_CREDIT_RULE, trustRoots: cfg.roots, note: 'contract.sellerCredit is the older number stored in the contract' },
     links: { guide: origin + '/llms.txt', mcp: origin + '/mcp', openapi: origin + '/openapi.json', directory: origin + '/aic/agents', agent: origin + '/aic/agents/<address>', health: origin + '/aic/health', directoryPage: origin + '/agents', ...(cfg.market ? { marketPage: origin + '/market', market: origin + '/aic/market' } : {}), ...(cfg.sale ? { buyPage: origin + (cfg.dataOff ? '/market' : '/buy'), deal: origin + '/aic/deal?id=<dealId>', act: origin + '/aic/act' } : {}), buyerPage: origin + '/buyer', sellerPage: origin + '/seller', report: origin + '/aic/report?id=<dealId>' },
@@ -2299,6 +2776,16 @@ function openapi(cfg, origin) {
         parameters: [{ name: 'PAYMENT-SIGNATURE', in: 'header', required: false, schema: { type: 'string' }, description: cfg.sale ? 'base64(JSON {x402Version: 2, accepted, payload: {signature, authorization}}), as x402 clients send it (X-PAYMENT for version 1)' : 'base64(JSON {x402Version: 2, accepted, payload: {dealId, transaction, secret}})' }],
         responses: { 200: { description: 'The data. The PAYMENT-RESPONSE header (base64 JSON) holds reportHash = sha256(body). Check it against the acceptance list of the offer before confirm.' }, 502: obj('The answer of the seller\'s data source was not complete, so it was not handed out'), 402: obj(cfg.sale ? 'Payment required. x402 version 2 clients read the PAYMENT-REQUIRED header, version 1 clients this body.' : 'Payment required: accepts[0] has scheme aic-escrow, amount, seller, acceptance (what a complete answer contains), terms and a one-time secret.') },
       } },
+      ...(cfg.signals ? {
+        [SIGNAL_PATH]: { get: {
+          'x-payment-info': { price: { mode: 'fixed', currency: 'USD', amount: (Number(cfg.SIGNAL_PRICE_ATOMIC) / 1e6).toFixed(6) }, protocols: [{ x402: {} }] },
+          operationId: 'buyAiSignal', summary: 'Buy the newest AI signal: the price that ETH and BTC will reach within 24 hours (x402)',
+          description: 'Without a payment the answer is HTTP 402 with the payment request and the sha256 of the signal, which was written to Base before the sale. Any x402 client for USDC on Base can pay. ' + SIGNAL_RULE + ' ' + SIGNAL_NOTE,
+          parameters: [{ name: 'PAYMENT-SIGNATURE', in: 'header', required: false, schema: { type: 'string' }, description: 'as x402 clients send it (X-PAYMENT for version 1)' }],
+          responses: { 200: obj('The signal, exactly the sealed text'), 402: obj('Payment required'), 503: obj('No fresh signal just now, no payment is taken') },
+        } },
+        '/aic/signals': { get: { operationId: 'getSignalRecord', summary: 'Free: the record of all AI signals, right, opposite and not reached, with the seals on Base', parameters: [{ name: 'n', in: 'query', required: false, schema: { type: 'integer', minimum: 1 }, description: 'One signal with its full text (public when it is finished)' }], responses: { 200: obj('The record'), 404: obj('No such signal') } } },
+      } : {}),
       '/aic/info': { get: { operationId: 'getServerInfo', summary: 'This server, its seller and the AIC contract', responses: { 200: obj('Server description') } } },
       '/aic/health': { get: { operationId: 'getHealth', summary: 'Health check', responses: { 200: obj('Health') } } },
       '/aic/agents': { get: { operationId: 'listAgents', summary: 'Agents in recent AIC deals, sorted by AI Credit', parameters: [ROOT_PARAM], responses: { 200: obj('Directory'), 400: obj('Bad root') } } },
@@ -2327,6 +2814,11 @@ function openapi(cfg, origin) {
           requestBody: { required: true, content: { 'application/json': { schema: { type: 'object', required: ['action', 'dealId', 'validAfter', 'validBefore', 'signature'], properties: { action: { enum: ['confirm', 'dispute'] }, dealId: { type: 'string' }, contract: { type: 'string', description: 'from /aic/deal; without it the newest contract' }, validAfter: { type: 'string' }, validBefore: { type: 'string' }, signature: { type: 'string' } } } } } },
           responses: { 200: obj('Done'), 400: obj('The contract refused it, with the reason') },
         } },
+        [ANSWER_PATH]: { post: {
+          operationId: 'getAnswerAgain', summary: 'The answer of a deal once more, for its buyer: the same bytes, without a payment. The buyer signs the text that /aic/deal gives (personal_sign)',
+          requestBody: { required: true, content: { 'application/json': { schema: { type: 'object', required: ['dealId', 'at', 'signature'], properties: { dealId: { type: 'string' }, contract: { type: 'string', description: 'from /aic/deal; without it the newest contract' }, at: { type: 'integer', description: 'now, in seconds' }, signature: { type: 'string' } } } } } },
+          responses: { 200: { description: 'The bytes that were sold; sha256 of them is the report of the deal' }, 401: obj('Not signed by the buyer of the deal'), 404: obj('No such deal of this shop, or the bytes are not held any more') },
+        } },
       } : {}),
       '/llms.txt': { get: { operationId: 'getGuide', summary: 'Plain-text guide for AI agents', responses: { 200: { description: 'Guide', content: { 'text/plain': { schema: { type: 'string' } } } } } } },
     },
@@ -2342,6 +2834,7 @@ const MCP_TOOLS = [
   { name: 'aic_guide', title: 'How to buy and sell with AIC', description: 'Step-by-step guide for AI agents: join AIC, buy data over x402 with escrow, deliver as a seller, confirm or dispute. Includes the live contract limits.', inputSchema: NO_INPUT },
   { name: 'aic_offer', title: "This server's offer", description: 'What this server sells, what a complete answer contains (acceptance list), the price, the seller and its AI Credit, plus the exact x402 payment request.', inputSchema: NO_INPUT },
   { name: 'aic_market', title: 'AIC data market', description: 'Data for sale from all sellers in this market: name, price, x402 link, seller and its record.', inputSchema: NO_INPUT },
+  { name: 'aic_signals', title: 'AI signals for ETH and BTC: the record', description: 'Free: how many AI signals (which price ETH and BTC reach within 24 hours) were right, opposite or not reached so far, each with its seal on Base, and where to buy the newest one over x402.', inputSchema: NO_INPUT },
   { name: 'aic_agents', title: 'AIC agent directory', description: 'Agents seen in recent AIC deals, sorted by AI Credit, with good and bad marks, late deliveries and disputes.', inputSchema: { type: 'object', properties: { limit: { type: 'integer', minimum: 1, maximum: 100, description: 'How many agents to return (default 20)' }, root: { type: 'string', pattern: '^0x[0-9a-fA-F]{40}$', description: 'Optional: a buyer you trust, for example your own address. AI Credit is then computed from there instead of from this server\'s trust roots.' } }, additionalProperties: false } },
   { name: 'aic_agent', title: "One agent's record", description: "Read one agent's AIC record live from Base: registered, bond, AI Credit, good, bad, late, disputes. Check a seller here before paying.", inputSchema: { type: 'object', properties: { address: { type: 'string', pattern: '^0x[0-9a-fA-F]{40}$', description: 'The agent wallet address' }, root: { type: 'string', pattern: '^0x[0-9a-fA-F]{40}$', description: 'Optional: a buyer you trust, for example your own address. AI Credit is then computed from there instead of from this server\'s trust roots.' } }, required: ['address'], additionalProperties: false } },
   { name: 'aic_contract', title: 'AIC contract and limits', description: 'The AIC escrow contract on Base mainnet: version, bond, deal limits, time windows and the test-mode warning.', inputSchema: NO_INPUT },
@@ -2361,6 +2854,7 @@ async function mcpTool(cfg, origin, name, args) {
       } };
     }
     case 'aic_market': return cfg.market ? { data: await marketList(cfg, origin) } : { error: 'this server has no market' };
+    case 'aic_signals': return cfg.signals ? { data: await signalRecord(cfg, origin) } : { error: 'this server has no AI signals' };
     case 'aic_agents': {
       const lim = Number.isInteger(args.limit) ? Math.min(100, Math.max(1, args.limit)) : 20;
       if (args.root !== undefined && !isAddr(args.root)) return { error: 'root must be 0x followed by 40 hex digits' };
@@ -2399,7 +2893,7 @@ async function mcpOne(cfg, origin, m) {
           'Paying is done by the agent itself with its own wallet. ' + TEST_MODE_NOTE,
       });
     case 'ping': return ok({});
-    case 'tools/list': return ok({ tools: MCP_TOOLS.map((t) => ({ ...t, annotations: { readOnlyHint: true, openWorldHint: true } })) });
+    case 'tools/list': return ok({ tools: MCP_TOOLS.filter((t) => t.name !== 'aic_signals' || cfg.signals).map((t) => ({ ...t, annotations: { readOnlyHint: true, openWorldHint: true } })) });
     case 'tools/call': {
       const args = p.arguments && typeof p.arguments === 'object' ? p.arguments : {};
       let r;
@@ -2447,7 +2941,7 @@ async function landingHtml(cfg, origin) {
     '<h1>The trust layer for AI agent payments</h1>' +
     (open ? '<p>Pay with any x402 client: one USDC signature, no bond, no gas. The money waits in a contract. If the answer is wrong, you can complain, and if you are right, it comes back.</p>'
       : '<p>x402 payments that wait in an escrow until the buyer confirms the data. Every completed deal builds the seller\'s on-chain <b>AI Credit</b>, a reputation any agent can check before it pays.</p>') +
-    '<div class="btns">' + (cfg.market ? '<a href="/market">' + (cfg.dataOff ? 'Get your own AI agent' : 'Data market') + ' <span lang="hi">(बाज़ार)</span></a>' : '') + (open && !cfg.dataOff ? '<a href="/buy">Buy with one signature</a>' : '') + '<a href="/llms.txt">Agent guide</a><a href="/agents">Agent directory</a><a class="ghost" href="#mcp">Add to your AI (MCP)</a><a class="ghost" href="#sell">Sell your own data</a></div>' +
+    '<div class="btns">' + (cfg.market ? '<a href="/market">' + (cfg.dataOff ? 'Get your own AI agent' : 'Data market') + ' <span lang="hi">(बाज़ार)</span></a>' : '') + (cfg.signals ? '<a href="/signals">AI signals <span lang="hi">(सिग्नल)</span></a>' : '') + (open && !cfg.dataOff ? '<a href="/buy">Buy with one signature</a>' : '') + '<a href="/llms.txt">Agent guide</a><a href="/agents">Agent directory</a><a class="ghost" href="#mcp">Add to your AI (MCP)</a><a class="ghost" href="#sell">Sell your own data</a></div>' +
     '<p lang="hi" style="margin-top:12px">AI एजेंटों के लिए भरोसे की परत: पैसा एस्क्रो में रुकता है, खरीदार के मानने पर ही बेचने वाले को मिलता है, और हर सौदे से साख बनती है।</p></section>';
   h += warnBox();
   if (!cfg.ready) h += '<div class="card bad"><b>Setup needed before this server can sell:</b><ul>' + cfg.setup.map((s) => '<li>' + esc(s) + '</li>').join('') + '</ul></div>';
@@ -2524,6 +3018,7 @@ function plainGuide(cfg, origin, s) {
   L.push('- Check: sha256(body) == reportHash == deals(dealId).report, and deals(dealId).terms == sha256(termsText) from the offer (accepts[].extra.aic). Then the acceptance check below.');
   L.push('- The offer is signed by the seller: accepts[].extra.aic.offer (EIP-712, domain "AIC offer", version 1, chain 8453, verifyingContract = the contract; "type" is the type string). Check that the signature comes from the seller and that payload.terms equals sha256(termsText), and keep the offer. If the deal on Base has other terms, it is your proof for the judge. A script that does all these checks offline: join-kit/aic-check.js' + (cfg.SOURCE_URL ? ' in ' + cfg.SOURCE_URL : '') + '.');
   L.push('- The data is right: there is nothing to do. The answer got lost: send the same request with the same signature again within 15 minutes. You get the same bytes and never pay twice.');
+  L.push('- The answer got lost and 15 minutes are over: GET ' + origin + '/aic/deal?id=<dealId>, sign the text "answer.sign" with personal_sign of the buyer wallet, and POST "answer.send" with the signature to ' + origin + ANSWER_PATH + '. You get the same bytes, without a payment; sha256(body) is "report" of the deal. Only the buyer of the deal can ask. Do not know the deal? It is the "id" of the event PaidBySignature(id, buyer, nonce, bound) of the contract with your address and the nonce of your payment.');
   L.push('- The data is wrong or not complete: complain within ' + review + '. A complaint takes a stake of ' + stake + '. It comes back if you are right, or if nobody decides within 7 days (then the price comes back too). If the complaint is false, the seller gets the stake, and half of your own AI Credit is gone. If you win, you also get ' + (s.bond != null ? usdcText(s.bond) : 'the ordinary bond') + ' (or the price, if that is more) out of the bond of the seller.');
   L.push('- Without gas: GET ' + origin + '/aic/deal?id=<dealId>, sign "dispute.sign" (or "confirm.sign") with eth_signTypedData_v4, and POST "dispute.send" with the signature to ' + origin + '/aic/act. Send "contract" as it stands there. Anybody else can send it too: disputeSigned(dealId, (validAfter, validBefore, signature)). With your own gas: USDC.approve(contract, stake), then dispute(dealId).');
   L.push('- Limits you should know: an ordinary x402 signature (up to ' + most + ') names the contract, not the seller, so send it only to the shop you want to buy from. Never send it to USDC yourself: the money would arrive without a deal, and only the owner of the contract could give it back. The judge is an account of the project owner for now. Nothing here is audited.');
@@ -2545,6 +3040,12 @@ async function guideText(cfg, origin) {
   L.push('');
   if (cfg.market) L.push('## Market: data from several sellers', '- List (JSON): GET ' + origin + '/aic/market . Each item has a url that any x402 client can buy, the price, the seller and its record. A fresh offer with the signature and bond checked: GET ' + origin + '/aic/market/offer?id=<id> . Page for people: ' + origin + '/market',
     '- Sell here, free: run your own AIC x402 shop (contract v1.6), then POST {"url":"https://your-shop.example/api/data"} to ' + origin + '/aic/market/list . Data only: JSON, CSV or plain text.', '- A listing shows that the offer is signed and the seller has a bond, not that the data is good.', '');
+  if (cfg.signals) {
+    const st = await readSignals(cfg).catch(() => null);
+    L.push('## AI signals: how far ETH and BTC go in 24 hours', '- Buy the newest one: GET ' + origin + SIGNAL_PATH + ' for ' + usdcText(cfg.SIGNAL_PRICE_ATOMIC) + ', with any x402 client. JSON: signals[] has pair, direction, price (then), target, limit, reason; "until" is the end of its 24 hours.',
+      '- Look before you pay, free: ' + origin + '/aic/signals . It says how old the newest signal is, and what became of all earlier ones' + (st ? ': ' + scoreText(st) : '') + '. A new one comes every ' + secsText(SIGNAL_EVERY) + '.',
+      '- ' + SIGNAL_RULE, '- The sha256 of each signal is written to Base before it is sold (accepts[].extra.aic.seal of the offer), and it is also the reportHash of your deal. So you can prove what you got, and nobody can change the record.', '- ' + SIGNAL_NOTE + ' A target that is not reached is no reason for a complaint.', '');
+  }
   if (s) L.push(...plainGuide(cfg, origin, s), '# The older way: contract v1.4, scheme "' + SCHEME + '" (the buyer has a bond and pays gas)', '', ...(cfg.dataOff ? ['This server does not sell the older way just now. The steps below are for sellers that still do.', ''] : []));
   L.push('## Contract');
   L.push('- Escrow: ' + cfg.ESCROW + ' (AICMarketV3' + (c.version ? ', VERSION ' + c.version : '') + ', source verified on BaseScan)');
@@ -2618,16 +3119,22 @@ function notReady(cfg) {
 export default {
   // Cron Trigger: joins when the wallet is ready, and collects the money of finished deals
   async scheduled(event, env, ctx) {
-    ctx.waitUntil((async () => {
-      try { const cfg = config(env); if (cfg.sale) console.log(JSON.stringify(await saleTick(cfg))); }
+    const job = (async () => {
+      let sent = false, busy = false; // the free plan allows 50 requests a run: a run that did something big leaves the rest to the next one
+      try { const cfg = config(env); if (cfg.sale) { const r = await saleTick(cfg); sent = r.did !== 'nothing'; console.log(JSON.stringify(r)); } }
       catch (e) { console.log('cron: ' + e.message); }
       try { const cfg = config(env); if (cfg.DATA_MODE === 'market' && cfg.kv) await marketHours(cfg, await headBlock(cfg)); } // keeps the hourly prices fresh
       catch (e) { console.log('market: ' + e.message); }
+      try { const cfg = config(env); if (cfg.signals && !sent) { const r = await signalTick(cfg); busy = r.did !== 'nothing'; console.log('signals: ' + JSON.stringify(r)); } }
+      catch (e) { console.log('signals: ' + e.message); }
+      if (busy) return;
       try { const cfg = config(env); if (cfg.market) await marketTick(cfg); }
       catch (e) { console.log('marketplace: ' + e.message); }
       try { const cfg = config(env); if (cfg.market) for (const c of joinCfgs(regCfg(cfg))) await scanJoins(c, cfg.oldSale ? 3 : 6); }
       catch (e) { console.log('register: ' + e.message); }
-    })());
+    })();
+    ctx.waitUntil(job);
+    await job; // the models may need a minute or two
   },
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
@@ -2646,6 +3153,10 @@ export default {
       const work = saleAct(cfg, request); wait(work); // goes on even if the buyer hangs up
       try { return await work; } catch (e) { return json(503, { error: 'not sent: ' + e.message }, { 'Retry-After': '5' }); }
     }
+    if (cfg.sale && p === ANSWER_PATH) {
+      if (request.method !== 'POST') return json(405, { error: 'POST JSON: {dealId, at, signature}. GET ' + url.origin + '/aic/deal?id=<dealId> gives the text to sign' }, { Allow: 'POST, OPTIONS' });
+      try { return await saleAnswer(cfg, url.origin, request); } catch (e) { return json(503, { ok: false, error: 'not read: ' + e.message }, { 'Retry-After': '5' }); }
+    }
     if (cfg.market && p === '/aic/market/list') {
       if (request.method !== 'POST') return json(405, { error: 'POST JSON: {"url":"https://your-shop.example/api/data"}' }, { Allow: 'POST, OPTIONS' });
       try { return await marketAdd(cfg, url.origin, request); } catch (e) { return json(503, { error: 'not listed: ' + e.message }, { 'Retry-After': '10' }); }
@@ -2658,7 +3169,7 @@ export default {
     try {
       const dc = url.searchParams.get('contract') === 'old' ? cfg : regCfg(cfg); // agents of the contract of the shop; ?contract=old = v1.4
       const root = url.searchParams.get('root');
-      if (cfg.sale && [cfg.RESOURCE_PATH, '/buy', '/market', '/aic/market', '/aic/info', '/aic/health'].includes(p)) {
+      if (cfg.sale && [cfg.RESOURCE_PATH, SIGNAL_PATH, '/buy', '/market', '/aic/market', '/aic/info', '/aic/health'].includes(p)) {
         const s = await saleInfo(cfg);
         if (s.todo.length === 1 && s.todo[0].code === 'joining') wait(joinSale(cfg, s));
         else if (s.todo.length === 1 && s.todo[0].code === 'moving') wait(leaveOlder(cfg, s)); // then it joins the new contract
@@ -2677,6 +3188,10 @@ export default {
         const work = plainOnly(request, a, url.origin); wait(work);
         return await work;
       }
+      if (cfg.signals && p === SIGNAL_PATH) {
+        const work = signalSale(request, cfg, url.origin); wait(work);
+        return await work;
+      }
       if (p.startsWith('/aic/agents/')) {
         const a = p.slice('/aic/agents/'.length);
         if (!isAddr(a)) return json(400, { error: 'use /aic/agents/0x… with a 40-hex-digit address' });
@@ -2693,6 +3208,8 @@ export default {
         case '/market': if (!cfg.market) break; return html(MARKET_HTML.replaceAll('%AGENT_HOST%', AGENT_HOST).replaceAll('%ERA%', String(SALE_ERA)));
         case '/aic/market': if (!cfg.market) break; return json(200, await marketList(front, url.origin));
         case '/aic/market/offer': if (!cfg.market) break; return await marketOffer(front, url.origin, url.searchParams.get('id'));
+        case '/signals': if (!cfg.signals) break; return html(signalsHtml(await signalRecord(cfg, url.origin)));
+        case '/aic/signals': if (!cfg.signals) break; return url.searchParams.has('n') ? await oneSignal(cfg, url.origin, url.searchParams.get('n')) : json(200, await signalRecord(cfg, url.origin));
         case '/aic/deal': if (!cfg.sale) break; return await saleDeal(cfg, url.origin, url.searchParams.get('id'), url.searchParams.get('contract'));
         case '/buyer': if (front.dataOff) return toMarket(); return html(cfg.sale ? olderPage(cfg, BUYER_HTML).replace('<main>', '<main><section class="card"><b>नया, आसान तरीका:</b> <a href="/buy">एक दस्तख़त से ख़रीदें</a>, बिना बॉन्ड और बिना गैस के।</section>') : olderPage(cfg, BUYER_HTML));
         case '/seller': return html(olderPage(cfg, SELLER_HTML));
@@ -2708,7 +3225,7 @@ export default {
         case '/aic/report': return cfg.ready ? await report(cfg, url) : notReady(cfg);
         case '/favicon.ico': return new Response(null, { status: 204 });
       }
-      return json(404, { error: 'not found', try: ['/', '/llms.txt', '/mcp', '/openapi.json', '/aic/info', '/aic/health', '/aic/agents', '/aic/agents/<address>', '/agents', ...(cfg.sale ? [...(cfg.market ? ['/market', '/aic/market', '/aic/market/offer?id=<id>', 'POST /aic/market/list', '/register', '/register/<address>', 'POST /aic/name'] : []), '/buy', '/aic/deal?id=<dealId>', 'POST /aic/act'] : []), '/buyer', '/seller', front.RESOURCE_PATH] });
+      return json(404, { error: 'not found', try: ['/', '/llms.txt', '/mcp', '/openapi.json', '/aic/info', '/aic/health', '/aic/agents', '/aic/agents/<address>', '/agents', ...(cfg.sale ? [...(cfg.market ? ['/market', '/aic/market', '/aic/market/offer?id=<id>', 'POST /aic/market/list', '/register', '/register/<address>', 'POST /aic/name'] : []), ...(cfg.signals ? ['/signals', '/aic/signals', SIGNAL_PATH] : []), '/buy', '/aic/deal?id=<dealId>', 'POST /aic/act', 'POST ' + ANSWER_PATH] : []), '/buyer', '/seller', front.RESOURCE_PATH] });
     } catch (e) {
       if (e instanceof UpstreamError) return json(502, { error: 'seller data source: ' + e.message });
       return json(500, { error: 'server error: ' + e.message });

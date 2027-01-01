@@ -93,6 +93,7 @@ node tests/workers/judge.test.mjs
 node tests/workers/judge-shop.test.mjs
 node tests/workers/x402.test.mjs
 node tests/workers/plain.test.mjs
+node tests/workers/answer.test.mjs
 node tests/workers/market.test.mjs
 node tests/workers/shop-move.test.mjs
 node tests/workers/proxy.test.mjs
@@ -194,6 +195,7 @@ node tests/workers/judge.test.mjs
 node tests/workers/judge-shop.test.mjs
 node tests/workers/x402.test.mjs
 node tests/workers/plain.test.mjs
+node tests/workers/answer.test.mjs
 node tests/workers/market.test.mjs
 node tests/workers/shop-move.test.mjs
 node tests/workers/proxy.test.mjs
